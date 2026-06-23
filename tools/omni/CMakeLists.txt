@@ -2,11 +2,20 @@
 
 find_package(Threads REQUIRED)
 
-# TensorRT for TRT-accelerated vocoder
+# ---- TensorRT (shared by the HiFi-GAN vocoder and the vision encoder) ----
 option(ENABLE_TRT_VOCODER "Enable TensorRT-accelerated HiFi-GAN vocoder" OFF)
-if(ENABLE_TRT_VOCODER)
+option(ENABLE_TRT_VISION  "Use TensorRT for the vision encoder" OFF)
+
+if(ENABLE_TRT_VOCODER OR ENABLE_TRT_VISION)
     # 优先用 -DTRT_ROOT=/path/to/TensorRT 指定 tarball 解压目录，
     # 否则在系统路径里找（apt 安装的 x86 / aarch64 都在下面，Jetson 也能命中）
+    if(NOT TRT_ROOT AND TRT_ROOT_DIR)
+        set(TRT_ROOT ${TRT_ROOT_DIR})
+    endif()
+    if(NOT TRT_ROOT AND DEFINED ENV{TRT_ROOT})
+        set(TRT_ROOT "$ENV{TRT_ROOT}")
+    endif()
+
     find_path(TRT_INCLUDE_DIR NvInfer.h
               HINTS ${TRT_ROOT} ${TRT_ROOT}/include
               PATHS /usr/local/tensorrt/include /usr/local/TensorRT/include
@@ -15,20 +24,33 @@ if(ENABLE_TRT_VOCODER)
                  HINTS ${TRT_ROOT} ${TRT_ROOT}/lib ${TRT_ROOT}/lib64
                  PATHS /usr/local/tensorrt/lib /usr/local/TensorRT/lib
                        /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu)
-    find_path(TRT_CUDA_INCLUDE_DIR cuda_runtime.h
-              HINTS /usr/local/cuda/include /usr/local/cuda/targets/aarch64-linux/include
-                    /usr/local/cuda/targets/x86_64-linux/include)
-    find_library(TRT_CUDA_LIB cudart
-                 PATHS /usr/local/cuda/lib64 /usr/local/cuda/targets/aarch64-linux/lib
-                       /usr/local/cuda/targets/x86_64-linux/lib
-                       /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu)
-    if(TRT_INCLUDE_DIR AND TRT_NVINFER_LIB AND TRT_CUDA_LIB AND TRT_CUDA_INCLUDE_DIR)
-        message(STATUS "TensorRT vocoder enabled: ${TRT_NVINFER_LIB}")
+
+    # cudart: reuse the CUDA toolkit target when it is already available
+    if(TARGET CUDA::cudart)
+        set(TRT_CUDA_LIB CUDA::cudart)
+        set(TRT_CUDA_INCLUDE_DIR "")
+    else()
+        find_path(TRT_CUDA_INCLUDE_DIR cuda_runtime.h
+                  HINTS /usr/local/cuda/include /usr/local/cuda/targets/aarch64-linux/include
+                        /usr/local/cuda/targets/x86_64-linux/include)
+        find_library(TRT_CUDA_LIB cudart
+                     PATHS /usr/local/cuda/lib64 /usr/local/cuda/targets/aarch64-linux/lib
+                           /usr/local/cuda/targets/x86_64-linux/lib
+                           /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu)
+    endif()
+
+    if(TRT_INCLUDE_DIR AND TRT_NVINFER_LIB AND TRT_CUDA_LIB)
+        message(STATUS "TensorRT enabled: ${TRT_NVINFER_LIB}")
+        get_filename_component(TRT_LIB_DIR ${TRT_NVINFER_LIB} DIRECTORY)
         set(TRT_FOUND TRUE)
+        set(TRT_INCLUDE_DIRS ${TRT_INCLUDE_DIR})
+        if(TRT_CUDA_INCLUDE_DIR)
+            list(APPEND TRT_INCLUDE_DIRS ${TRT_CUDA_INCLUDE_DIR})
+        endif()
     else()
         # 显式要求了 TRT 却找不到，必须硬报错；静默降级会让人误以为跑的是 TRT
         message(FATAL_ERROR
-            "ENABLE_TRT_VOCODER=ON but TensorRT/CUDA runtime was not found.\n"
+            "ENABLE_TRT_VOCODER/ENABLE_TRT_VISION is ON but TensorRT/CUDA runtime was not found.\n"
             "  NvInfer.h        : ${TRT_INCLUDE_DIR}\n"
             "  libnvinfer       : ${TRT_NVINFER_LIB}\n"
             "  cuda_runtime.h   : ${TRT_CUDA_INCLUDE_DIR}\n"
@@ -36,6 +58,7 @@ if(ENABLE_TRT_VOCODER)
             "Point CMake at your install with -DTRT_ROOT=/path/to/TensorRT "
             "and/or -DCMAKE_CUDA_COMPILER=...")
         set(ENABLE_TRT_VOCODER OFF)
+        set(ENABLE_TRT_VISION OFF)
     endif()
 endif()
 
@@ -82,14 +105,26 @@ if(ENABLE_COREML)
     set_source_files_properties(coreml/coreml_t2w_dit.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
 endif()
 
+# Add TRT vision encoder when enabled
+if(ENABLE_TRT_VISION)
+    target_sources(omni PRIVATE
+        trt/omni_trt.h
+        trt/omni_trt.cpp
+    )
+    target_include_directories(omni PRIVATE ${TRT_INCLUDE_DIRS})
+    target_link_directories(omni PRIVATE ${TRT_LIB_DIR})
+    target_link_libraries(omni PRIVATE ${TRT_NVINFER_LIB} ${TRT_CUDA_LIB})
+    target_compile_definitions(omni PRIVATE ENABLE_TRT_VISION)
+    # Help executables linking omni find libnvinfer at link time via rpath-link
+    target_link_options(omni INTERFACE "SHELL:LINKER:-rpath-link,${TRT_LIB_DIR}")
+endif()
 target_link_libraries     (omni PUBLIC ggml llama llama-common)
 target_link_libraries     (omni PRIVATE Threads::Threads)
 
 # TRT vocoder
 if(ENABLE_TRT_VOCODER)
     target_sources(omni PRIVATE trt/trt_vocoder.cpp trt/trt_vocoder.h)
-    target_include_directories(omni PRIVATE ${TRT_INCLUDE_DIR})
-    target_include_directories(omni PRIVATE ${TRT_CUDA_INCLUDE_DIR})
+    target_include_directories(omni PRIVATE ${TRT_INCLUDE_DIRS})
     target_link_libraries(omni PRIVATE ${TRT_NVINFER_LIB} ${TRT_CUDA_LIB})
     target_compile_definitions(omni PRIVATE ENABLE_TRT_VOCODER)
 endif()
@@ -271,4 +306,32 @@ if(ENABLE_COREML)
     set_target_properties  (${TARGET_T2W_ANE_E2E} PROPERTIES OUTPUT_NAME llama-omni-test-t2w-ane-end2end)
     target_link_libraries  (${TARGET_T2W_ANE_E2E} PRIVATE llama-common omni Threads::Threads)
     target_compile_features(${TARGET_T2W_ANE_E2E} PRIVATE cxx_std_17)
+endif()
+
+# Standalone vision embedding dumper (GGUF baseline for A/B precision check)
+set(TARGET_DUMP_VISION_EMB llama-omni-dump-vision-emb)
+add_executable         (${TARGET_DUMP_VISION_EMB} test/dump_vision_emb.cpp)
+set_target_properties  (${TARGET_DUMP_VISION_EMB} PROPERTIES OUTPUT_NAME llama-omni-dump-vision-emb)
+target_link_libraries  (${TARGET_DUMP_VISION_EMB} PRIVATE omni Threads::Threads)
+target_compile_features(${TARGET_DUMP_VISION_EMB} PRIVATE cxx_std_17)
+
+# TRT vision encoder tests (only when TRT is available)
+if(ENABLE_TRT_VISION)
+    find_library(CUDA_DRIVER_LIB cuda)
+
+    # Standalone TRT vision benchmark
+    set(TARGET_TRT_VISION_TEST llama-omni-test-trt-vision)
+    add_executable         (${TARGET_TRT_VISION_TEST} test/trt/test_trt_vision.cpp)
+    set_target_properties  (${TARGET_TRT_VISION_TEST} PROPERTIES OUTPUT_NAME llama-omni-test-trt-vision)
+    target_link_libraries  (${TARGET_TRT_VISION_TEST} PRIVATE omni Threads::Threads ${TRT_NVINFER_LIB} ${TRT_CUDA_LIB} ${CUDA_DRIVER_LIB})
+    target_link_directories(${TARGET_TRT_VISION_TEST} PRIVATE ${TRT_LIB_DIR})
+    target_compile_features(${TARGET_TRT_VISION_TEST} PRIVATE cxx_std_17)
+
+    # GGUF vs TRT precision comparison
+    set(TARGET_TRT_COMPARE llama-omni-test-trt-compare)
+    add_executable         (${TARGET_TRT_COMPARE} test/trt/test_trt_compare.cpp)
+    set_target_properties  (${TARGET_TRT_COMPARE} PROPERTIES OUTPUT_NAME llama-omni-test-trt-compare)
+    target_link_libraries  (${TARGET_TRT_COMPARE} PRIVATE omni Threads::Threads ${TRT_NVINFER_LIB} ${TRT_CUDA_LIB} ${CUDA_DRIVER_LIB})
+    target_link_directories(${TARGET_TRT_COMPARE} PRIVATE ${TRT_LIB_DIR})
+    target_compile_features(${TARGET_TRT_COMPARE} PRIVATE cxx_std_17)
 endif()

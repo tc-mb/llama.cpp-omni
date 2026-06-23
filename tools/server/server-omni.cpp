@@ -11,6 +11,7 @@
 #include "ws_handler.h"
 
 #include <mutex>
+#include <memory>
 #include <thread>
 #include <queue>
 #include <condition_variable>

@@ -602,6 +602,7 @@ struct common_params {
 
     // TensorRT support
     std::string token2wav_trt_vocoder_engine = ""; // path to TensorRT .plan engine for token2wav vocoder
+    std::string vision_trt_engine_path       = ""; // path to TRT engine (.plan) for vision encoder
 
     // finetune
     struct lr_opt lr;

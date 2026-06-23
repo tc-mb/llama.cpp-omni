@@ -228,6 +228,125 @@ when there are many slices.
 Programmatically the same switch is exposed via `common_params.vpm_batch_encode`
 (applied in `omni_init`) and `vision_set_batch_encode(ctx_vision, true)`.
 
+### Vision TensorRT Engine (optional optimization)
+
+The vision encoder (SigLIP2 ViT + Resampler) can run on a TensorRT engine instead of the
+ggml graph. The engine takes a **dynamic patch count**, so every image size (overview and
+slices) uses one engine.
+
+```bash
+# 1. Build with TensorRT (point TRT_ROOT at an SDK with include/NvInfer.h and lib/libnvinfer.so;
+#    the vocoder build uses the same flag, and the env var TRT_ROOT works too)
+cmake -B build -DCMAKE_BUILD_TYPE=Release \
+    -DENABLE_TRT_VISION=ON -DTRT_ROOT=/path/to/tensorrt
+
+# 2. Export the engine from the vision GGUF (PyTorch -> ONNX -> TRT)
+#    Export needs: torch, onnx, onnxscript, tensorrt, cuda-python (cuda.bindings)
+python tools/omni/convert/trt/convert_vpm_trt.py \
+    --gguf  /path/to/vision/MiniCPM-o-4_5-vision-F16.gguf \
+    --plan  /path/to/vision/MiniCPM-o-4_5-vision-F16.plan \
+    --opt-patches 1024 --max-patches 1152
+
+# 3. Run (engine is auto-discovered as <vision>.plan when using --vision-trt auto)
+./build/bin/llama-omni-cli \
+    -m /path/to/MiniCPM-o-4_5-gguf/MiniCPM-o-4_5-Q4_K_M.gguf \
+    --omni --vision-trt auto
+```
+
+- The patch count is dynamic; `--min-patches` / `--opt-patches` / `--max-patches`
+  bound the TensorRT optimization profile. **`--max-patches` must cover the largest
+  image you feed**: a 448×448 crop is 32×32 = 1024 patches, but the preprocessor rounds
+  each side up to a patch multiple, so the overview lands at 1024 only when both sides
+  divide evenly. Real values range from exactly 1024 up to ~1088 (4:1 aspect), ~1106
+  (8:1) and ~1143 (16:1); `1152` covers all of those and is the default. Larger images
+  fall back to ggml.
+
+  Fixed-shape engines were measured and rejected: a `[1024, 1024]` engine is ~15%
+  faster at that exact size (7.9 vs 9.2 ms) but drops to ggml for anything else, so it
+  would need truncation or zero-padding. Padding is worse than it looks in a ViT — the
+  extra zero patches are real tokens that take part in self-attention and the resampler's
+  cross-attention, so an unmasked pad silently changes the output, and truncating 1035
+  patches to 1024 cuts off a strip of the image.
+- `--precision` picks the engine flavour: `fp16` (default, fastest), `tf32` (FP32 tensors,
+  TF32 tensor cores) or `fp32` (exact FP32 math; TensorRT's default TF32 is turned off, since
+  TF32 also carries only 10 mantissa bits). In fp16, LayerNorm / softmax stay FP32, and
+  `--pin-fp32` takes a comma list of further categories (`norm`, `softmax`, `activation`,
+  `elementwise`, `reduce`, `pool`, `all`) to trade speed for accuracy.
+- If the engine is missing, has mismatched shapes, or the image falls outside the
+  profile, encoding **falls back to the ggml backend** with a warning instead of failing.
+- Sliced high-res images are still encoded one slice at a time; `--vision-batch-encode`
+  only applies to the ggml path.
+- The server exposes the same switch via `omni_init`:
+  `{"vision_backend": "trt", "vision_trt_engine_path": "auto"}`.
+
+#### Precision
+
+The ViT has no KV cache and one fixed forward pass, so a correct implementation is
+**reproducible, not merely close**: with `--precision fp32` the engine matches the fp32
+PyTorch model built from the same GGUF to cos 1.0000001 (rel 3e-7 per GEMM), i.e. the
+exported graph, the weights and both position embeddings are all exact. Everything else is a
+precision choice.
+
+`verify_trt.py` measures that. It rebuilds the fp32 PyTorch encoder from the same GGUF, feeds
+it the exact tensors the C++ path builds (`pixel_values`, bucketed `position_ids`, 2D sincos
+`pos_embed_2d`), and reports every backend against that reference:
+
+```bash
+python tools/omni/test/trt/verify_trt.py \
+    --gguf vision.gguf --plan vision.plan --image test.jpg
+```
+
+5 test images, 602×336 = 1032 patches, `rel = ||a-b|| / ||reference||`:
+
+| backend | rel error | cos vs reference | encode |
+| --- | --- | --- | --- |
+| fp32 PyTorch (reference) | — | 1.0 | ~450 ms (CPU) |
+| `--precision fp16` (default) | 0.82–0.97 % | 0.99995–0.99997 | 9.5 ms |
+| `--precision tf32` | 0.148 % | 0.9999988 | 19.4 ms |
+| `--precision fp32` | 0.0000 % | 1.0000001 | 44.7 ms |
+| ggml CUDA, default | 0.98–1.32 % | 0.99991–0.99995 | 24.8 ms |
+| ggml CUDA, `GGML_CUDA_FORCE_CUBLAS_COMPUTE_32F=1` | 0.143 % | 0.9999990 | 24.9 ms |
+| ggml CPU | 0.155 % | 0.9999989 | — |
+
+Two traps explain most of the confusion this used to cause:
+
+- **TF32 is on by default in TensorRT.** TF32 rounds operands to 10 mantissa bits, the same
+  as fp16, so a "fp32" engine silently lands at ~0.15 %. `--precision fp32` now clears the
+  flag; `--precision tf32` keeps it deliberately.
+- **ggml's CUDA path is the one that is off, not the export.** For F16-weight matmuls it
+  casts the activations to fp16, runs `cublasGemmEx` with `CUBLAS_COMPUTE_16F`, and writes an
+  fp16 result (`ggml-cuda.cu`, the `fast_fp16_hardware_available` branch). That is ~1 % on the
+  embedding and is what `GGML_CUDA_FORCE_CUBLAS_COMPUTE_32F=1` fixes (1.06 % → 0.14 %) without
+  measurable cost on this GPU: interleaved A/B runs on an idle card give 24.8 vs 24.9 ms for
+  the vision encode and an identical LLM `tg128` of 122.8 t/s both ways. The 0.14 % that remains
+  is the fp16 weights in the GGUF.
+
+  Do **not** reach for `ggml_mul_mat_set_prec(GGML_PREC_F32)` instead: that clears
+  `op_params[0]` and falls out of the fp16 branch entirely into the full-fp32 path, which
+  converts every F16 weight to F32 on every call. The env var is the only way to get fp16
+  operands with an fp32 accumulator, and it is global, so leave the default alone and let
+  whoever needs the extra digit opt in.
+
+For scale, a single 1024×4304×1152 GEMM against an exact float64 reference: numpy fp32 3.8e-7,
+TF32 2.8e-4, fp16 with fp32 accumulation 2.8e-4, TRT fp16 1.3e-3. TRT's fp16 GEMM therefore
+accumulates in fp16 too, which 27 layers turn into the ~0.8 % above. There is no builder knob
+for the accumulator, so fp16 stays approximate by construction; pick `tf32` (1.3× faster than
+ggml, 7× closer) or `fp32` (exact, but slower than ggml here) when it matters.
+
+Pinning more layer types than `norm,softmax` was measured as well: `--pin-fp32
+activation,elementwise` moves 0.82 % → 0.74 % while costing ~15 % latency, which is why it is
+not the default.
+
+End-to-end, the generated text is identical between the two backends on the bundled test
+cases, while the vision stage of a 2-slice image drops from 261 ms (ggml) to 114 ms (TRT).
+
+Engine-only latency (no resampler, no host copies) for the fp16 engine: 3.1 ms at 1 patch,
+5.3 ms at 576, 10.1 ms at 1152; tf32 is 5.0 / 9.9 / 25.8 ms and fp32 9.6 / 19.3 / 43.6 ms.
+
+The bucketed VLM position ids and the 2D sincos resampler embedding are computed once per
+grid size and memoized (shared by both backends), which removes a noticeable fixed cost from
+every encode of the same image geometry.
+
 ### Output
 
 Generated audio files are saved to `tools/omni/output/`:
