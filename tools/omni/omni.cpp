@@ -4400,7 +4400,13 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
                 print_with_timestamp("Token2Wav: CoreML model = %s\n", coreml_model_path.c_str());
             }
 
-            const std::string trt_vocoder_engine = ctx_omni->params->token2wav_trt_vocoder_engine;
+            std::string trt_vocoder_engine = ctx_omni->params->token2wav_trt_vocoder_engine;
+            if (trt_vocoder_engine.empty()) {
+                const char * env = std::getenv("OMNI_TRT_VOCODER_ENGINE");
+                if (env && env[0]) {
+                    trt_vocoder_engine = env;
+                }
+            }
             if (!trt_vocoder_engine.empty()) {
                 print_with_timestamp("Token2Wav: TRT vocoder engine = %s\n", trt_vocoder_engine.c_str());
             }

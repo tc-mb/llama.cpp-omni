@@ -69,6 +69,7 @@ static void show_usage(const char * prog_name) {
         "  --vision-coreml <path>   Path to CoreML model (.mlmodelc), required when backend=coreml\n"
         "  --t2w-coreml <path>  Enable token2wav CoreML backend (DiT on CoreML, encoder on GPU)\n"
         "                        Use 'auto' to auto-discover CoreML model in model dir\n"
+        "  --t2w-trt <path>     Enable TensorRT HiFi-GAN vocoder (requires ENABLE_TRT_VOCODER build)\n"
         "  --vision-batch-encode  Enable batched encoding of same-size vision slices\n"
         "                          (off by default; helps large / high-res / high-refresh images)\n"
         "  --test <prefix> <n> Run test case with data prefix and count\n"
@@ -214,6 +215,7 @@ int main(int argc, char ** argv) {
     std::string vision_backend = "metal";  // vision backend: "metal" (default) or "coreml"
     std::string vision_coreml_model_path;  // CoreML model path (required when vision_backend=coreml)
     std::string token2wav_coreml_model_path; // CoreML model path for token2wav DiT (empty = GPU only)
+    std::string token2wav_trt_vocoder_engine; // TensorRT vocoder .plan path (empty = ggml vocoder)
     std::string ref_audio_path = "tools/omni/assets/default_ref_audio/default_ref_audio.wav";
     std::string bench_vision_image;
     int n_ctx = 4096;
@@ -275,6 +277,9 @@ int main(int argc, char ** argv) {
         }
         else if (arg == "--t2w-coreml" && i + 1 < argc) {
             token2wav_coreml_model_path = argv[++i];
+        }
+        else if (arg == "--t2w-trt" && i + 1 < argc) {
+            token2wav_trt_vocoder_engine = argv[++i];
         }
         else if (arg == "--vision-batch-encode") {
             vision_batch_encode = true;
@@ -366,6 +371,7 @@ int main(int argc, char ** argv) {
         params.vision_coreml_model_path = vision_coreml_model_path;
     }
     params.token2wav_coreml_model_path = token2wav_coreml_model_path;
+    params.token2wav_trt_vocoder_engine = token2wav_trt_vocoder_engine;
     params.vpm_batch_encode = vision_batch_encode;
     params.n_ctx = n_ctx;
     params.n_gpu_layers = n_gpu_layers;
@@ -394,6 +400,9 @@ int main(int argc, char ** argv) {
     printf("  Ref audio: %s\n", ref_audio_path.c_str());
     if (!params.token2wav_coreml_model_path.empty()) {
         printf("  T2W CoreML: %s\n", params.token2wav_coreml_model_path.c_str());
+    }
+    if (!params.token2wav_trt_vocoder_engine.empty()) {
+        printf("  T2W TRT vocoder: %s\n", params.token2wav_trt_vocoder_engine.c_str());
     }
     
     // 🔧 Token2Wav 使用 GPU（Metal），已用 ggml_add+ggml_repeat 替代不支持的 ggml_add1
