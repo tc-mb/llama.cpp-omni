@@ -9946,22 +9946,30 @@ bool Token2Wav::push_tokens_window(const int32_t *      tokens,
                                                  out_source_bt1, out_T_source);
         if (voc_ok) {
             if (src_stft.empty() || (src_stft.size() % 18) != 0) {
-                std::fprintf(stderr, "Token2Wav.push_tokens_window: invalid source_stft size=%zu\n",
-                             src_stft.size());
+                std::fprintf(stderr, "[TRT][WARN] push_tokens_window: invalid source_stft size=%zu (T_mel=%lld)\n",
+                             src_stft.size(), (long long) T_mel);
                 voc_ok = false;
             }
+        } else {
+            std::fprintf(stderr, "[TRT][WARN] push_tokens_window: compute_source_stft failed (T_mel=%lld)\n",
+                         (long long) T_mel);
         }
         if (voc_ok) {
             const int64_t T_source_frame = (int64_t) src_stft.size() / 18;
             voc_ok = trt_vocoder_.infer(mel_in_bct.data(), (int)T_mel, src_stft.data(), (int)T_source_frame,
                                         wave_bt_out, out_T_audio);
             if (!voc_ok) {
-                std::fprintf(stderr, "Token2Wav.push_tokens_window: TRT vocoder infer failed\n");
+                std::fprintf(stderr,
+                             "[TRT][WARN] push_tokens_window: infer failed (T_mel=%lld, T_source=%lld)\n",
+                             (long long) T_mel, (long long) T_source_frame);
             }
-        } else {
-            std::fprintf(stderr, "Token2Wav.push_tokens_window: compute_source_stft failed\n");
         }
-    } else
+        if (!voc_ok) {
+            // 宁可慢也不能静音：本 chunk 退回 ggml vocoder 重算
+            std::fprintf(stderr, "[TRT][WARN] push_tokens_window: falling back to ggml vocoder for this chunk\n");
+        }
+    }
+    if (!use_trt_vocoder_ || !voc_ok)
 #endif
     {
         voc_ok = voc_runner_.voc_hg2_runner_eval_stream(mel_in_bct, T_mel, voc_cache_source_bt1_, voc_Tc_, wave_bt_out,

@@ -4407,6 +4407,15 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
                     trt_vocoder_engine = env;
                 }
             }
+#ifndef ENABLE_TRT_VOCODER
+            if (!trt_vocoder_engine.empty()) {
+                print_with_timestamp(
+                        "Token2Wav: WARNING: TRT vocoder engine requested (%s) but this build has "
+                        "ENABLE_TRT_VOCODER=OFF; falling back to the ggml vocoder\n",
+                        trt_vocoder_engine.c_str());
+                trt_vocoder_engine.clear();
+            }
+#endif
             if (!trt_vocoder_engine.empty()) {
                 print_with_timestamp("Token2Wav: TRT vocoder engine = %s\n", trt_vocoder_engine.c_str());
             }
