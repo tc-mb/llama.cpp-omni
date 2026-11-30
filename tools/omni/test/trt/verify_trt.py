@@ -16,7 +16,6 @@ import tensorrt as trt
 from cuda.bindings import driver
 
 PS, NQ, RD = 14, 64, 4096
-MAX_PATCHES = 1024
 
 
 def main():
@@ -53,25 +52,25 @@ def main():
                              count=NQ * RD, dtype=np.float32).copy()
     print(f"GGUF: {H}x{W} -> {gguf_emb.size} floats, L2={float(np.linalg.norm(gguf_emb)):.3f}")
 
-    # --- 2. Build patch-layout pixel_values ---
+    # --- 2. Build patch-layout pixel_values (exact patch count, no padding) ---
     pos_w, pos_h = W // PS, H // PS
-    nx = MAX_PATCHES * PS  # 14336
-    ny = PS                 # 14
+    n_pos = pos_w * pos_h
+    nx = n_pos * PS
+    ny = PS
     inp_raw = np.zeros((3, ny, nx), dtype=np.float32)
     prep_3d = prep.reshape(3, H, W)
 
     patch_idx = 0
     for i in range(0, H, PS):
         for j in range(0, W, PS):
-            if patch_idx >= MAX_PATCHES:
-                break
             for pi in range(PS):
                 for pj in range(PS):
                     inp_raw[:, pi, patch_idx * PS + pj] = prep_3d[:, i + pi, j + pj]
             patch_idx += 1
+    assert patch_idx == n_pos, (patch_idx, n_pos)
 
     # --- 3. position_ids ---
-    positions = np.zeros(max(pos_h * pos_w, MAX_PATCHES), dtype=np.int32)
+    positions = np.zeros(n_pos, dtype=np.int32)
     bucket_h = [int(np.floor(70.0 * i / pos_h)) for i in range(pos_h)]
     bucket_w = [int(np.floor(70.0 * i / pos_w)) for i in range(pos_w)]
     for i in range(pos_h):
@@ -89,9 +88,9 @@ def main():
             return np.concatenate([np.sin(out), np.cos(out)], axis=-1)
         return np.concatenate([g1d(ed // 2, gm[0]), g1d(ed // 2, gm[1])], axis=-1)
 
-    pe = get_2d_sincos(RD, pos_h, pos_w).reshape(pos_h * pos_w, RD)
-    pos_embed = np.zeros(max(pos_h * pos_w, MAX_PATCHES) * RD, dtype=np.float32)
-    for i in range(pos_h * pos_w):
+    pe = get_2d_sincos(RD, pos_h, pos_w).reshape(n_pos, RD)
+    pos_embed = np.zeros(n_pos * RD, dtype=np.float32)
+    for i in range(n_pos):
         pos_embed[i * RD:(i + 1) * RD] = pe[i]
 
     # --- 5. TRT inference ---
@@ -105,8 +104,14 @@ def main():
     ec = engine.create_execution_context()
 
     inp_4d = inp_raw.reshape(1, 3, ny, nx)
-    pid_2d = positions[:MAX_PATCHES].reshape(1, -1)
-    pe_3d = pos_embed[:MAX_PATCHES * RD].reshape(1, MAX_PATCHES, RD)
+    pid_2d = positions.reshape(1, -1)
+    pe_3d = pos_embed.reshape(1, n_pos, RD)
+
+    print(f"TRT: {n_pos} patches ({pos_w}x{pos_h})")
+    for name, shape in (("pixel_values", inp_4d.shape),
+                        ("position_ids", pid_2d.shape),
+                        ("pos_embed_2d", pe_3d.shape)):
+        assert ec.set_input_shape(name, shape), f"set_input_shape({name}, {shape}) failed"
 
     _, d_in = driver.cuMemAlloc(inp_4d.nbytes)
     _, d_pid = driver.cuMemAlloc(pid_2d.nbytes)

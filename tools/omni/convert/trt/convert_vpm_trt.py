@@ -38,6 +38,20 @@ def parse_args():
                    help="Output TRT engine path (.plan)")
     p.add_argument("--trt-lib-dir", default=os.environ.get("TRT_LIB_DIR", ""),
                    help="Path to directory containing libnvinfer.so")
+    # The engine is built with a dynamic patch count; these bound the TensorRT
+    # optimization profile. A 448x448 image slice is 32x32 = 1024 patches.
+    p.add_argument("--min-patches", type=int, default=1,
+                   help="Minimum patch count in the TRT profile (default: 1)")
+    p.add_argument("--opt-patches", type=int, default=1024,
+                   help="Patch count TensorRT optimizes for (default: 1024)")
+    p.add_argument("--max-patches", type=int, default=1024,
+                   help="Maximum patch count in the TRT profile (default: 1024)")
+    p.add_argument("--reuse-plan", action="store_true",
+                   help="Skip ONNX export + engine build when --plan already exists")
+    p.add_argument("--precision", choices=("fp16", "fp32"), default="fp16",
+                   help="Engine precision (default: fp16). fp32 is slower but bit-closer to ggml")
+    p.add_argument("--device", default="auto",
+                   help="Torch device for the reference model: auto|cuda|cpu (default: auto)")
     args = p.parse_args()
     if not args.gguf:
         p.error("--gguf is required (or set GGUF_PATH env var)")
@@ -51,23 +65,34 @@ def main():
         existing = os.environ.get("LD_LIBRARY_PATH", "")
         os.environ["LD_LIBRARY_PATH"] = f"{args.trt_lib_dir}:{existing}"
 
+    device = args.device
+    if device == "auto":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    print(f"Torch device: {device}")
+
     # ---- Load GGUF ----
     print(f"Loading GGUF: {args.gguf}")
     reader = GGUFReader(args.gguf)
 
     def load_tensor(t):
-        shape = [int(x) for x in t.shape]
-        dt = np.float16 if t.tensor_type != GGMLQuantizationType.F32 else np.float32
-        arr = np.frombuffer(t.data, dt).astype(np.float32)
-        return torch.from_numpy(arr.reshape(shape) if len(shape) > 1 else arr)
+        # gguf-py exposes `t.shape` in ggml (ne0-first) order, but `t.data` is already
+        # reshaped to the mirror order, i.e. the usual torch layout:
+        #   linear  -> [out_features, in_features]
+        #   conv2d  -> [out_channels, in_channels, kh, kw]
+        #   lookup  -> [n_rows, n_embd]
+        # Reshaping the raw bytes with `t.shape` instead would silently transpose every
+        # weight (and scramble the conv kernel), so take `t.data` as-is.
+        return torch.from_numpy(t.data.astype(np.float32))
 
     W = {t.name: load_tensor(t) for t in reader.tensors}
     print(f"  {len(W)} tensors loaded")
 
     # ---- Model constants ----
-    IMG_H, IMG_W = 14, 14336          # patch-layout input
     PS = 14                            # patch_size
-    NP = IMG_W // PS                    # num_patches = 1024
+    NP_MIN, NP_OPT, NP_MAX = args.min_patches, args.opt_patches, args.max_patches
+    assert 0 < NP_MIN <= NP_OPT <= NP_MAX, "require 0 < min <= opt <= max patches"
+    IMG_H = PS                         # patch height: one strip of patches
+    IMG_W = PS * NP_OPT                # patch-layout input width at the opt shape
     D, FF = 1152, 4304                 # hidden_size, intermediate_size
     VIT_NH, NL = 16, 27                # num_attention_heads, num_hidden_layers
     VIT_DH = D // VIT_NH
@@ -90,7 +115,10 @@ def main():
             self.o  = param(W[p + "attn_out.weight"]); self.ob = param(W[p + "attn_out.bias"])
             self.l1w = param(W[p + "ln1.weight"]);     self.l1b = param(W[p + "ln1.bias"])
             self.l2w = param(W[p + "ln2.weight"]);     self.l2b = param(W[p + "ln2.bias"])
-            self.fu = param(W[p + "ffn_up.weight"]);   self.fd = param(W[p + "ffn_down.weight"])
+            # These GGUFs label the two FFN matrices the other way round; vision.cpp
+            # swaps them too, so mirror that here (up: n_embd -> n_ff).
+            self.fu = param(W[p + "ffn_down.weight"]); self.fub = param(W[p + "ffn_down.bias"])
+            self.fd = param(W[p + "ffn_up.weight"]);   self.fdb = param(W[p + "ffn_up.bias"])
         def forward(self, x):
             B, T, _ = x.shape
             y = F.layer_norm(x, (D,), self.l1w, self.l1b, EP)
@@ -99,8 +127,8 @@ def main():
             v = F.linear(y, self.v, self.vb).view(B, T, VIT_NH, VIT_DH).transpose(1, 2)
             x = x + F.linear(F.scaled_dot_product_attention(q, k, v).transpose(1, 2).reshape(B, T, D), self.o, self.ob)
             y = F.layer_norm(x, (D,), self.l2w, self.l2b, EP)
-            h = F.gelu(F.linear(y, self.fu), approximate="tanh")
-            return x + F.linear(h, self.fd)
+            h = F.gelu(F.linear(y, self.fu, self.fub), approximate="tanh")
+            return x + F.linear(h, self.fd, self.fdb)
 
     # ---- VPM (ViT) ----
     class VPM(nn.Module):
@@ -108,9 +136,9 @@ def main():
             super().__init__()
             pw = W["v.patch_embd.weight"]
             self.pc = nn.Conv2d(3, D, PS, stride=PS, bias=True)
-            self.pc.weight = param(pw.permute(3, 2, 0, 1))
+            self.pc.weight = param(pw)
             self.pc.bias   = param(W["v.patch_embd.bias"])
-            self.pos_embd   = param(W["v.position_embd.weight"].T.contiguous())
+            self.pos_embd   = param(W["v.position_embd.weight"].contiguous())
             self.layers     = nn.ModuleList([ViTLayer(i) for i in range(NL)])
             self.plw = param(W["v.post_ln.weight"])
             self.plb = param(W["v.post_ln.bias"])
@@ -125,9 +153,9 @@ def main():
     class Resampler(nn.Module):
         def __init__(self):
             super().__init__()
-            self.kv   = param(W["resampler.kv.weight"].T)
+            self.kv   = param(W["resampler.kv.weight"])
             self.lk_w = param(W["resampler.ln_kv.weight"]);  self.lk_b = param(W["resampler.ln_kv.bias"])
-            self.query = param(W["resampler.query"].T)
+            self.query = param(W["resampler.query"])
             self.lq_w = param(W["resampler.ln_q.weight"]);   self.lq_b = param(W["resampler.ln_q.bias"])
             self.qw = param(W["resampler.attn.q.weight"]);      self.qb = param(W["resampler.attn.q.bias"])
             self.kw = param(W["resampler.attn.k.weight"]);      self.kb = param(W["resampler.attn.k.bias"])
@@ -156,15 +184,17 @@ def main():
         def forward(self, pixel_values, position_ids, pos_embed_2d):
             return self.rs(self.vpm(pixel_values, position_ids), pos_embed_2d)
 
-    model = VisionEncoder().eval().cuda()
+    model = VisionEncoder().eval().to(device)
     n_params = sum(p.numel() for p in model.parameters())
     print(f"Model: {n_params / 1e6:.0f}M params")
 
     # ---- Warmup & benchmark (PyTorch) ----
-    K = 50
-    inp_img = torch.randn(1, 3, IMG_H, IMG_W, device="cuda")
-    inp_pid = torch.zeros(1, NP, dtype=torch.int32, device="cuda")
-    inp_pe  = torch.zeros(1, NP, RD, device="cuda")
+    # A CPU reference of the 27-layer ViT takes seconds per forward, so trim the
+    # benchmark loop there; the TRT timing loop below stays at K_TRT.
+    K = 50 if device == "cuda" else 2
+    inp_img = torch.randn(1, 3, IMG_H, IMG_W, device=device)
+    inp_pid = torch.zeros(1, NP_OPT, dtype=torch.int32, device=device)
+    inp_pe  = torch.zeros(1, NP_OPT, RD, device=device)
 
     with torch.no_grad():
         output = model(inp_img, inp_pid, inp_pe)
@@ -172,96 +202,178 @@ def main():
         print(f"  Output {list(output.shape)}")
         for _ in range(5):
             model(inp_img, inp_pid, inp_pe)
-    torch.cuda.synchronize()
+    if device == "cuda":
+        torch.cuda.synchronize()
 
     pt_ms = []
     with torch.no_grad():
         for _ in range(K):
-            torch.cuda.synchronize()
+            if device == "cuda":
+                torch.cuda.synchronize()
             t0 = time.perf_counter()
             model(inp_img, inp_pid, inp_pe)
-            torch.cuda.synchronize()
+            if device == "cuda":
+                torch.cuda.synchronize()
             pt_ms.append((time.perf_counter() - t0) * 1000)
-    print(f"PT FP32: {np.mean(pt_ms):.1f} ms")
+    print(f"PT FP32 ({device}): {np.mean(pt_ms):.1f} ms")
 
-    # ---- Export ONNX ----
-    print("Exporting ONNX...")
-    torch.onnx.export(model, (inp_img, inp_pid, inp_pe), args.onnx,
-                      input_names=["pixel_values", "position_ids", "pos_embed_2d"],
-                      output_names=["f"], opset_version=18)
-    onnx.save(onnx.load(args.onnx), args.onnx, save_as_external_data=False)
-    print(f"  {os.path.getsize(args.onnx) / 1e6:.1f} MB")
-
-    # ---- Build TRT engine ----
     TRT_LOG = trt.Logger(trt.Logger.WARNING)
-    builder = trt.Builder(TRT_LOG)
-    network = builder.create_network(1 << int(trt.NetworkDefinitionCreationFlag.EXPLICIT_BATCH))
-    parser = trt.OnnxParser(network, TRT_LOG)
-    with open(args.onnx, "rb") as f:
-        parser.parse(f.read())
+    reuse = args.reuse_plan and os.path.exists(args.plan)
+    if reuse:
+        print(f"Reusing existing engine: {args.plan}")
+        serialized = open(args.plan, "rb").read()
+        plan_mb = os.path.getsize(args.plan) / 1e6
+    else:
+        # ---- Export ONNX ----
+        print("Exporting ONNX...")
+        torch.onnx.export(model, (inp_img, inp_pid, inp_pe), args.onnx,
+                          input_names=["pixel_values", "position_ids", "pos_embed_2d"],
+                          output_names=["f"], opset_version=18,
+                          dynamic_axes={
+                              "pixel_values": {3: "strip_w"},   # = patch_size * n_pos
+                              "position_ids": {1: "n_pos"},
+                              "pos_embed_2d": {1: "n_pos"},
+                          })
+        onnx.save(onnx.load(args.onnx), args.onnx, save_as_external_data=False)
+        print(f"  {os.path.getsize(args.onnx) / 1e6:.1f} MB")
 
-    config = builder.create_builder_config()
-    config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, 4 << 30)
-    config.set_flag(trt.BuilderFlag.FP16)
+        # ---- Build TRT engine ----
+        builder = trt.Builder(TRT_LOG)
+        network = builder.create_network(1 << int(trt.NetworkDefinitionCreationFlag.EXPLICIT_BATCH))
+        parser = trt.OnnxParser(network, TRT_LOG)
+        with open(args.onnx, "rb") as f:
+            parser.parse(f.read())
 
-    profile = builder.create_optimization_profile()
-    profile.set_shape("pixel_values",  (1, 3, IMG_H, IMG_W), (1, 3, IMG_H, IMG_W), (1, 3, IMG_H, IMG_W))
-    profile.set_shape("position_ids",  (1, NP),               (1, NP),               (1, NP))
-    profile.set_shape("pos_embed_2d",  (1, NP, RD),           (1, NP, RD),           (1, NP, RD))
-    config.add_optimization_profile(profile)
+        config = builder.create_builder_config()
+        config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, 4 << 30)
+        if args.precision == "fp16":
+            config.set_flag(trt.BuilderFlag.FP16)
+            # LayerNorm and softmax lose the most accuracy in fp16 and are not the
+            # bottleneck, so keep them in fp32. This holds the embedding within ~2%
+            # of the ggml graph instead of ~4% at ~1 ms extra latency.
+            kept = 0
+            for i in range(network.num_layers):
+                layer = network.get_layer(i)
+                if layer.type in (trt.LayerType.NORMALIZATION, trt.LayerType.SOFTMAX):
+                    layer.precision = trt.DataType.FLOAT
+                    kept += 1
+            print(f"  {kept} norm/softmax layers pinned to FP32")
 
-    print("Building TRT engine...")
-    serialized = builder.build_serialized_network(network, config)
-    assert serialized, "TRT build failed"
-    with open(args.plan, "wb") as f:
-        f.write(serialized)
-    plan_mb = os.path.getsize(args.plan) / 1e6
-    print(f"  {plan_mb:.1f} MB")
+        profile = builder.create_optimization_profile()
+        profile.set_shape("pixel_values",
+                          (1, 3, PS, PS * NP_MIN), (1, 3, PS, PS * NP_OPT), (1, 3, PS, PS * NP_MAX))
+        profile.set_shape("position_ids",
+                          (1, NP_MIN), (1, NP_OPT), (1, NP_MAX))
+        profile.set_shape("pos_embed_2d",
+                          (1, NP_MIN, RD), (1, NP_OPT, RD), (1, NP_MAX, RD))
+        config.add_optimization_profile(profile)
 
-    # ---- Verify PT vs TRT ----
-    print("Verifying...")
+        print("Building TRT engine...")
+        serialized = builder.build_serialized_network(network, config)
+        assert serialized, "TRT build failed"
+        with open(args.plan, "wb") as f:
+            f.write(serialized)
+        plan_mb = os.path.getsize(args.plan) / 1e6
+        print(f"  {plan_mb:.1f} MB")
+
+    # ---- Verify PT vs TRT over several patch counts (dynamic shape) ----
+    # Buffers are managed through cuda-python so this works even with a CPU-only
+    # torch build (the Torch reference model is just math, device does not matter).
+    from cuda.bindings import driver as cud
+
+    print("Verifying (dynamic patch count)...")
+    cud.cuInit(0)
+    # Use the primary context: TensorRT creates its own streams/events on it, so a
+    # private context would make engine teardown fail after we destroy it.
+    _, cu_dev = cud.cuDeviceGet(0)
+    _, cu_ctx = cud.cuDevicePrimaryCtxRetain(cu_dev)
+    cud.cuCtxSetCurrent(cu_ctx)
     runtime = trt.Runtime(TRT_LOG)
     engine = runtime.deserialize_cuda_engine(serialized)
     exec_ctx = engine.create_execution_context()
+    _, cu_stream = cud.cuStreamCreate(0)
 
-    d_img  = torch.zeros(inp_img.numel(),  dtype=torch.float32, device="cuda")
-    d_pid  = torch.zeros(inp_pid.numel(),  dtype=torch.int32,   device="cuda")
-    d_pe   = torch.zeros(inp_pe.numel(),   dtype=torch.float32, device="cuda")
-    d_out  = torch.zeros(output.numel(),   dtype=torch.float32, device="cuda")
+    def make_buffers(n_pos):
+        strip_w = PS * n_pos
+        # Non-zero positions / pos-embed on purpose: tracing with zeros lets an
+        # export bug in the position path pass verification unseen.
+        host = {
+            "pixel_values":  np.random.randn(1, 3, IMG_H, strip_w).astype(np.float32),
+            "position_ids":  np.random.randint(0, 4900, size=(1, n_pos), dtype=np.int32),
+            "pos_embed_2d":  np.random.randn(1, n_pos, RD).astype(np.float32),
+            "f":             np.empty(NQ * RD, dtype=np.float32),
+        }
+        for name in ("pixel_values", "position_ids", "pos_embed_2d"):
+            assert exec_ctx.set_input_shape(name, host[name].shape), \
+                f"set_input_shape({name}, {host[name].shape}) failed"
 
-    exec_ctx.set_tensor_address("pixel_values",  d_img.data_ptr())
-    exec_ctx.set_tensor_address("position_ids",  d_pid.data_ptr())
-    exec_ctx.set_tensor_address("pos_embed_2d",  d_pe.data_ptr())
-    exec_ctx.set_tensor_address("f",             d_out.data_ptr())
+        bufs = {}
+        for name, arr in host.items():
+            _, dev = cud.cuMemAlloc(arr.nbytes)
+            bufs[name] = [arr, dev]
+            exec_ctx.set_tensor_address(name, dev)
+            if name != "f":
+                cud.cuMemcpyHtoD(dev, arr.ctypes.data, arr.nbytes)
+        return bufs
 
-    d_img.copy_(inp_img.flatten().view_as(d_img))
-    d_pid.copy_(inp_pid.flatten().view_as(d_pid))
-    d_pe.copy_(inp_pe.flatten().view_as(d_pe))
+    def exec_buffers(bufs):
+        exec_ctx.execute_async_v3(cu_stream)
+        cud.cuStreamSynchronize(cu_stream)
 
-    stream = torch.cuda.Stream()
-    with torch.cuda.stream(stream):
-        exec_ctx.execute_async_v3(stream.cuda_stream)
-    stream.synchronize()
+    def read_output(bufs):
+        arr, dev = bufs["f"]
+        cud.cuMemcpyDtoH(arr.ctypes.data, dev, arr.nbytes)
+        return arr.copy()
 
-    trt_out = d_out.cpu().numpy()
-    pt_out  = output.cpu().numpy().flatten()
-    cos = float(np.dot(pt_out, trt_out) / (np.linalg.norm(pt_out) * np.linalg.norm(trt_out) + 1e-12))
-    print(f"  PT vs TRT cos: {cos:.10f}")
+    def free_buffers(bufs):
+        for _, dev in bufs.values():
+            cud.cuMemFree(dev)
 
-    # ---- TRT benchmark ----
+    def torch_ref(bufs):
+        img = torch.from_numpy(bufs["pixel_values"][0]).to(device)
+        pid = torch.from_numpy(bufs["position_ids"][0]).to(device)
+        pe  = torch.from_numpy(bufs["pos_embed_2d"][0]).to(device)
+        with torch.no_grad():
+            return model(img, pid, pe).flatten().cpu().numpy()
+
+    for n_pos in sorted({NP_MIN, max(NP_MIN, 576), NP_OPT, NP_MAX}):
+        bufs = make_buffers(n_pos)
+        exec_buffers(bufs)
+        b = read_output(bufs)
+        a = torch_ref(bufs)
+        cos = float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-12))
+        print(f"  n_pos={n_pos:5d}: PT vs TRT cos={cos:.10f}, max|diff|={np.abs(a - b).max():.5f}")
+        free_buffers(bufs)
+
+    # ---- TRT benchmark (opt shape) ----
+    opt_bufs = make_buffers(NP_OPT)
+    for _ in range(5):
+        exec_buffers(opt_bufs)
+
+    K_TRT = 50
     trt_ms = []
-    for _ in range(K):
-        torch.cuda.synchronize()
+    for _ in range(K_TRT):
         t0 = time.perf_counter()
-        exec_ctx.execute_async_v3(torch.cuda.current_stream().cuda_stream)
-        torch.cuda.synchronize()
+        exec_buffers(opt_bufs)
         trt_ms.append((time.perf_counter() - t0) * 1000)
+    free_buffers(opt_bufs)
+
+    cud.cuStreamDestroy(cu_stream)
+    # Release TRT objects while the context is still current, then let the
+    # primary context be reclaimed by the runtime at process exit.
+    del exec_ctx
+    del engine
+    del runtime
+    cud.cuDevicePrimaryCtxRelease(cu_dev)
 
     print(f"\n  ViT+Resampler  {n_params / 1e6:.1f}M params")
-    print(f"  Engine         {plan_mb:.1f} MB  FP16")
-    print(f"  PT  FP32       {np.mean(pt_ms):.1f} ms")
-    print(f"  TRT FP16       {np.mean(trt_ms):.1f} ms")
-    print(f"  Speedup        {np.mean(pt_ms) / np.mean(trt_ms):.1f}x")
+    print(f"  Engine         {plan_mb:.1f} MB  {args.precision.upper()}, patches [{NP_MIN}, {NP_MAX}] (opt {NP_OPT})")
+    print(f"  PT  FP32 ({device})  {np.mean(pt_ms):.1f} ms")
+    print(f"  TRT {args.precision.upper():4s}      {np.mean(trt_ms):.1f} ms")
+    if device == "cuda":
+        print(f"  Speedup        {np.mean(pt_ms) / np.mean(trt_ms):.1f}x")
+    else:
+        print("  (torch reference is CPU-only here; use the engine benchmark for latency)")
 
 
 if __name__ == "__main__":

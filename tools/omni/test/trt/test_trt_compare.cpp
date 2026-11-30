@@ -2,16 +2,40 @@
 // Build: ./build_trt.sh llama-omni-test-trt-compare
 #include "vision.h"
 #include "ggml.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <string>
 #include <vector>
 
 static bool file_exists(const char * path) {
     std::ifstream f(path, std::ios::binary);
     return f.good();
+}
+
+// Time repeated full encodes (preprocess excluded). Returns "avg min max" in ms.
+static std::string bench_encode(struct vision_ctx * ctx, vision_image_f32 * img, float * out) {
+    const int warmup = 5;
+    const int iters  = 30;
+    std::vector<double> ms(iters);
+    for (int i = 0; i < warmup + iters; i++) {
+        const int64_t t0 = ggml_time_us();
+        if (!vision_image_encode(ctx, 4, img, out)) {
+            return "encode failed";
+        }
+        const double dt = (ggml_time_us() - t0) / 1000.0;
+        if (i >= warmup) {
+            ms[i - warmup] = dt;
+        }
+    }
+    double sum = 0, mn = 1e9, mx = 0;
+    for (double v : ms) { sum += v; mn = std::min(mn, v); mx = std::max(mx, v); }
+    char buf[128];
+    snprintf(buf, sizeof(buf), "encode avg %.2f ms (min %.2f, max %.2f, %d iters)", sum/iters, mn, mx, iters);
+    return buf;
 }
 
 int main(int argc, char ** argv) {
@@ -49,12 +73,15 @@ int main(int argc, char ** argv) {
         int n_embd = vision_n_mmproj_embd(ctx);
         int total = n_tokens * n_embd;
         std::vector<float> emb(total);
-        vision_image_batch_encode(ctx, 4, &batch, emb.data());
+        // Use vision_image_encode so the TRT path is actually exercised in the
+        // TRT case below (vision_image_batch_encode always runs the ggml graph).
+        vision_image_encode(ctx, 4, batch.entries[0].get(), emb.data());
 
         double s = 0; for (float v : emb) s += v;
         double s2 = 0; for (float v : emb) s2 += (double)v * v;
         fprintf(stderr, "GGUF: %dx%d img -> %dx%d emb, mean=%.6f L2=%.3f\n",
                 batch.entries[0]->nx, batch.entries[0]->ny, n_tokens, n_embd, s/total, std::sqrt(s2));
+        fprintf(stderr, "GGUF: %s\n", bench_encode(ctx, batch.entries[0].get(), emb.data()).c_str());
 
         // Write to stdout
         fwrite(emb.data(), sizeof(float), total, stdout);
@@ -79,12 +106,16 @@ int main(int argc, char ** argv) {
         int n_embd = vision_n_mmproj_embd(ctx);
         int total = n_tokens * n_embd;
         std::vector<float> emb(total);
-        vision_image_batch_encode(ctx, 4, &batch, emb.data());
+        if (!vision_image_encode(ctx, 4, batch.entries[0].get(), emb.data())) {
+            fprintf(stderr, "TRT vision encode failed\n");
+            return 1;
+        }
 
         double s = 0; for (float v : emb) s += v;
         double s2 = 0; for (float v : emb) s2 += (double)v * v;
         fprintf(stderr, "TRT:  %dx%d img -> %dx%d emb, mean=%.6f L2=%.3f\n",
                 batch.entries[0]->nx, batch.entries[0]->ny, n_tokens, n_embd, s/total, std::sqrt(s2));
+        fprintf(stderr, "TRT:  %s\n", bench_encode(ctx, batch.entries[0].get(), emb.data()).c_str());
 
         // Write to stdout (appended after GGUF data)
         fwrite(emb.data(), sizeof(float), total, stdout);

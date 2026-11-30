@@ -16,27 +16,30 @@ if(ENABLE_TRT_VOCODER OR ENABLE_TRT_VISION)
         set(TRT_ROOT "$ENV{TRT_ROOT}")
     endif()
 
-    find_path(TRT_INCLUDE_DIR NvInfer.h
-              HINTS ${TRT_ROOT} ${TRT_ROOT}/include
-              PATHS /usr/local/tensorrt/include /usr/local/TensorRT/include
-                    /usr/include/x86_64-linux-gnu /usr/include/aarch64-linux-gnu)
-    find_library(TRT_NVINFER_LIB nvinfer
-                 HINTS ${TRT_ROOT} ${TRT_ROOT}/lib ${TRT_ROOT}/lib64
-                 PATHS /usr/local/tensorrt/lib /usr/local/TensorRT/lib
-                       /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu)
-
-    # cudart: reuse the CUDA toolkit target when it is already available
+    # cudart: reuse whatever the CUDA backend already resolved, otherwise search
     if(TARGET CUDA::cudart)
         set(TRT_CUDA_LIB CUDA::cudart)
         set(TRT_CUDA_INCLUDE_DIR "")
+    elseif(CUDA_CUDART AND EXISTS "${CUDA_CUDART}")
+        set(TRT_CUDA_LIB "${CUDA_CUDART}")
+        # Derive the runtime headers from the cudart location:
+        # <cuda>/targets/<arch>/lib/libcudart.so -> <cuda>/targets/<arch>/include
+        get_filename_component(_cudart_libdir "${CUDA_CUDART}" DIRECTORY)
+        get_filename_component(_cuda_prefix "${_cudart_libdir}" DIRECTORY)
+        if(EXISTS "${_cuda_prefix}/include/cuda_runtime.h")
+            set(TRT_CUDA_INCLUDE_DIR "${_cuda_prefix}/include")
+        else()
+            find_path(TRT_CUDA_INCLUDE_DIR cuda_runtime.h
+                      HINTS ${_cuda_prefix} /usr/local/cuda
+                      PATH_SUFFIXES include)
+        endif()
     else()
-        find_path(TRT_CUDA_INCLUDE_DIR cuda_runtime.h
-                  HINTS /usr/local/cuda/include /usr/local/cuda/targets/aarch64-linux/include
-                        /usr/local/cuda/targets/x86_64-linux/include)
         find_library(TRT_CUDA_LIB cudart
-                     PATHS /usr/local/cuda/lib64 /usr/local/cuda/targets/aarch64-linux/lib
-                           /usr/local/cuda/targets/x86_64-linux/lib
-                           /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu)
+                     HINTS ${CUDAToolkit_LIBRARY_DIR} ${CUDA_TOOLKIT_ROOT_DIR}
+                     PATH_SUFFIXES lib64 lib)
+        find_path(TRT_CUDA_INCLUDE_DIR cuda_runtime.h
+                  HINTS ${CUDA_TOOLKIT_ROOT_DIR} /usr/local/cuda
+                  PATH_SUFFIXES include)
     endif()
 
     if(TRT_INCLUDE_DIR AND TRT_NVINFER_LIB AND TRT_CUDA_LIB)

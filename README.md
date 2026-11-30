@@ -194,6 +194,8 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON
 | `-ngl <n>` | Number of GPU layers (default: 99) |
 | `--no-tts` | Disable TTS output |
 | `--vision-batch-encode` | Encode same-size image slices in one batched pass (off by default; see below) |
+| `--vision-backend <mode>` | Vision backend: `metal` (ggml/CUDA, default), `coreml` or `trt` |
+| `--vision-trt <path>` | Path to a TensorRT vision engine (`.plan`); `auto` derives it next to the vision GGUF (see below) |
 | `--test <prefix> <n>` | Run test with audio files |
 | `--bench-vision <img>` | Benchmark serial vs batched vision encoding on an image, then exit |
 

@@ -4642,7 +4642,7 @@ void omni_warmup_vision(struct omni_context * ctx_omni) {
 #endif
 
     // 2. TRT warmup
-#if defined(GGML_USE_CUDA)
+#if defined(ENABLE_TRT_VISION)
     if (ctx_omni->ctx_vision) {
         vision_trt_warmup(ctx_omni->ctx_vision);
     }
