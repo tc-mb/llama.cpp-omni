@@ -24,15 +24,21 @@ def main():
     p.add_argument("--plan", required=True, help="Path to TRT engine (.plan)")
     p.add_argument("--image", required=True, help="Path to test image (JPEG)")
     p.add_argument("--dump-bin", default=None, help="Path to llama-omni-dump-vision-emb binary")
+    p.add_argument("--no-torch-ref", action="store_true",
+                   help="Skip the fp32 PyTorch reference (much faster, but then only ggml vs TRT)")
+    p.add_argument("--torch-device", default="cpu",
+                   help="Device for the fp32 reference model (default: cpu)")
     args = p.parse_args()
 
     # Auto-find dump binary if not specified
     dump_bin = args.dump_bin
     if not dump_bin:
         script_dir = os.path.dirname(os.path.abspath(__file__))
+        # script lives in tools/omni/test/trt, so the repo root is four levels up
+        repo_root = os.path.normpath(os.path.join(script_dir, "../../../.."))
         candidates = [
-            os.path.join(script_dir, "../../../build4/bin/llama-omni-dump-vision-emb"),
-            os.path.join(script_dir, "../../../build/bin/llama-omni-dump-vision-emb"),
+            os.path.join(repo_root, "build4/bin/llama-omni-dump-vision-emb"),
+            os.path.join(repo_root, "build/bin/llama-omni-dump-vision-emb"),
         ]
         for c in candidates:
             if os.path.isfile(c):
@@ -58,7 +64,8 @@ def main():
     nx = n_pos * PS
     ny = PS
     inp_raw = np.zeros((3, ny, nx), dtype=np.float32)
-    prep_3d = prep.reshape(3, H, W)
+    # vision_image_f32 stores interleaved RGB (H, W, 3), not planar
+    prep_3d = prep.reshape(H, W, 3).transpose(2, 0, 1)
 
     patch_idx = 0
     for i in range(0, H, PS):
@@ -93,19 +100,40 @@ def main():
     for i in range(n_pos):
         pos_embed[i * RD:(i + 1) * RD] = pe[i]
 
-    # --- 5. TRT inference ---
+    inp_4d = inp_raw.reshape(1, 3, ny, nx)
+    pid_2d = positions.reshape(1, -1)
+    pe_3d = pos_embed.reshape(1, n_pos, RD)
+
+    # --- 5. fp32 PyTorch reference ---
+    # Computed before TensorRT touches the device: importing torch after the
+    # TRT/CUDA context exists is fragile, and this reference is plain math.
+    torch_emb = None
+    if not args.no_torch_ref:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                        "../../convert/trt"))
+        from convert_vpm_trt import build_encoder, load_weights
+        import torch
+        model = build_encoder(load_weights(args.gguf)).to(args.torch_device)
+        with torch.no_grad():
+            torch_emb = model(torch.from_numpy(inp_4d).to(args.torch_device),
+                              torch.from_numpy(pid_2d.copy()).to(args.torch_device),
+                              torch.from_numpy(pe_3d).to(args.torch_device)).flatten().cpu().numpy()
+        print(f"PT  (fp32 {args.torch_device}): {torch_emb.size} floats, "
+              f"L2={float(np.linalg.norm(torch_emb)):.3f}", flush=True)
+
+    # --- 6. TRT inference ---
     driver.cuInit(0)
-    _, cu_ctx = driver.cuCtxCreate(None, 0, 0)
+    # Primary context: TensorRT creates its own streams/events on it, so a private
+    # context makes engine teardown fail (segfault) once we destroy it.
+    _, cu_dev = driver.cuDeviceGet(0)
+    _, cu_ctx = driver.cuDevicePrimaryCtxRetain(cu_dev)
+    driver.cuCtxSetCurrent(cu_ctx)
 
     logger = trt.Logger(trt.Logger.WARNING)
     runtime = trt.Runtime(logger)
     with open(args.plan, "rb") as f:
         engine = runtime.deserialize_cuda_engine(f.read())
     ec = engine.create_execution_context()
-
-    inp_4d = inp_raw.reshape(1, 3, ny, nx)
-    pid_2d = positions.reshape(1, -1)
-    pe_3d = pos_embed.reshape(1, n_pos, RD)
 
     print(f"TRT: {n_pos} patches ({pos_w}x{pos_h})")
     for name, shape in (("pixel_values", inp_4d.shape),
@@ -139,21 +167,39 @@ def main():
     driver.cuMemFree(d_pe)
     driver.cuMemFree(d_out)
     driver.cuStreamDestroy(stream)
-    driver.cuCtxDestroy(cu_ctx)
+    # Release TRT objects while their context is still current; the primary context
+    # is reclaimed by the runtime at exit.
+    del ec
+    del engine
+    del runtime
+    driver.cuDevicePrimaryCtxRelease(cu_dev)
 
-    # --- 6. Compare ---
-    cos = float(np.dot(gguf_emb, trt_emb) /
-                (np.linalg.norm(gguf_emb) * np.linalg.norm(trt_emb) + 1e-12))
+    # --- 7. Compare ---
+    # The C++ (ggml) and TRT numbers are both approximations, so the fp32
+    # reference above says which one drifted, not just that they differ.
+    def metrics(a, b):
+        cos = float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-12))
+        rel = float(np.linalg.norm(a - b) / (np.linalg.norm(a) + 1e-12))
+        return cos, rel
+
+    print(f"\n{'=' * 70}")
+    print(f"  GGUF vs TRT precision")
+    print(f"{'=' * 70}")
+    cos, rel = metrics(gguf_emb, trt_emb)
+    cos_gt = cos
+    print(f"  GGUF vs TRT          cos={cos:.7f}  rel={rel:.5f}")
+
+    if torch_emb is not None:
+        for label, emb in (("GGUF (ggml)", gguf_emb), ("TRT  (engine)", trt_emb)):
+            cos, rel = metrics(torch_emb, emb)
+            print(f"  PT-fp32 vs {label}  cos={cos:.7f}  rel={rel:.5f}")
+        print("  (rel = ||a-b|| / ||PT-fp32||, so lower is better)")
+
     diff = np.abs(gguf_emb - trt_emb)
     mae = float(np.mean(diff))
-
-    print(f"\n{'=' * 60}")
-    print(f"  GGUF vs TRT precision")
-    print(f"{'=' * 60}")
-    print(f"  Cosine similarity:   {cos:.10f}")
-    print(f"  MAE:                 {mae:.8f}")
     print(f"  GGUF L2:             {float(np.linalg.norm(gguf_emb)):.3f}")
     print(f"  TRT  L2:             {float(np.linalg.norm(trt_emb)):.3f}")
+    print(f"  MAE(gguf,trt):       {mae:.8f}")
     print(f"  GGUF[:4] = {[float(x) for x in gguf_emb[:4]]}")
     print(f"  TRT [:4] = {[float(x) for x in trt_emb[:4]]}")
 
@@ -162,12 +208,12 @@ def main():
         idx = min(int(len(sd) * q / 100), len(sd) - 1)
         print(f"  p{q} AE:              {float(sd[idx]):.8f}")
 
-    if cos > 0.999:
-        print(f"\n  PASS (cos={cos:.6f} > 0.999)")
-    elif cos > 0.99:
-        print(f"\n  MARGINAL (cos={cos:.6f} > 0.99)")
+    if cos_gt > 0.999:
+        print(f"\n  PASS (ggml vs trt cos={cos_gt:.6f} > 0.999)")
+    elif cos_gt > 0.99:
+        print(f"\n  MARGINAL (ggml vs trt cos={cos_gt:.6f} > 0.99)")
     else:
-        print(f"\n  FAIL (cos={cos:.6f} < 0.99)")
+        print(f"\n  FAIL (ggml vs trt cos={cos_gt:.6f} < 0.99)")
 
 
 if __name__ == "__main__":

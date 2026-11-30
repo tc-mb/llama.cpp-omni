@@ -28,51 +28,20 @@ sys.path.insert(0, os.path.join(_repo_root, "gguf-py"))
 from gguf import GGUFReader, GGMLQuantizationType
 
 
-def parse_args():
-    p = argparse.ArgumentParser(description="GGUF -> TensorRT engine exporter")
-    p.add_argument("--gguf", default=os.environ.get("GGUF_PATH", ""),
-                   help="Path to vision GGUF model")
-    p.add_argument("--onnx", default=os.environ.get("ONNX_PATH", "/tmp/vit.onnx"),
-                   help="Intermediate ONNX output path")
-    p.add_argument("--plan", default=os.environ.get("PLAN_PATH", "/tmp/vit.plan"),
-                   help="Output TRT engine path (.plan)")
-    p.add_argument("--trt-lib-dir", default=os.environ.get("TRT_LIB_DIR", ""),
-                   help="Path to directory containing libnvinfer.so")
-    # The engine is built with a dynamic patch count; these bound the TensorRT
-    # optimization profile. A 448x448 image slice is 32x32 = 1024 patches.
-    p.add_argument("--min-patches", type=int, default=1,
-                   help="Minimum patch count in the TRT profile (default: 1)")
-    p.add_argument("--opt-patches", type=int, default=1024,
-                   help="Patch count TensorRT optimizes for (default: 1024)")
-    p.add_argument("--max-patches", type=int, default=1024,
-                   help="Maximum patch count in the TRT profile (default: 1024)")
-    p.add_argument("--reuse-plan", action="store_true",
-                   help="Skip ONNX export + engine build when --plan already exists")
-    p.add_argument("--precision", choices=("fp16", "fp32"), default="fp16",
-                   help="Engine precision (default: fp16). fp32 is slower but bit-closer to ggml")
-    p.add_argument("--device", default="auto",
-                   help="Torch device for the reference model: auto|cuda|cpu (default: auto)")
-    args = p.parse_args()
-    if not args.gguf:
-        p.error("--gguf is required (or set GGUF_PATH env var)")
-    return args
+# ---- Model constants (shared with the precision tooling) ----
+PS = 14            # patch_size
+D, FF = 1152, 4304 # hidden_size, intermediate_size
+VIT_NH, NL = 16, 27  # num_attention_heads, num_hidden_layers
+VIT_DH = D // VIT_NH
+RD, NQ = 4096, 64  # resampler embed_dim, num_queries
+RS_NH = 32         # resampler heads
+RS_DH = RD // RS_NH
+EP = 1e-6          # layer_norm eps
 
 
-def main():
-    args = parse_args()
-
-    if args.trt_lib_dir:
-        existing = os.environ.get("LD_LIBRARY_PATH", "")
-        os.environ["LD_LIBRARY_PATH"] = f"{args.trt_lib_dir}:{existing}"
-
-    device = args.device
-    if device == "auto":
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-    print(f"Torch device: {device}")
-
-    # ---- Load GGUF ----
-    print(f"Loading GGUF: {args.gguf}")
-    reader = GGUFReader(args.gguf)
+def load_weights(gguf_path):
+    """Load every GGUF tensor into a name -> fp32 torch tensor dict."""
+    reader = GGUFReader(gguf_path)
 
     def load_tensor(t):
         # gguf-py exposes `t.shape` in ggml (ne0-first) order, but `t.data` is already
@@ -84,27 +53,14 @@ def main():
         # weight (and scramble the conv kernel), so take `t.data` as-is.
         return torch.from_numpy(t.data.astype(np.float32))
 
-    W = {t.name: load_tensor(t) for t in reader.tensors}
-    print(f"  {len(W)} tensors loaded")
+    return {t.name: load_tensor(t) for t in reader.tensors}
 
-    # ---- Model constants ----
-    PS = 14                            # patch_size
-    NP_MIN, NP_OPT, NP_MAX = args.min_patches, args.opt_patches, args.max_patches
-    assert 0 < NP_MIN <= NP_OPT <= NP_MAX, "require 0 < min <= opt <= max patches"
-    IMG_H = PS                         # patch height: one strip of patches
-    IMG_W = PS * NP_OPT                # patch-layout input width at the opt shape
-    D, FF = 1152, 4304                 # hidden_size, intermediate_size
-    VIT_NH, NL = 16, 27                # num_attention_heads, num_hidden_layers
-    VIT_DH = D // VIT_NH
-    RD, NQ = 4096, 64                  # resampler embed_dim, num_queries
-    RS_NH = 32                         # resampler heads
-    RS_DH = RD // RS_NH
-    EP = 1e-6
 
+def build_encoder(W):
+    """Build the fp32 PyTorch ViT + Resampler from a weight dict (eval mode)."""
     def param(t):
         return nn.Parameter(t)
 
-    # ---- ViT Layer ----
     class ViTLayer(nn.Module):
         def __init__(self, idx):
             super().__init__()
@@ -130,13 +86,11 @@ def main():
             h = F.gelu(F.linear(y, self.fu, self.fub), approximate="tanh")
             return x + F.linear(h, self.fd, self.fdb)
 
-    # ---- VPM (ViT) ----
     class VPM(nn.Module):
         def __init__(self):
             super().__init__()
-            pw = W["v.patch_embd.weight"]
             self.pc = nn.Conv2d(3, D, PS, stride=PS, bias=True)
-            self.pc.weight = param(pw)
+            self.pc.weight = param(W["v.patch_embd.weight"])
             self.pc.bias   = param(W["v.patch_embd.bias"])
             self.pos_embd   = param(W["v.position_embd.weight"].contiguous())
             self.layers     = nn.ModuleList([ViTLayer(i) for i in range(NL)])
@@ -149,7 +103,6 @@ def main():
                 x = layer(x)
             return F.layer_norm(x, (D,), self.plw, self.plb, EP)
 
-    # ---- Resampler ----
     class Resampler(nn.Module):
         def __init__(self):
             super().__init__()
@@ -175,7 +128,6 @@ def main():
             x = F.linear(F.scaled_dot_product_attention(Q, K, V).transpose(1, 2).reshape(B, -1, RD), self.ow, self.ob)
             return F.linear(F.layer_norm(x, (RD,), self.lp_w, self.lp_b, EP), self.pw)
 
-    # ---- Full model ----
     class VisionEncoder(nn.Module):
         def __init__(self):
             super().__init__()
@@ -184,7 +136,66 @@ def main():
         def forward(self, pixel_values, position_ids, pos_embed_2d):
             return self.rs(self.vpm(pixel_values, position_ids), pos_embed_2d)
 
-    model = VisionEncoder().eval().to(device)
+    return VisionEncoder().eval()
+
+
+def parse_args():
+    p = argparse.ArgumentParser(description="GGUF -> TensorRT engine exporter")
+    p.add_argument("--gguf", default=os.environ.get("GGUF_PATH", ""),
+                   help="Path to vision GGUF model")
+    p.add_argument("--onnx", default=os.environ.get("ONNX_PATH", "/tmp/vit.onnx"),
+                   help="Intermediate ONNX output path")
+    p.add_argument("--plan", default=os.environ.get("PLAN_PATH", "/tmp/vit.plan"),
+                   help="Output TRT engine path (.plan)")
+    p.add_argument("--trt-lib-dir", default=os.environ.get("TRT_LIB_DIR", ""),
+                   help="Path to directory containing libnvinfer.so")
+    # The engine is built with a dynamic patch count; these bound the TensorRT
+    # optimization profile. A 448x448 image slice is 32x32 = 1024 patches.
+    p.add_argument("--min-patches", type=int, default=1,
+                   help="Minimum patch count in the TRT profile (default: 1)")
+    p.add_argument("--opt-patches", type=int, default=1024,
+                   help="Patch count TensorRT optimizes for (default: 1024)")
+    p.add_argument("--max-patches", type=int, default=1024,
+                   help="Maximum patch count in the TRT profile (default: 1024)")
+    p.add_argument("--reuse-plan", action="store_true",
+                   help="Skip ONNX export + engine build when --plan already exists")
+    p.add_argument("--precision", choices=("fp16", "fp32"), default="fp16",
+                   help="Engine precision (default: fp16). fp32 is slower but bit-closer to ggml")
+    p.add_argument("--pin-fp32", default="norm,softmax",
+                   help="Comma-separated layer categories kept in FP32 when --precision fp16: "
+                        "norm,softmax,activation,elementwise,reduce,pool,all (default: norm,softmax)")
+    p.add_argument("--device", default="auto",
+                   help="Torch device for the reference model: auto|cuda|cpu (default: auto)")
+    args = p.parse_args()
+    if not args.gguf:
+        p.error("--gguf is required (or set GGUF_PATH env var)")
+    return args
+
+
+def main():
+    args = parse_args()
+
+    if args.trt_lib_dir:
+        existing = os.environ.get("LD_LIBRARY_PATH", "")
+        os.environ["LD_LIBRARY_PATH"] = f"{args.trt_lib_dir}:{existing}"
+
+    device = args.device
+    if device == "auto":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    print(f"Torch device: {device}")
+
+    # ---- Load GGUF ----
+    print(f"Loading GGUF: {args.gguf}")
+    W = load_weights(args.gguf)
+    print(f"  {len(W)} tensors loaded")
+
+    # ---- Model constants ----
+    NP_MIN, NP_OPT, NP_MAX = args.min_patches, args.opt_patches, args.max_patches
+    assert 0 < NP_MIN <= NP_OPT <= NP_MAX, "require 0 < min <= opt <= max patches"
+    IMG_H = PS                         # patch height: one strip of patches
+    IMG_W = PS * NP_OPT                # patch-layout input width at the opt shape
+
+    model = build_encoder(W).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     print(f"Model: {n_params / 1e6:.0f}M params")
 
@@ -248,16 +259,33 @@ def main():
         config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, 4 << 30)
         if args.precision == "fp16":
             config.set_flag(trt.BuilderFlag.FP16)
-            # LayerNorm and softmax lose the most accuracy in fp16 and are not the
-            # bottleneck, so keep them in fp32. This holds the embedding within ~2%
-            # of the ggml graph instead of ~4% at ~1 ms extra latency.
+            # FP16 covers every tensor in the graph, so the residual stream and the
+            # softmax inputs get rounded on each of the 27 layers. Layers whose
+            # output feeds straight into a reduction (norms, softmax) or that only
+            # scale/offset are cheap in FP32 and dominate the error, so pin them.
+            pin_types = {
+                "norm":        (trt.LayerType.NORMALIZATION,),
+                "softmax":     (trt.LayerType.SOFTMAX,),
+                "activation":  (trt.LayerType.ACTIVATION,),
+                "elementwise": (trt.LayerType.ELEMENTWISE,),
+                "reduce":      (trt.LayerType.REDUCE,),
+                "pool":        (trt.LayerType.POOLING,),
+            }
+            wanted = {c.strip().lower() for c in args.pin_fp32.split(",") if c.strip()}
+            if "all" in wanted:
+                wanted = set(pin_types)
+            unknown = wanted - set(pin_types) - {"none", ""}
+            if unknown:
+                p.error(f"unknown --pin-fp32 categories: {','.join(sorted(unknown))}")
+            pin = tuple(t for c in wanted for t in pin_types.get(c, ()))
             kept = 0
             for i in range(network.num_layers):
                 layer = network.get_layer(i)
-                if layer.type in (trt.LayerType.NORMALIZATION, trt.LayerType.SOFTMAX):
+                if layer.type in pin:
                     layer.precision = trt.DataType.FLOAT
                     kept += 1
-            print(f"  {kept} norm/softmax layers pinned to FP32")
+            print(f"  {kept} layers pinned to FP32 ({','.join(sorted(wanted)) or 'none'})")
+
 
         profile = builder.create_optimization_profile()
         profile.set_shape("pixel_values",
