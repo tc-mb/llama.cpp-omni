@@ -4,7 +4,15 @@ Run from llama.cpp-omni repo root:
   python3 tools/omni/convert/trt/export_hifigan.py --gguf ./hifigan2.gguf --output ./vocoder.onnx
 """
 
-import os, argparse
+import os, sys, argparse
+
+# 允许直接运行：优先用仓库内的 gguf-py，其次用 GGUF_PY_PATH，最后用已安装的 gguf 包
+_HERE        = os.path.dirname(os.path.abspath(__file__))
+_REPO_GGUF   = os.path.abspath(os.path.join(_HERE, "..", "..", "..", "..", "gguf-py"))
+if os.path.isdir(_REPO_GGUF):
+    sys.path.insert(0, _REPO_GGUF)
+elif os.environ.get("GGUF_PY_PATH"):
+    sys.path.insert(0, os.environ["GGUF_PY_PATH"])
 
 from gguf import GGUFReader
 import numpy as np
@@ -15,6 +23,8 @@ import torch.nn.functional as F
 parser = argparse.ArgumentParser(description="Export dual-input HiFi-GAN to ONNX (dynamic axes)")
 parser.add_argument("--gguf",   required=True,  help="Path to hifigan2.gguf")
 parser.add_argument("--output", default="./vocoder_full.onnx", help="Output ONNX path")
+parser.add_argument("--static", action="store_true",
+                    help="export fixed 100-mel-frame shapes (required for DLA, which rejects dynamic shapes)")
 args = parser.parse_args()
 
 reader = GGUFReader(args.gguf)
@@ -26,6 +36,11 @@ def g2t(t):
 
 W = {t.name: g2t(t) for t in reader.tensors}
 print(f"Loaded {len(W)} tensors, {sum(w.numel() for w in W.values()):,} params")
+
+# hifigan2.gguf 必须是 F32；量化过的 vocoder 权重这个导出脚本读不了
+_bad = sorted({str(t.tensor_type) for t in reader.tensors if t.tensor_type != 0})  # 0 = GGML_TYPE_F32
+if _bad:
+    raise SystemExit(f"hifigan2.gguf is not F32 (found {_bad}); re-export with an F32 vocoder gguf")
 
 lrelu_slope = 0.1
 HG2_SAMPLES_PER_MEL = 480
@@ -186,17 +201,18 @@ with torch.no_grad():
 print(f"mel {list(dummy_mel.shape)} + src {list(dummy_src.shape)} → stft {list(out.shape)}")
 
 ONNX = args.output
+dynamic_axes = None if args.static else {
+    "mel": {2: "T_mel"},
+    "source_stft": {2: "T_source"},
+    "stft_18ch": {2: "T_frame"},
+}
 torch.onnx.export(
     m, (dummy_mel, dummy_src), ONNX,
     input_names=["mel", "source_stft"],
     output_names=["stft_18ch"],
     opset_version=17,
     dynamo=False,
-    dynamic_axes={
-        "mel": {2: "T_mel"},
-        "source_stft": {2: "T_source"},
-        "stft_18ch": {2: "T_frame"},
-    },
+    dynamic_axes=dynamic_axes,
 )
-sz = os.path.getsize(ONNX) / 1048576
-print(f"Exported: {ONNX} ({sz:.1f} MB)")
+print(f"Exported: {ONNX} ({os.path.getsize(ONNX) / 1048576:.1f} MB)"
+      f"{' [static 1x80x100 / 1x18x12001]' if args.static else ' [dynamic]'}")

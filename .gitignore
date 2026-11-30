@@ -174,5 +174,5 @@ apps/
 # PyTorch checkpoint directories
 pt/
 tools/omni/**/pt/
-*.onnx
-*.plan
+tools/omni/**/*.onnx
+tools/omni/**/*.plan
