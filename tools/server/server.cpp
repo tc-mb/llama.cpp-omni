@@ -5815,7 +5815,7 @@ int main(int argc, char ** argv) {
         // LLM 模型路径由 llama-server 启动时的 --model 参数指定，这里不需要设置
         // params.model.path 已经由 ctx_server.model 提供
         
-        // 视觉编码器后端: "metal"(默认GPU) 或 "coreml"(ANE加速)
+        // 视觉编码器后端: "metal"(默认GPU)、"coreml"(ANE加速) 或 "trt"(TensorRT)
         std::string vision_backend = json_value(data, "vision_backend", std::string("metal"));
         if (vision_backend == "coreml") {
             // CoreML 模式：自动从 model_dir/vision/ 下查找 .mlmodelc
@@ -5831,6 +5831,32 @@ int main(int argc, char ** argv) {
         // 不传时回退到 OMNI_TRT_VOCODER_ENGINE 环境变量，两者都没有就用 ggml vocoder。
         params.token2wav_trt_vocoder_engine =
             json_value(data, "token2wav_trt_vocoder_engine", std::string(""));
+
+        // TensorRT 模式：引擎默认与 vision GGUF 同目录同名（.gguf -> .plan）。
+        // params 在请求之间复用，必须显式清空，避免沿用上一次 init 的引擎。
+        params.vision_trt_engine_path = "";
+        if (vision_backend == "trt") {
+            std::string engine_path = json_value(data, "vision_trt_engine_path", std::string("auto"));
+            if (engine_path.empty() || engine_path == "auto") {
+                engine_path = params.vpm_model;
+                const std::string ext = ".gguf";
+                if (engine_path.size() > ext.size() &&
+                    engine_path.compare(engine_path.size() - ext.size(), ext.size(), ext) == 0) {
+                    engine_path.replace(engine_path.size() - ext.size(), ext.size(), ".plan");
+                } else {
+                    engine_path += ".plan";
+                }
+            }
+            std::ifstream fe(engine_path, std::ios::binary);
+            if (fe.good()) {
+                params.vision_trt_engine_path = engine_path;
+                SRV_INF("%s: vision TRT engine = %s\n", __func__, engine_path.c_str());
+            } else {
+                // 不致命：omni_init 会退回 ggml 视觉后端
+                SRV_WRN("%s: vision TRT engine not found: %s, falling back to ggml\n",
+                        __func__, engine_path.c_str());
+            }
+        }
 
         // 在 omni_init 前校验关键文件，避免仅返回泛型 "omni_init failed"
         {

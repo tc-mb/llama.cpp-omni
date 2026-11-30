@@ -65,8 +65,10 @@ static void show_usage(const char * prog_name) {
         "  -ngl <n>            Number of GPU layers (default: 99)\n"
         "  --no-tts            Disable TTS output\n"
         "  --omni              Enable omni mode (audio + vision, media_type=2)\n"
-        "  --vision-backend <mode>  Vision compute backend: 'metal' (default) or 'coreml' (ANE)\n"
+        "  --vision-backend <mode>  Vision compute backend: 'metal' (default), 'coreml' (ANE) or 'trt' (TensorRT)\n"
         "  --vision-coreml <path>   Path to CoreML model (.mlmodelc), required when backend=coreml\n"
+        "  --vision-trt <path>      Path to TensorRT vision engine (.plan). Use 'auto' or leave empty with\n"
+        "                          --vision-backend trt to derive <vision>.plan next to the vision GGUF\n"
         "  --t2w-coreml <path>  Enable token2wav CoreML backend (DiT on CoreML, encoder on GPU)\n"
         "                        Use 'auto' to auto-discover CoreML model in model dir\n"
         "  --t2w-trt <path>     Enable TensorRT HiFi-GAN vocoder (requires ENABLE_TRT_VOCODER build)\n"
@@ -126,6 +128,18 @@ static std::string get_parent_dir(const std::string & path) {
         return path.substr(0, last_slash);
     }
     return ".";
+}
+
+// <vision>.gguf -> <vision>.plan (TensorRT engine lives next to the GGUF)
+static std::string derive_trt_engine_path(const std::string & vision_gguf) {
+    const std::string ext = ".gguf";
+    std::string path = vision_gguf;
+    if (path.size() > ext.size() && path.compare(path.size() - ext.size(), ext.size(), ext) == 0) {
+        path.replace(path.size() - ext.size(), ext.size(), ".plan");
+    } else {
+        path += ".plan";
+    }
+    return path;
 }
 
 static bool file_exists(const std::string & path) {
@@ -214,6 +228,7 @@ int main(int argc, char ** argv) {
     std::string projector_path_override;
     std::string vision_backend = "metal";  // vision backend: "metal" (default) or "coreml"
     std::string vision_coreml_model_path;  // CoreML model path (required when vision_backend=coreml)
+    std::string vision_trt_engine_path;    // TensorRT vision engine (.plan); "auto" = derive from vision GGUF
     std::string token2wav_coreml_model_path; // CoreML model path for token2wav DiT (empty = GPU only)
     std::string token2wav_trt_vocoder_engine; // TensorRT vocoder .plan path (empty = ggml vocoder)
     std::string ref_audio_path = "tools/omni/assets/default_ref_audio/default_ref_audio.wav";
@@ -267,13 +282,16 @@ int main(int argc, char ** argv) {
         }
         else if (arg == "--vision-backend" && i + 1 < argc) {
             vision_backend = argv[++i];
-            if (vision_backend != "metal" && vision_backend != "coreml") {
-                fprintf(stderr, "Error: --vision-backend must be 'metal' or 'coreml', got '%s'\n", vision_backend.c_str());
+            if (vision_backend != "metal" && vision_backend != "coreml" && vision_backend != "trt") {
+                fprintf(stderr, "Error: --vision-backend must be 'metal', 'coreml' or 'trt', got '%s'\n", vision_backend.c_str());
                 return 1;
             }
         }
         else if (arg == "--vision-coreml" && i + 1 < argc) {
             vision_coreml_model_path = argv[++i];
+        }
+        else if (arg == "--vision-trt" && i + 1 < argc) {
+            vision_trt_engine_path = argv[++i];
         }
         else if (arg == "--t2w-coreml" && i + 1 < argc) {
             token2wav_coreml_model_path = argv[++i];
@@ -318,6 +336,24 @@ int main(int argc, char ** argv) {
         if (!ctx_v) {
             fprintf(stderr, "Error: failed to init vision model\n");
             return 1;
+        }
+        // The vision-only benchmark takes a shortcut around omni_init, so wire the
+        // TensorRT engine up here too; otherwise --vision-backend trt silently
+        // benchmarks the ggml path.
+        if (vision_backend == "trt" && vision_trt_engine_path.empty()) {
+            vision_trt_engine_path = "auto";
+        }
+        if (!vision_trt_engine_path.empty()) {
+            if (vision_trt_engine_path == "auto") {
+                vision_trt_engine_path = derive_trt_engine_path(paths.vision);
+            }
+            if (file_exists(vision_trt_engine_path)) {
+                printf("Vision TRT engine: %s\n", vision_trt_engine_path.c_str());
+                vision_set_trt_vision_engine_path(ctx_v, vision_trt_engine_path.c_str());
+            } else {
+                fprintf(stderr, "Warning: TRT vision engine not found: %s, benchmarking ggml\n",
+                        vision_trt_engine_path.c_str());
+            }
         }
         omni_bench_vision(ctx_v, 4, bench_vision_image.c_str());
         vision_free(ctx_v);
@@ -370,6 +406,23 @@ int main(int argc, char ** argv) {
         }
         params.vision_coreml_model_path = vision_coreml_model_path;
     }
+    // TRT vision: explicit path, "auto", or implied by --vision-backend trt.
+    // A missing engine is a warning, not an error: the ggml backend stays usable.
+    if (vision_backend == "trt" && vision_trt_engine_path.empty()) {
+        vision_trt_engine_path = "auto";
+    }
+    if (!vision_trt_engine_path.empty()) {
+        if (vision_trt_engine_path == "auto") {
+            vision_trt_engine_path = derive_trt_engine_path(paths.vision);
+        }
+        if (file_exists(vision_trt_engine_path)) {
+            params.vision_trt_engine_path = vision_trt_engine_path;
+        } else {
+            fprintf(stderr, "Warning: TRT vision engine not found: %s, falling back to ggml\n",
+                    vision_trt_engine_path.c_str());
+            vision_trt_engine_path.clear();
+        }
+    }
     params.token2wav_coreml_model_path = token2wav_coreml_model_path;
     params.token2wav_trt_vocoder_engine = token2wav_trt_vocoder_engine;
     params.vpm_batch_encode = vision_batch_encode;
@@ -393,6 +446,7 @@ int main(int argc, char ** argv) {
     printf("  GPU layers: %d\n", n_gpu_layers);
     printf("  Vision backend: %s\n", vision_backend.c_str());
     printf("  Vision batch encode: %s\n", vision_batch_encode ? "enabled" : "disabled");
+    printf("  Vision TRT engine: %s\n", params.vision_trt_engine_path.empty() ? "disabled" : params.vision_trt_engine_path.c_str());
     if (vision_backend == "coreml") {
         printf("  Vision CoreML: %s\n", vision_coreml_model_path.c_str());
     }

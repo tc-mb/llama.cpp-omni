@@ -12,12 +12,20 @@
 #include "coreml/omni_coreml.h"
 #endif
 
+#if defined(ENABLE_TRT_VISION)
+#include "trt/omni_trt.h"
+#endif
+
 #include <cassert>
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <regex>
 #include <stdexcept>
 #include <unordered_set>
@@ -215,19 +223,14 @@ struct vision_ctx {
     // CoreML / ANE model path
     std::string coreml_model_path;
 
+    // TensorRT engine path
+    std::string trt_engine_path;
+
     ggml_backend_sched_ptr sched;
 
     // for debugging
     bool debug_graph = false;
     std::vector<ggml_tensor *> debug_print_tensors;
-
-    // Cached positional embeddings, keyed by the patch grid and embedding width.
-    // This is mutable state on the context, so callers must not invoke the
-    // vision encoding functions concurrently on the same context.
-    std::vector<float> pos_embed_cache;
-    int pos_embed_cache_w   = 0;
-    int pos_embed_cache_h   = 0;
-    int pos_embed_cache_dim = 0;
 
     vision_ctx(vision_context_params & ctx_params) {
         debug_graph = std::getenv("Omni_DEBUG_GRAPH") != nullptr;
@@ -870,6 +873,7 @@ private:
     // returns tensor with shape [n_embd, n_patches] (batch=1) or [n_embd, n_patches, batch_size] (batch>1)
     ggml_tensor * build_inp() {
         ggml_tensor * inp_raw = build_inp_raw();
+        cb(inp_raw, "inp_raw_copy", -1);
         ggml_tensor * inp = ggml_conv_2d(ctx0, model.patch_embeddings, inp_raw, patch_size, patch_size, 0, 0, 1, 1);
         if (batch_size > 1) {
             inp = ggml_reshape_3d(ctx0, inp, n_patches, n_embd, batch_size);
@@ -2256,6 +2260,66 @@ static std::vector<std::vector<float>> get_2d_sincos_pos_embed(int embed_dim, co
     return pos_embed_2d;
 }
 
+// Per-(grid, embed_dim) tables shared by the ggml and TensorRT paths. Building them
+// costs ~4M sin/cos pairs for a typical image (tens of ms), which dwarfs the encoder
+// itself once TensorRT is in play, so memoize on the grid size.
+struct vision_pos_tables {
+    std::vector<int32_t> positions;   // [n_pos] bucketed ids into the learned ViT pos embd
+    std::vector<float>   pos_embed;   // [n_pos * embed_dim] 2D sincos for the resampler
+};
+
+static std::mutex g_pos_tables_mutex;
+static std::map<std::tuple<int, int, int>, std::shared_ptr<const vision_pos_tables>> g_pos_tables;
+static std::deque<std::tuple<int, int, int>> g_pos_tables_order;
+// Each entry is ~16 MB for a 1020-patch image, so keep only the few most recent grids.
+static constexpr size_t g_pos_tables_max_entries = 8;
+
+// embed_dim <= 0 skips the sincos table (projectors that do not use it).
+static std::shared_ptr<const vision_pos_tables> vision_get_pos_tables(int pos_w, int pos_h, int embed_dim) {
+    const auto key = std::make_tuple(pos_w, pos_h, embed_dim);
+
+    std::lock_guard<std::mutex> lock(g_pos_tables_mutex);
+    auto it = g_pos_tables.find(key);
+    if (it != g_pos_tables.end()) {
+        return it->second;
+    }
+
+    auto tables = std::make_shared<vision_pos_tables>();
+    const int n_pos = pos_w * pos_h;
+
+    tables->positions.resize(n_pos);
+    std::vector<int> bucket_coords_h(pos_h);
+    std::vector<int> bucket_coords_w(pos_w);
+    for (int i = 0; i < pos_h; i++) {
+        bucket_coords_h[i] = std::floor(70.0 * i / pos_h);
+    }
+    for (int i = 0; i < pos_w; i++) {
+        bucket_coords_w[i] = std::floor(70.0 * i / pos_w);
+    }
+    for (int i = 0, id = 0; i < pos_h; i++) {
+        for (int j = 0; j < pos_w; j++) {
+            tables->positions[id++] = bucket_coords_h[i] * 70 + bucket_coords_w[j];
+        }
+    }
+
+    if (embed_dim > 0) {
+        auto pos_embed_t = get_2d_sincos_pos_embed(embed_dim, std::make_pair(pos_w, pos_h));
+        tables->pos_embed.resize(static_cast<size_t>(n_pos) * embed_dim);
+        for (int i = 0; i < n_pos; ++i) {
+            std::copy(pos_embed_t[i].begin(), pos_embed_t[i].end(),
+                      tables->pos_embed.begin() + static_cast<size_t>(i) * embed_dim);
+        }
+    }
+
+    g_pos_tables.emplace(key, tables);
+    g_pos_tables_order.push_back(key);
+    while (g_pos_tables_order.size() > g_pos_tables_max_entries) {
+        g_pos_tables.erase(g_pos_tables_order.front());
+        g_pos_tables_order.pop_front();
+    }
+    return tables;
+}
+
 
 //
 // vision query
@@ -2392,6 +2456,13 @@ bool vision_image_batch_encode(vision_ctx * ctx, const int n_threads, const visi
         ggml_backend_tensor_set(cur, values.data(), 0, ggml_nbytes(cur));
     };
 
+    auto set_input_raw = [&get_inp_tensor](const char * name, const void * data, ggml_type type, size_t nbytes) {
+        ggml_tensor * cur = get_inp_tensor(name);
+        GGML_ASSERT(cur->type == type);
+        GGML_ASSERT(ggml_nbytes(cur) == nbytes);
+        ggml_backend_tensor_set(cur, data, 0, nbytes);
+    };
+
     // set input pixel values for all images in the batch
     {
         const int nx = imgs.entries[0]->nx;
@@ -2418,64 +2489,22 @@ bool vision_image_batch_encode(vision_ctx * ctx, const int n_threads, const visi
     switch (ctx->model.model_type) {
         case MiniCPM_o:
             {
-                std::vector<int32_t> positions(pos_h * pos_w);
-                int bucket_coords_h[1024];
-                int bucket_coords_w[1024];
-                for (int i = 0; i < pos_h; i++){
-                    bucket_coords_h[i] = std::floor(70.0*i/pos_h);
-                }
-                for (int i = 0; i < pos_w; i++){
-                    bucket_coords_w[i] = std::floor(70.0*i/pos_w);
-                }
-                for (int i = 0, id = 0; i < pos_h; i++){
-                    for (int j = 0; j < pos_w; j++){
-                        positions[id++] = bucket_coords_h[i]*70 + bucket_coords_w[j];
-                    }
-                }
-                set_input_i32("positions", positions);
-
                 const int embed_dim = vision_n_mmproj_embd(ctx);
-
-                // The sincos positional embeddings are fully determined by the
-                // patch grid and the embedding width, so they are reused across
-                // calls with the same shape.
-                const bool pos_cache_hit = ctx->pos_embed_cache_w   == pos_w
-                                        && ctx->pos_embed_cache_h   == pos_h
-                                        && ctx->pos_embed_cache_dim == embed_dim;
-                if (!pos_cache_hit) {
-                    const auto pos_embed_t = get_2d_sincos_pos_embed(embed_dim, std::make_pair(pos_w, pos_h));
-
-                    // pos_embed is [embed_dim, n_pos, 1] — same for all batch elements (broadcast)
-                    ctx->pos_embed_cache.resize(static_cast<size_t>(embed_dim) * pos_w * pos_h);
-                    for (int i = 0; i < pos_w * pos_h; ++i) {
-                        for (int j = 0; j < embed_dim; ++j) {
-                            ctx->pos_embed_cache[static_cast<size_t>(i) * embed_dim + j] = pos_embed_t[i][j];
-                        }
-                    }
-                    ctx->pos_embed_cache_w   = pos_w;
-                    ctx->pos_embed_cache_h   = pos_h;
-                    ctx->pos_embed_cache_dim = embed_dim;
-                }
-
-                set_input_f32("pos_embed", ctx->pos_embed_cache);
+                // positions and the sincos pos_embed are fully determined by the patch
+                // grid and the embedding width, so both are cached and shared with the
+                // TRT path (see vision_get_pos_tables).
+                auto tables = vision_get_pos_tables(pos_w, pos_h, embed_dim);
+                set_input_raw("positions", tables->positions.data(), GGML_TYPE_I32,
+                              tables->positions.size() * sizeof(int32_t));
+                // pos_embed is [embed_dim, n_pos, 1] — same for all batch elements (broadcast)
+                set_input_raw("pos_embed", tables->pos_embed.data(), GGML_TYPE_F32,
+                              tables->pos_embed.size() * sizeof(float));
             } break;
         case MiniCPM_o_4_6:
             {
-                std::vector<int32_t> positions(pos_h * pos_w);
-                int bucket_coords_h[1024];
-                int bucket_coords_w[1024];
-                for (int i = 0; i < pos_h; i++){
-                    bucket_coords_h[i] = std::floor(70.0*i/pos_h);
-                }
-                for (int i = 0; i < pos_w; i++){
-                    bucket_coords_w[i] = std::floor(70.0*i/pos_w);
-                }
-                for (int i = 0, id = 0; i < pos_h; i++){
-                    for (int j = 0; j < pos_w; j++){
-                        positions[id++] = bucket_coords_h[i]*70 + bucket_coords_w[j];
-                    }
-                }
-                set_input_i32("positions", positions);
+                auto tables = vision_get_pos_tables(pos_w, pos_h, 0);
+                set_input_raw("positions", tables->positions.data(), GGML_TYPE_I32,
+                              tables->positions.size() * sizeof(int32_t));
 
                 const int half_h = pos_h / 2;
                 const int half_w = pos_w / 2;
@@ -2563,9 +2592,25 @@ bool vision_image_batch_encode(vision_ctx * ctx, const int n_threads, const visi
     if (ctx->debug_graph) {
         LOG_INF("\n\n---\n\n");
         LOG_INF("\n\nDebug graph:\n\n");
+        const char * dump_dir = std::getenv("Omni_DEBUG_GRAPH_DIR");
         for (ggml_tensor * t : ctx->debug_print_tensors) {
             std::vector<uint8_t> data(ggml_nbytes(t));
             ggml_backend_tensor_get(t, data.data(), 0, ggml_nbytes(t));
+            if (dump_dir && t->type == GGML_TYPE_F32) {
+                // <dir>/<name>.bin holds the raw f32 data, <name>.meta the ne[]/nb[] dims
+                std::string base = std::string(dump_dir) + "/" + t->name;
+                FILE * fp = std::fopen((base + ".bin").c_str(), "wb");
+                if (fp) {
+                    std::fwrite(data.data(), 1, data.size(), fp);
+                    std::fclose(fp);
+                }
+                fp = std::fopen((base + ".meta").c_str(), "w");
+                if (fp) {
+                    std::fprintf(fp, "%" PRId64 " %" PRId64 " %" PRId64 " %" PRId64 "\n",
+                                 t->ne[0], t->ne[1], t->ne[2], t->ne[3]);
+                    std::fclose(fp);
+                }
+            }
         }
     }
 
@@ -2597,6 +2642,14 @@ bool vision_image_encode(struct vision_ctx * ctx, const int n_threads, vision_im
     if (!ctx->coreml_model_path.empty()) {
         LOG_INF("vision use CoreML (ANE)\n");
         return vision_image_batch_encode_coreml(ctx, &imgs, vec);
+    }
+#endif
+#if defined(ENABLE_TRT_VISION)
+    if (!ctx->trt_engine_path.empty()) {
+        if (vision_image_batch_encode_trt(ctx, &imgs, vec)) {
+            return true;
+        }
+        LOG_WRN("%s: TRT vision encode failed, falling back to ggml\n", __func__);
     }
 #endif
     return vision_image_batch_encode(ctx, n_threads, &imgs, vec);
@@ -2788,6 +2841,211 @@ bool vision_image_batch_encode_coreml(vision_ctx * ctx, const vision_image_f32_b
 #else
     (void)ctx; (void)imgs_c_ptr; (void)vec;
     LOG_ERR("%s: CoreML support not compiled. Rebuild with -DENABLE_COREML=ON\n", __func__);
+    return false;
+#endif
+}
+
+//
+// TRT support
+//
+void vision_set_trt_vision_engine_path(struct vision_ctx * ctx, const char * engine_path) {
+    if (ctx && engine_path) {
+        ctx->trt_engine_path = std::string(engine_path);
+        LOG_INF("%s: TRT engine path set to: %s\n", __func__, engine_path);
+    }
+}
+
+#if defined(ENABLE_TRT_VISION)
+
+// Engines are process-wide: deserializing a .plan costs seconds and the same file
+// is shared by every vision_ctx (including across server re-inits / new sessions).
+//
+// The engine owns CUDA objects, so it must be released *before* the CUDA runtime
+// tears down the context at exit. cudart registers its own atexit handler on the
+// first CUDA call (inside OmniTrt::init), so registering ours afterwards makes it
+// run first and keeps static-destruction order from calling into a dead context.
+static std::mutex g_trt_mtx;
+static std::unique_ptr<omni::vision::OmniTrt> g_trt_encoder;
+static std::string g_trt_path;
+
+static void vision_trt_release_encoder() {
+    std::lock_guard<std::mutex> lock(g_trt_mtx);
+    g_trt_encoder.reset();
+    g_trt_path.clear();
+}
+
+static omni::vision::OmniTrt * vision_trt_acquire_encoder(const char * engine_path) {
+    static std::once_flag atexit_once;
+
+    std::lock_guard<std::mutex> lock(g_trt_mtx);
+
+    if (g_trt_encoder && g_trt_path == engine_path) {
+        return g_trt_encoder.get();
+    }
+
+    g_trt_encoder.reset();
+    g_trt_path.clear();
+
+    auto candidate = std::make_unique<omni::vision::OmniTrt>();
+    if (!candidate->init(engine_path)) {
+        LOG_ERR("%s: TRT engine init failed: %s\n", __func__, engine_path);
+        return nullptr;
+    }
+    g_trt_encoder = std::move(candidate);
+    g_trt_path = engine_path;
+
+    // Registered after CUDA init so it runs before cudart's own teardown.
+    std::call_once(atexit_once, []() { std::atexit(vision_trt_release_encoder); });
+    return g_trt_encoder.get();
+}
+
+#endif // ENABLE_TRT_VISION
+
+bool vision_trt_warmup(struct vision_ctx * ctx) {
+#if defined(ENABLE_TRT_VISION)
+    if (!ctx || ctx->trt_engine_path.empty()) {
+        return false;
+    }
+
+    const auto & hparams = ctx->model.hparams;
+    const int patch     = hparams.patch_size;
+    const int warm_img  = hparams.warmup_image_size > 0 ? hparams.warmup_image_size : hparams.image_size;
+    const int pos_w     = patch > 0 ? warm_img / patch : 0;
+    const int n_pos     = pos_w * pos_w;
+    if (n_pos <= 0) {
+        LOG_WRN("%s: invalid warmup image size %d\n", __func__, warm_img);
+        return false;
+    }
+
+    LOG_INF("%s: warming up vision TRT engine with %d patches (%dx%d image)...\n",
+            __func__, n_pos, warm_img, warm_img);
+    const int64_t t_start_us = ggml_time_us();
+
+    const int embed_dim = vision_n_mmproj_embd(ctx);
+    const int n_query   = vision_n_output_tokens(ctx);
+
+    std::vector<float>   dummy_pixels(static_cast<size_t>(3) * patch * patch * n_pos, 0.0f);
+    std::vector<int32_t> dummy_pos_ids(n_pos, 0);
+    std::vector<float>   dummy_pos_embed(static_cast<size_t>(n_pos) * embed_dim, 0.0f);
+    std::vector<float>   dummy_output(static_cast<size_t>(n_query) * embed_dim, 0.0f);
+
+    omni::vision::OmniTrt * encoder = vision_trt_acquire_encoder(ctx->trt_engine_path.c_str());
+    if (!encoder) {
+        return false;
+    }
+    if (encoder->patch_size() != patch ||
+        encoder->out_dim()  != embed_dim ||
+        encoder->n_out_tokens() != n_query) {
+        LOG_ERR("%s: engine shapes (patch=%d, out=%dx%d) do not match model (patch=%d, out=%dx%d)\n",
+                __func__, encoder->patch_size(), encoder->n_out_tokens(), encoder->out_dim(),
+                patch, n_query, embed_dim);
+        return false;
+    }
+    if (n_pos < encoder->min_patches() || n_pos > encoder->max_patches()) {
+        LOG_WRN("%s: warmup size %d patches outside engine profile [%d, %d]\n",
+                __func__, n_pos, encoder->min_patches(), encoder->max_patches());
+        return false;
+    }
+
+    const bool ok = encoder->run(n_pos, dummy_pixels.data(), dummy_pos_ids.data(),
+                                 dummy_pos_embed.data(), dummy_output.data());
+
+    const int64_t t_end_us = ggml_time_us();
+    if (ok) {
+        LOG_INF("%s: vision TRT warmup done in %.2f ms\n", __func__, (t_end_us - t_start_us) / 1000.0);
+    } else {
+        LOG_WRN("%s: vision TRT warmup failed, falling back to ggml vision backend\n", __func__);
+    }
+    return ok;
+#else
+    (void)ctx;
+    return false;
+#endif
+}
+
+bool vision_image_batch_encode_trt(vision_ctx * ctx, const vision_image_f32_batch * imgs_c_ptr, float * vec) {
+#if defined(ENABLE_TRT_VISION)
+    if (!ctx || !imgs_c_ptr) {
+        return false;
+    }
+    const vision_image_f32_batch & imgs = *imgs_c_ptr;
+    if (imgs.entries.size() != 1) {
+        // The exported engine has a batch dimension of 1. Multi-slice batching stays
+        // on the ggml path; per-image TRT still applies when the caller loops.
+        return false;
+    }
+
+    const auto & hparams = ctx->model.hparams;
+    const int patch_size = hparams.patch_size;
+
+    const vision_image_f32 * img = imgs.entries[0].get();
+    const int width  = img->nx;
+    const int height = img->ny;
+    if (patch_size <= 0 || width % patch_size != 0 || height % patch_size != 0) {
+        LOG_ERR("%s: image %dx%d is not a multiple of patch size %d\n",
+                __func__, width, height, patch_size);
+        return false;
+    }
+
+    const int pos_w = width  / patch_size;
+    const int pos_h = height / patch_size;
+    const int n_pos = pos_w * pos_h;
+
+    omni::vision::OmniTrt * encoder = vision_trt_acquire_encoder(ctx->trt_engine_path.c_str());
+    if (!encoder) {
+        return false;
+    }
+
+    // Guard against GGUF/engine mismatches (wrong model or a stale .plan).
+    const int embed_dim = vision_n_mmproj_embd(ctx);
+    const int n_query   = vision_n_output_tokens(ctx);
+    if (encoder->patch_size() != patch_size) {
+        LOG_ERR("%s: engine patch size %d != model patch size %d\n",
+                __func__, encoder->patch_size(), patch_size);
+        return false;
+    }
+    if (encoder->out_dim() != embed_dim || encoder->n_out_tokens() != n_query) {
+        LOG_ERR("%s: engine output %dx%d != model output %dx%d\n", __func__,
+                encoder->n_out_tokens(), encoder->out_dim(), n_query, embed_dim);
+        return false;
+    }
+    if (n_pos < encoder->min_patches() || n_pos > encoder->max_patches()) {
+        LOG_WRN("%s: %d patches outside engine profile [%d, %d], falling back to ggml\n",
+                __func__, n_pos, encoder->min_patches(), encoder->max_patches());
+        return false;
+    }
+
+    // Pack every patch into a single horizontal strip: [3, patch, patch * n_pos].
+    // A patch/patch conv with stride patch on this layout yields tokens in row-major
+    // patch order, matching the ggml path.
+    const int strip_w = n_pos * patch_size;
+    const int strip_n = strip_w * patch_size;
+    std::vector<float> inp_raw(static_cast<size_t>(3) * strip_n, 0.0f);
+
+    const float * src = img->buf.data();
+    int patch_index = 0;
+    for (int i = 0; i < height; i += patch_size) {
+        for (int j = 0; j < width; j += patch_size) {
+            for (int pi = 0; pi < patch_size; ++pi) {
+                for (int pj = 0; pj < patch_size; ++pj) {
+                    const int src_index = ((i + pi) * width + (j + pj)) * 3;
+                    const int dst_index = strip_w * pi + patch_index * patch_size + pj;
+                    inp_raw[           dst_index] = src[src_index];
+                    inp_raw[  strip_n + dst_index] = src[src_index + 1];
+                    inp_raw[2 * strip_n + dst_index] = src[src_index + 2];
+                }
+            }
+            ++patch_index;
+        }
+    }
+
+    // Bucketized positions + 2D sincos pos-embedding, shared with the ggml path.
+    auto tables = vision_get_pos_tables(pos_w, pos_h, embed_dim);
+
+    return encoder->run(n_pos, inp_raw.data(), tables->positions.data(), tables->pos_embed.data(), vec);
+#else
+    (void)ctx; (void)imgs_c_ptr; (void)vec;
+    LOG_ERR("%s: TRT support not compiled. Rebuild with -DENABLE_TRT_VISION=ON\n", __func__);
     return false;
 #endif
 }
