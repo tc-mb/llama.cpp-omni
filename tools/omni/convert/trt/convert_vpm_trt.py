@@ -150,13 +150,16 @@ def parse_args():
     p.add_argument("--trt-lib-dir", default=os.environ.get("TRT_LIB_DIR", ""),
                    help="Path to directory containing libnvinfer.so")
     # The engine is built with a dynamic patch count; these bound the TensorRT
-    # optimization profile. A 448x448 image slice is 32x32 = 1024 patches.
+    # optimization profile. A 448x448 image slice is 32x32 = 1024 patches, but the
+    # preprocessor rounds each side up to a patch multiple, so aspect ratios near
+    # 4:1 already reach ~1088. 1152 covers everything up to 16:1; anything larger
+    # falls back to the ggml graph instead of being truncated or zero-padded.
     p.add_argument("--min-patches", type=int, default=1,
                    help="Minimum patch count in the TRT profile (default: 1)")
     p.add_argument("--opt-patches", type=int, default=1024,
                    help="Patch count TensorRT optimizes for (default: 1024)")
-    p.add_argument("--max-patches", type=int, default=1024,
-                   help="Maximum patch count in the TRT profile (default: 1024)")
+    p.add_argument("--max-patches", type=int, default=1152,
+                   help="Maximum patch count in the TRT profile (default: 1152)")
     p.add_argument("--reuse-plan", action="store_true",
                    help="Skip ONNX export + engine build when --plan already exists")
     p.add_argument("--precision", choices=("fp16", "tf32", "fp32"), default="fp16",
