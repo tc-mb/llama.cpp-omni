@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from typing import Callable, Iterable, TYPE_CHECKING
 
 import torch
@@ -10,7 +12,7 @@ if TYPE_CHECKING:
 from .base import MmprojModel, ModelBase, TextModel, gguf, logger
 
 from .llama import LlamaModel
-from .qwen import Qwen3_5TextModel
+from .qwen import Qwen3_5MoeTextModel, Qwen3_5TextModel
 
 
 @ModelBase.register("MiniCPMForCausalLM")
@@ -115,6 +117,94 @@ class MiniCPM3Model(TextModel):
         )
 
 
+@ModelBase.register("MiniCPM5MoEForCausalLM")
+class MiniCPM5MoEModel(TextModel):
+    model_arch = gguf.MODEL_ARCH.MINICPM5_MOE
+
+    merge_expert = True
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if not self.hparams.get("use_gated_attention", False):
+            raise ValueError("MiniCPM5 MoE requires gated attention")
+
+    def set_gguf_parameters(self):
+        super().set_gguf_parameters()
+        hparams = self.hparams
+
+        self.gguf_writer.add_expert_count(hparams["n_routed_experts"])
+        self.gguf_writer.add_expert_shared_count(hparams.get("n_shared_experts", 0))
+
+        n_ff_exp = hparams["moe_intermediate_size"]
+        self.gguf_writer.add_expert_feed_forward_length(n_ff_exp)
+
+        if (routed_scaling_factor := hparams.get("routed_scaling_factor")) is not None:
+            self.gguf_writer.add_expert_weights_scale(routed_scaling_factor)
+        if hparams.get("norm_topk_prob", True):
+            self.gguf_writer.add_expert_weights_norm(True)
+
+        self.gguf_writer.add_expert_gating_func(gguf.ExpertGatingFuncType.SIGMOID)
+
+        # layers with a dense FFN before the first MoE layer
+        self.gguf_writer.add_leading_dense_block_count(hparams.get("first_k_dense_replace", 0))
+
+        head_dim = hparams.get("head_dim", hparams["hidden_size"] // hparams["num_attention_heads"])
+        self.gguf_writer.add_rope_dimension_count(head_dim)
+
+    _experts: list[dict[str, Tensor]] | None = None
+
+    def modify_tensors(self, data_torch: Tensor, name: str, bid: int | None) -> Iterable[tuple[str, Tensor]]:
+        if name.endswith("self_attn.q_proj.weight"):
+            n_head = self.hparams["num_attention_heads"]
+            head_dim = self.hparams.get("head_dim", self.hparams["hidden_size"] // n_head)
+            # HF interleaves query and gate rows within each head
+            query, gate = data_torch.reshape(n_head, 2 * head_dim, -1).chunk(2, dim=1)
+            query = query.reshape(n_head * head_dim, -1)
+            gate = gate.reshape(n_head * head_dim, -1)
+            # Q/K already use the NeoX RoPE layout expected by this architecture
+            yield self.format_tensor_name(gguf.MODEL_TENSOR.ATTN_Q, bid), query
+            yield self.format_tensor_name(gguf.MODEL_TENSOR.ATTN_GATE, bid), gate
+            return
+
+        # stack the per-expert weights into a single 3d tensor
+        if self.merge_expert and "mlp.experts" in name:
+            n_experts = self.hparams["n_routed_experts"]
+            assert bid is not None
+
+            if self._experts is None:
+                self._experts = [{} for _ in range(self.block_count)]
+
+            self._experts[bid][name] = data_torch
+
+            if len(self._experts[bid]) >= n_experts * 3:
+                for w_name in ["down_proj", "gate_proj", "up_proj"]:
+                    datas: list[Tensor] = []
+
+                    for xid in range(n_experts):
+                        ename = f"model.layers.{bid}.mlp.experts.{xid}.{w_name}.weight"
+                        datas.append(self._experts[bid][ename])
+                        del self._experts[bid][ename]
+
+                    data_torch = torch.stack(datas, dim=0)
+
+                    merged_name = f"model.layers.{bid}.mlp.experts.{w_name}.weight"
+
+                    yield from super().modify_tensors(data_torch, merged_name, bid)
+                return
+
+            return
+
+        yield from super().modify_tensors(data_torch, name, bid)
+
+    def prepare_tensors(self):
+        super().prepare_tensors()
+
+        if self._experts is not None:
+            experts = [k for d in self._experts for k in d.keys()]
+            if len(experts) > 0:
+                raise ValueError(f"Unprocessed experts: {experts}")
+
+
 # MiniCPM-V 4.6: text tower is Qwen3.5 (linear+full hybrid attention) wrapped under
 # `model.language_model.*`; vision tower is SigLIP + a window-attention ViT merger
 # + a final DownsampleMLP merger. The same HF arch is registered twice below: once as
@@ -144,13 +234,16 @@ class MiniCPMV4_6VisionModel(MmprojModel):
         if self.hparams_vision is not None:
             # In MiniCPM-V 4.6 `vision_config.image_size` (980) describes the SigLIP
             # positional embedding bucket grid (70 x 70), while the per-slice processing
-            # resolution is the preprocessor's `scale_resolution` (typically 448).
+            # resolution is the preprocessor's `scale_resolution` (448).
             # The CLIP loader in tools/mtmd/clip.cpp consumes `clip.vision.image_size`
             # as the slice size and warmup resolution, so report `scale_resolution` there
             # to match the upstream MiniCPMV4_6ImageProcessorPil slicing rules.
-            scale_resolution = self.preprocessor_config.get("scale_resolution")
-            if scale_resolution is not None:
-                self.hparams_vision["image_size"] = int(scale_resolution)
+            # MiniCPM-V 4.7's preprocessor_config.json omits `scale_resolution`, so fall
+            # back to the upstream MiniCPMV4_7ImageProcessor default (448) rather than
+            # leaking the 980 position-embedding grid into the CLIP hparams.
+            scale_resolution = self.preprocessor_config.get("scale_resolution", 448)
+            self.hparams_vision["image_size"] = int(scale_resolution)
+            logger.info(f"gguf: (minicpm) clip slice resolution = {scale_resolution}")
 
     def set_gguf_parameters(self):
         super().set_gguf_parameters()
@@ -182,3 +275,115 @@ class MiniCPMV4_6VisionModel(MmprojModel):
             return None
 
         return super().filter_tensors(item)
+
+
+# MiniCPM-V 4.7 shares the v4.6 stack: the same Qwen3.5 text tower (MoE variant when the
+# checkpoint says so) and the same SigLIP + vit_merger + merger vision tower.
+
+@ModelBase.register("MiniCPMV4_7ForConditionalGeneration")
+class MiniCPMV4_7TextModel(Qwen3_5TextModel):
+    model_arch = gguf.MODEL_ARCH.QWEN35
+
+    def set_gguf_parameters(self):
+        super().set_gguf_parameters()
+        # mtmd puts the time of the image canvas in slot z, slot t stays the KV cache position
+        self.gguf_writer.add_rope_section_order(gguf.RopeSectionOrder.ZYXT)
+
+    def __init__(self, dir_model, ftype, fname_out, *, hparams: dict | None = None, **kwargs):
+        if hparams is None:
+            hparams = ModelBase.load_hparams(dir_model, is_mistral_format=False)
+        text_config = hparams.get("text_config", {})
+        if text_config.get("model_type") == "qwen3_5_moe_text":
+            self.model_arch = gguf.MODEL_ARCH.QWEN35MOE
+        else:
+            self.model_arch = gguf.MODEL_ARCH.QWEN35
+        super().__init__(dir_model, ftype, fname_out, hparams=hparams, **kwargs)
+
+    @classmethod
+    def filter_tensors(cls, item: tuple[str, Callable[[], Tensor]]) -> tuple[str, Callable[[], Tensor]] | None:
+        name, gen = item
+
+        # vision merger -> belongs to the mmproj file
+        if name.startswith("model.merger."):
+            return None
+        # MTP tensors are not used at inference yet; align with Qwen3Next behaviour
+        if name.startswith("mtp"):
+            return None
+
+        return super().filter_tensors(item)
+
+
+@ModelBase.register("MiniCPMV4_7ForConditionalGeneration")
+class MiniCPMV4_7VisionModel(MmprojModel):
+    # MiniCPMV4_7ImageProcessorPil default; 4.7 checkpoints may omit scale_resolution
+    default_scale_resolution = 448
+    # overridden by variants that reuse this stack with a different projector
+    projector_type = gguf.VisionProjectorType.MINICPMV4_7
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # 4.7 moved downsample_mode to the model config, but an explicit preprocessor
+        # value still wins so that a copy of the model dir can export the 4x variant
+        self.downsample_mode = self.preprocessor_config.get(
+            "downsample_mode", self.global_config.get("downsample_mode", "16x"))
+        if self.downsample_mode not in {"4x", "16x"}:
+            raise ValueError(f"Unsupported downsample mode: {self.downsample_mode}")
+        if self.downsample_mode == "4x":
+            self.model_tensors = {
+                name: tensor for name, tensor in self.model_tensors.items()
+                if ".vit_merger." not in name
+            }
+
+        if self.hparams_vision is not None:
+            # like 4.6, `vision_config.image_size` is the SigLIP bucket grid, not the
+            # per-slice resolution; report scale_resolution so clip.cpp slices correctly
+            scale_resolution = self.preprocessor_config.get(
+                "scale_resolution", self.default_scale_resolution)
+            self.hparams_vision["image_size"] = int(scale_resolution)
+
+    def set_gguf_parameters(self):
+        super().set_gguf_parameters()
+        assert self.hparams_vision is not None
+
+        self.gguf_writer.add_clip_projector_type(self.projector_type)
+
+        # ViT merger 2x2 + final merger 2x2 = 4x; the 4x export drops the ViT merger
+        self.gguf_writer.add_vision_projector_scale_factor(
+            2 if self.downsample_mode == "4x" else 4)
+
+        # slice cap read by the reference image processor, so it travels with the model
+        max_slice_nums = self.preprocessor_config.get("max_slice_nums")
+        if max_slice_nums is not None:
+            self.gguf_writer.add_vision_max_slice_nums(int(max_slice_nums))
+
+        # borrow wa_layer_indexes for vit_merger insertion point
+        insert_layer_id = int(self.global_config.get(
+            "insert_layer_id", self.hparams_vision.get("insert_layer_id", 6)))
+        self.gguf_writer.add_vision_wa_layer_indexes([insert_layer_id])
+
+        self.gguf_writer.add_vision_use_gelu(True)
+        self.gguf_writer.add_vision_attention_layernorm_eps(
+            self.hparams_vision.get("layer_norm_eps", 1e-6))
+
+    @classmethod
+    def filter_tensors(cls, item: tuple[str, Callable[[], Tensor]]) -> tuple[str, Callable[[], Tensor]] | None:
+        name, gen = item
+
+        if name.startswith(("lm_head.", "mtp")):
+            return None
+
+        return super().filter_tensors(item)
+
+
+# MiniCPM-OCR 1.0: qwen35 text tower + 27-layer SigLIP vision tower, 4x only.
+# Text side matches 4.6 (no rope section order); the vision side reuses the 4.7
+# class because that one already drops vit_merger and writes scale_factor 2 for 4x.
+
+@ModelBase.register("MiniCPMOcrForConditionalGeneration")
+class MiniCPMOCR1_0TextModel(MiniCPMV4_6TextModel):
+    model_arch = gguf.MODEL_ARCH.QWEN35
+
+
+@ModelBase.register("MiniCPMOcrForConditionalGeneration")
+class MiniCPMOCR1_0VisionModel(MiniCPMV4_7VisionModel):
+    projector_type = gguf.VisionProjectorType.MINICPM_OCR_1_0

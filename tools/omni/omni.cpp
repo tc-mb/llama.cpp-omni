@@ -5982,7 +5982,8 @@ static bool generate_audio_tokens_local(
     return !output_audio_tokens.empty();
 }
 
-// Helper function to play WAV file
+// Helper function to play WAV file (not available on iOS)
+#if !TARGET_OS_IPHONE
 static void play_wav_file(const std::string& wav_file_path) {
 #ifndef _WIN32
     // Play audio asynchronously using fork() to avoid blocking TTS thread
@@ -6009,9 +6010,11 @@ static void play_wav_file(const std::string& wav_file_path) {
 #endif
     // Windows: no-op (audio playback handled by frontend)
 }
+#endif // !TARGET_OS_IPHONE
 
 
-// Helper function to move old output directory to old_output/<id>/
+// Helper function to move old output directory to old_output/<id>/ (not available on iOS)
+#if !TARGET_OS_IPHONE
 static void move_old_output_to_archive() {
     const std::string base_output_dir = "./tools/omni/output";
     const std::string old_output_base_dir = "./old_output";
@@ -6153,8 +6156,10 @@ static void move_old_output_to_archive() {
     } else {
     }
 }
+#endif // !TARGET_OS_IPHONE
 
-// Helper function to merge all WAV files into a single file
+// Helper function to merge all WAV files into a single file (not available on iOS)
+#if !TARGET_OS_IPHONE
 static void merge_wav_files(const std::string& output_dir, int num_chunks) {
     if (num_chunks == 0) {
         LOG_WRN("TTS: no chunks to merge\n");
@@ -6219,6 +6224,7 @@ static void merge_wav_files(const std::string& output_dir, int num_chunks) {
         LOG_WRN("TTS: failed to merge WAV files (tried ffmpeg and sox). Please install ffmpeg or sox.\n");
     }
 }
+#endif // !TARGET_OS_IPHONE
 
 // ==============================================================================
 // TTS Thread Function - Duplex Mode
@@ -6731,7 +6737,11 @@ void tts_thread_func_duplex(struct omni_context * ctx_omni, common_params *param
                 ctx_omni->warmup_done = true;
                 speek_cv.notify_all();
                 
-                merge_wav_files(tts_wav_output_dir, chunk_idx + 1);
+#if !TARGET_OS_IPHONE
+    #if !TARGET_OS_IPHONE
+            merge_wav_files(tts_wav_output_dir, chunk_idx + 1);
+#endif
+#endif
                 
                 if (ctx_omni->duplex_mode && !accumulated_is_end_of_turn) {
                     // LISTEN/CHUNK_EOS: 保持 TTS 状态
@@ -6816,7 +6826,9 @@ void tts_thread_func_duplex(struct omni_context * ctx_omni, common_params *param
             }
             
             // 重置 TTS 状态
+#if !TARGET_OS_IPHONE
             merge_wav_files(tts_wav_output_dir, chunk_idx + 1);
+#endif
             llama_memory_t mem = llama_get_memory(ctx_omni->ctx_tts_llama);
             if (mem) {
                 llama_memory_seq_rm(mem, 0, 0, -1);
@@ -7532,7 +7544,11 @@ void tts_thread_func(struct omni_context * ctx_omni, common_params *params) {
                 print_with_timestamp("TTS: finished processing all chunks\n");
                 
                 // Merge all WAV files into a single file
-                merge_wav_files(tts_wav_output_dir, chunk_idx + 1);
+#if !TARGET_OS_IPHONE
+    #if !TARGET_OS_IPHONE
+            merge_wav_files(tts_wav_output_dir, chunk_idx + 1);
+#endif
+#endif
                 // Python: end_of_turn = last_id in turn_terminator_token_ids
                 
                 // 🔧 保存当前 round_idx 用于 T2W（递增前的值）
@@ -9862,6 +9878,15 @@ static bool duplex_do_decode(omni_context * ctx_omni, common_params * params,
     // ---- force_listen：会话开局强制 LISTEN N 次 ----
     if (ctx_omni->force_listen_used < ctx_omni->force_listen_count) {
         ctx_omni->force_listen_used++;
+        if (ctx_omni->special_token_listen >= 0) {
+            common_sampler_accept(ctx_omni->ctx_sampler, ctx_omni->special_token_listen, true);
+            std::vector<llama_token> tokens = {ctx_omni->special_token_listen};
+            eval_tokens(ctx_omni, params, tokens, params->n_batch, &ctx_omni->n_past);
+        }
+        if (ctx_omni->special_token_unit_end >= 0) {
+            std::vector<llama_token> tokens = {ctx_omni->special_token_unit_end};
+            eval_tokens(ctx_omni, params, tokens, params->n_batch, &ctx_omni->n_past);
+        }
         ctx_omni->slide_last_was_listen = true;
         ctx_omni->ended_with_listen     = true;
         ctx_omni->current_turn_ended    = false;
@@ -10804,6 +10829,20 @@ bool stream_decode(struct omni_context * ctx_omni, std::string debug_dir, int ro
         // 用户音频的 KV cache 已经在 stream_prefill 阶段写入，所以不会丢失上下文。
         if (ctx_omni->force_listen_used < ctx_omni->force_listen_count) {
             ctx_omni->force_listen_used++;
+            {
+                std::lock_guard<std::mutex> llama_lock(ctx_omni->llama_mtx);
+                if (ctx_omni->special_token_listen >= 0) {
+                    common_sampler_accept(ctx_omni->ctx_sampler, ctx_omni->special_token_listen, true);
+                    std::vector<llama_token> tokens = {ctx_omni->special_token_listen};
+                    eval_tokens(ctx_omni, ctx_omni->params, tokens,
+                                ctx_omni->params->n_batch, &ctx_omni->n_past);
+                }
+                if (ctx_omni->special_token_unit_end >= 0) {
+                    std::vector<llama_token> tokens = {ctx_omni->special_token_unit_end};
+                    eval_tokens(ctx_omni, ctx_omni->params, tokens,
+                                ctx_omni->params->n_batch, &ctx_omni->n_past);
+                }
+            }
             ctx_omni->slide_last_was_listen = true;
             ctx_omni->ended_with_listen = true;
             ctx_omni->current_turn_ended = false;

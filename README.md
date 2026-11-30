@@ -105,6 +105,18 @@ The core runtime pipeline of llama.cpp-omni consists of three stages:
 
 > **Note**: Apple Silicon uses unified memory architecture. Recommended: 16GB Mac for Q4_K_M/Q8_0, 32GB+ Mac for F16.
 
+### On-device MoE Inference (LES)
+
+MiniCPM-V 4.7 35B-A3B runs on mobile devices with expert weights streamed from SSD. LES keeps
+decode speed usable without dropping experts. Decode speed as each optimization is added:
+
+| Device | Baseline | + LES | + mixed-precision quantization | + DSpark |
+|--------|---------:|------:|-------------------------------:|---------:|
+| iPhone 18 Pro Max (12 GB) | 3.38 token/s | 11.34 token/s | 17.16 token/s | **20.51 token/s** |
+| iPad Pro 11-inch M4 (16 GB) | 2.97 token/s | 9.81 token/s | 14.92 token/s | **17.39 token/s** |
+
+See [LES: Lookahead Expert Scheduling](docs/les/lookahead-expert-scheduling.md) for details.
+
 ---
 
 ## Quick Start
@@ -134,14 +146,21 @@ MiniCPM-o-4_5-gguf/
 ### Build
 
 ```bash
-# Configure
+# Configure for Linux (CPU) or macOS (Metal)
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 
 # Build
 cmake --build build --target llama-omni-server --target llama-omni-cli -j
 ```
 
-> CMake will auto-detect and enable Metal (macOS) or CUDA (Linux with NVIDIA GPU).
+For NVIDIA GPU acceleration on Linux, install the [CUDA toolkit](https://developer.nvidia.com/cuda-toolkit)
+and use this configure command instead, then run the build command above:
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON
+```
+
+> Metal is enabled by default on macOS. CUDA must be explicitly enabled with `-DGGML_CUDA=ON` on Linux.
 
 ### Usage
 
@@ -243,6 +262,7 @@ If you already have the GGUF weights from [Prerequisites](#prerequisites):
 
 ```bash
 # 1. Build the C++ engine
+# Linux + NVIDIA: install the CUDA toolkit and add -DGGML_CUDA=ON to the cmake command below.
 git clone https://github.com/tc-mb/llama.cpp-omni.git
 cd llama.cpp-omni && git checkout feat/web-demo \
     && cmake -B build -DCMAKE_BUILD_TYPE=Release \
@@ -302,7 +322,11 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --target llama-omni-server --target llama-omni-cli -j
 ```
 
-CMake auto-detects CUDA (Linux + NVIDIA) and Metal (macOS). After the build, `build/bin/llama-omni-server` is the binary `worker.py` will spawn — you do **not** need to start `llama-omni-server` yourself.
+Metal is enabled by default on macOS. On Linux, the command above builds the CPU backend;
+for NVIDIA GPU acceleration, install the CUDA toolkit and add `-DGGML_CUDA=ON` to the
+configure command. CUDA is not enabled automatically.
+
+After the build, `build/bin/llama-omni-server` is the binary `worker.py` will spawn — you do **not** need to start `llama-omni-server` yourself.
 
 **2. Install Python dependencies**
 
@@ -580,3 +604,15 @@ loop every ~1000ms:
     POST /v1/stream/decode   → consume SSE → play WAV files from output_dir
     N++
 ```
+
+---
+
+## Contributing
+
+We welcome contributions. Start with the **[contributing guide](docs/contributing/README.md)**,
+which links to the community task list grouped by difficulty, plus good first issues
+and open research areas.
+
+If you want to pick something up, comment on the linked issue before writing code.
+For anything beyond a trivial fix we would rather agree on the approach first than
+review a large pull request that goes the wrong way.

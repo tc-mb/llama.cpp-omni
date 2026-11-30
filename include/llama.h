@@ -315,6 +315,20 @@ extern "C" {
         // override key-value pairs of the model meta data
         const struct llama_model_kv_override * kv_overrides;
 
+        // Routed MoE experts and how many slots to keep resident per routed layer.
+        //
+        // There is exactly one expert layout: the one the model file declares in its
+        // own `les.moe.layout` metadata. A model either has routed experts or it does
+        // not, so `moe_slot_bank` only picks how the expert bytes are reached: non-zero
+        // streams them through a slot bank, zero maps them with the file. A non-zero
+        // bank on a model that declares no layout is rejected at load time.
+        int32_t moe_slot_bank;
+
+        // Use the trained expert predictor in the model file to decide what to prefetch,
+        // instead of asking each block's own router. Needs --moe-slot-bank, and the file
+        // must carry the predictor. Only affects prefetch, never the output.
+        bool moe_expert_predictor;
+
         // Keep the booleans together to avoid misalignment during copy-by-value.
         bool vocab_only;      // only load the vocabulary, no weights
         bool use_mmap;        // use mmap if possible
@@ -388,6 +402,10 @@ extern "C" {
         // note: the samplers must be sampler chains (i.e. use llama_sampler_chain_init)
         struct llama_sampler_seq_config * samplers;
         size_t                            n_samplers;
+
+        // a source/target/parent context
+        // can be utilized in various ways, for example by sharing results or llama_memory between 2 contexts
+        struct llama_context * ctx_other;
     };
 
     struct llama_model_tensor_override {
@@ -417,6 +435,11 @@ extern "C" {
         const struct llama_model_kv_override * kv_overrides;        // pointer to kv overrides
         const struct llama_model_tensor_override * tt_overrides;    // pointer to tensor overrides
         const int32_t * prune_layers;                               // pointer to layer indices to prune
+        // Write the routed MoE experts as LES regions inside the output instead of as
+        // separate per-family tensors. The streaming reader needs one expert per preadv,
+        // i.e. each expert's gate|up|down contiguous, which a plain GGUF layout does not
+        // provide. Requires a single output file (no --keep-split) and no --dry-run.
+        bool les_experts;
     } llama_model_quantize_params;
 
     typedef struct llama_logit_bias {
@@ -558,6 +581,16 @@ extern "C" {
     LLAMA_API int32_t llama_model_n_embd     (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_embd_inp (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_embd_out (const struct llama_model * model);
+
+    // 取 token 的输入 embedding（token_embd 的第 token 行），不做前向。
+    // `out` 的大小必须是 n_tokens * llama_model_n_embd(model) 个 float。
+    // 用于把「文本 token + 多模态 embedding」拼成同一个 embedding 批次送进 llama_decode()。
+    // 返回 0 表示成功，非 0 失败。
+    LLAMA_API int32_t llama_model_token_embd(
+            const struct llama_model * model,
+            const llama_token *        tokens,
+            int32_t                    n_tokens,
+            float *                    out);
     LLAMA_API int32_t llama_model_n_layer    (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_head     (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_head_kv  (const struct llama_model * model);
@@ -585,6 +618,23 @@ extern "C" {
 
     // Get metadata value as a string by key name
     LLAMA_API int32_t llama_model_meta_val_str(const struct llama_model * model, const char * key, char * buf, size_t buf_size);
+
+    // Geometry of the routed experts declared by a model file, read without loading it.
+    struct llama_moe_experts_geometry {
+        int32_t n_layer;        // number of layers carrying routed experts
+        int32_t n_expert;       // experts per layer
+        int32_t n_expert_used;  // top-k per layer
+        size_t  bytes_per_slot; // bytes of one expert slot, summed over layers
+    };
+
+    // Read the routed-expert geometry out of a model file's metadata, without loading
+    // any weights.
+    //
+    // Returns false when the file declares no routed experts, is unreadable, or the
+    // metadata is malformed. A caller that must size an expert cache before committing
+    // to a multi-gigabyte load runs this first.
+    LLAMA_API bool llama_moe_experts_geometry_from_file(
+            const char * path_model, struct llama_moe_experts_geometry * out);
 
     // Get the number of metadata key/value pairs
     LLAMA_API int32_t llama_model_meta_count(const struct llama_model * model);
@@ -966,6 +1016,24 @@ extern "C" {
     // Get the number of threads used for prompt and batch processing (multiple token).
     LLAMA_API int32_t llama_n_threads_batch(struct llama_context * ctx);
 
+    // MoE look-ahead expert prefetch depth. 0 = off (no next-layer predict / prefetch).
+    // 1..16 = number of next-layer experts predicted and preadv'd into the shared-bank tail.
+    // No-op if the context has no MoE experts. Rebuilds the decode graph.
+    LLAMA_API void llama_set_moe_lookahead_prefetch_depth(struct llama_context * ctx, int32_t depth);
+    LLAMA_API int32_t llama_get_moe_lookahead_prefetch_depth(const struct llama_context * ctx);
+
+    // After a finished generation: drop the MoE expert window's Metal buffers and
+    // host pages. Next llama_decode rewraps automatically. No-op without experts.
+    // Disable with LLAMA_MOE_PARK_WINDOW=0.
+    LLAMA_API void llama_moe_park_expert_memory(struct llama_context * ctx);
+
+    // Pre-read the static expert-window prewarm table (LLAMA_MOE_PREWARM) into the per-layer
+    // decode windows during an idle window *before* prefill. The decode windows are physically
+    // separate from the prefill bank, so the data survives prefill and the prefill→decode
+    // transition only re-publishes the slot mappings (no I/O). No-op without a experts / table.
+    // Must be called while no decode is in flight (e.g. after the vision encoder is unloaded).
+    LLAMA_API void llama_moe_prewarm_experts(struct llama_context * ctx);
+
     // Set whether the context outputs embeddings or not
     // TODO: rename to avoid confusion with llama_get_embeddings()
     LLAMA_API void llama_set_embeddings(struct llama_context * ctx, bool embeddings);
@@ -973,6 +1041,10 @@ extern "C" {
     // Set whether to use causal attention or not
     // If set to true, the model will only attend to the past tokens
     LLAMA_API void llama_set_causal_attn(struct llama_context * ctx, bool causal_attn);
+
+    // Runtime MoE top-k. 0 = model metadata. Must be <= GGUF / experts expert_used_count.
+    LLAMA_API void llama_set_n_expert_used(struct llama_context * ctx, int32_t n_expert_used);
+    LLAMA_API int32_t llama_n_expert_used(const struct llama_context * ctx);
 
     // Set whether the model is in warmup mode or not
     // If true, all model tensors are activated during llama_decode() to load and cache their weights.
