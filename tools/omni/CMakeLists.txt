@@ -2,6 +2,43 @@
 
 find_package(Threads REQUIRED)
 
+# TensorRT for TRT-accelerated vocoder
+option(ENABLE_TRT_VOCODER "Enable TensorRT-accelerated HiFi-GAN vocoder" OFF)
+if(ENABLE_TRT_VOCODER)
+    # 优先用 -DTRT_ROOT=/path/to/TensorRT 指定 tarball 解压目录，
+    # 否则在系统路径里找（apt 安装的 x86 / aarch64 都在下面，Jetson 也能命中）
+    find_path(TRT_INCLUDE_DIR NvInfer.h
+              HINTS ${TRT_ROOT} ${TRT_ROOT}/include
+              PATHS /usr/local/tensorrt/include /usr/local/TensorRT/include
+                    /usr/include/x86_64-linux-gnu /usr/include/aarch64-linux-gnu)
+    find_library(TRT_NVINFER_LIB nvinfer
+                 HINTS ${TRT_ROOT} ${TRT_ROOT}/lib ${TRT_ROOT}/lib64
+                 PATHS /usr/local/tensorrt/lib /usr/local/TensorRT/lib
+                       /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu)
+    find_path(TRT_CUDA_INCLUDE_DIR cuda_runtime.h
+              HINTS /usr/local/cuda/include /usr/local/cuda/targets/aarch64-linux/include
+                    /usr/local/cuda/targets/x86_64-linux/include)
+    find_library(TRT_CUDA_LIB cudart
+                 PATHS /usr/local/cuda/lib64 /usr/local/cuda/targets/aarch64-linux/lib
+                       /usr/local/cuda/targets/x86_64-linux/lib
+                       /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu)
+    if(TRT_INCLUDE_DIR AND TRT_NVINFER_LIB AND TRT_CUDA_LIB AND TRT_CUDA_INCLUDE_DIR)
+        message(STATUS "TensorRT vocoder enabled: ${TRT_NVINFER_LIB}")
+        set(TRT_FOUND TRUE)
+    else()
+        # 显式要求了 TRT 却找不到，必须硬报错；静默降级会让人误以为跑的是 TRT
+        message(FATAL_ERROR
+            "ENABLE_TRT_VOCODER=ON but TensorRT/CUDA runtime was not found.\n"
+            "  NvInfer.h        : ${TRT_INCLUDE_DIR}\n"
+            "  libnvinfer       : ${TRT_NVINFER_LIB}\n"
+            "  cuda_runtime.h   : ${TRT_CUDA_INCLUDE_DIR}\n"
+            "  libcudart        : ${TRT_CUDA_LIB}\n"
+            "Point CMake at your install with -DTRT_ROOT=/path/to/TensorRT "
+            "and/or -DCMAKE_CUDA_COMPILER=...")
+        set(ENABLE_TRT_VOCODER OFF)
+    endif()
+endif()
+
 # CoreML / ANE support option：在 macOS 上默认开，其它平台默认关
 if(APPLE)
     option(ENABLE_COREML "Enable CoreML/ANE support for vision encoder" ON)
@@ -47,6 +84,15 @@ endif()
 
 target_link_libraries     (omni PUBLIC ggml llama llama-common)
 target_link_libraries     (omni PRIVATE Threads::Threads)
+
+# TRT vocoder
+if(ENABLE_TRT_VOCODER)
+    target_sources(omni PRIVATE trt/trt_vocoder.cpp trt/trt_vocoder.h)
+    target_include_directories(omni PRIVATE ${TRT_INCLUDE_DIR})
+    target_include_directories(omni PRIVATE ${TRT_CUDA_INCLUDE_DIR})
+    target_link_libraries(omni PRIVATE ${TRT_NVINFER_LIB} ${TRT_CUDA_LIB})
+    target_compile_definitions(omni PRIVATE ENABLE_TRT_VOCODER)
+endif()
 target_include_directories(omni PUBLIC  .)
 target_include_directories(omni PRIVATE ../..)
 target_include_directories(omni PRIVATE ../../vendor)

@@ -1,5 +1,8 @@
 #pragma once
 
+#ifdef ENABLE_TRT_VOCODER
+#include "trt/trt_vocoder.h"
+#endif
 
 #include <cstdint>
 #include "ggml.h"
@@ -1892,7 +1895,7 @@ struct hg2_stft16_params {
     std::vector<float> host_istft_ola_kernel;
     bool hg_stft16_params_init(ggml_context * ctx);
     bool hg_stft16_params_build_consts(ggml_context * ctx);
-    bool hg_stft16_params_upload_consts(ggml_backend_t backend);
+    bool hg_stft16_params_upload_consts(ggml_backend_t backend, bool include_istft = true);
 };
 }  // namespace hifigan2
 }  // namespace vocoder
@@ -1965,11 +1968,13 @@ struct hg2_hift_generator {
                              ggml_tensor *  speech_feat_c80_t_b,
                              ggml_tensor *  cache_source_t1_b,
                              ggml_tensor ** out_wave_t_b,
-                             ggml_tensor ** out_source_t1_b);
+                             ggml_tensor ** out_source_t1_b,
+                             ggml_tensor ** out_source_stft = nullptr);
     bool build_graph_decode(ggml_context * ctx,
                             ggml_tensor *  speech_feat_c80_t_b,
                             ggml_tensor *  source_t1_b,
-                            ggml_tensor ** out_wave_t_b);
+                            ggml_tensor ** out_wave_t_b,
+                            ggml_tensor ** out_source_stft = nullptr);
 };
 }  // namespace hifigan2
 }  // namespace vocoder
@@ -2011,7 +2016,8 @@ struct voc_hg2_runner {
                                     ggml_tensor *  speech_feat_c80_t_b,
                                     ggml_tensor *  cache_source_t1_b,
                                     ggml_tensor ** out_wave_t_b,
-                                    ggml_tensor ** out_source_t1_b) const;
+                                    ggml_tensor ** out_source_t1_b,
+                                    ggml_tensor ** out_source_stft = nullptr) const;
     bool voc_hg2_runner_eval(const std::vector<float> & speech_feat_bct,
                              int64_t                    T_mel,
                              std::vector<float> &       out_wave_bt,
@@ -2024,6 +2030,18 @@ struct voc_hg2_runner {
                                     int64_t &                  out_T_audio,
                                     std::vector<float> &       out_source_bt1,
                                     int64_t &                  out_T_source) const;
+
+    // Compute only F0+NSF+source_STFT (~5ms on GPU). For TRT integration.
+    bool compute_source_stft(const std::vector<float> & speech_feat_bct,
+                             int64_t                    T_mel,
+                             std::vector<float> &       out_source_stft) const;
+    bool compute_source_stft(const std::vector<float> & speech_feat_bct,
+                             int64_t                    T_mel,
+                             const std::vector<float> & cache_source_bt1,
+                             int64_t                    Tc,
+                             std::vector<float> &       out_source_stft,
+                             std::vector<float> &       out_source_bt1,
+                             int64_t &                  out_T_source) const;
 };
 }  // namespace vocoder
 }  // namespace omni
@@ -2206,7 +2224,8 @@ class Token2Wav {
                      const std::string & vocoder_gguf,
                      const std::string & device_token2mel    = "gpu",
                      const std::string & device_vocoder      = "gpu",
-                     const std::string & coreml_model_path  = "");
+                     const std::string & coreml_model_path  = "",
+                     const std::string & trt_vocoder_engine = "");
 
     bool start_stream_with_prompt_cache_gguf(const std::string & prompt_cache_gguf_path,
                                              int                 n_timesteps = -1,
@@ -2238,6 +2257,10 @@ class Token2Wav {
 
     omni::vocoder::voc_hg2_model  voc_model_{};
     omni::vocoder::voc_hg2_runner voc_runner_{};
+#ifdef ENABLE_TRT_VOCODER
+    omni::vocoder::TrtVocoder      trt_vocoder_{};
+    bool                            use_trt_vocoder_ = false;
+#endif
 
     static constexpr int32_t kMelCacheLen    = 8;
     static constexpr int32_t kSamplesPerMel  = omni::vocoder::hifigan2::hg2_hift_generator::HG2_SAMPLES_PER_MEL;
@@ -2264,7 +2287,8 @@ struct Token2WavSession {
                                      const std::string & device_vocoder      = "gpu",
                                      int                 n_timesteps         = 10,
                                      float               temperature         = 1.0f,
-                                     const std::string & coreml_model_path  = "");
+                                     const std::string & coreml_model_path  = "",
+                                     const std::string & trt_vocoder_engine  = "");
 
     bool init_from_prompt_bundle(const std::string & encoder_gguf,
                                  const std::string & flow_matching_gguf,
@@ -2275,7 +2299,8 @@ struct Token2WavSession {
                                  const std::string & device_vocoder      = "gpu",
                                  int                 n_timesteps         = 10,
                                  float               temperature         = 1.0f,
-                                 const std::string & coreml_model_path  = "");
+                                 const std::string & coreml_model_path  = "",
+                                 const std::string & trt_vocoder_engine  = "");
 
     bool feed_tokens(const int32_t * tokens, int64_t n_tokens, bool is_final, std::vector<float> & wave_bt_out);
 

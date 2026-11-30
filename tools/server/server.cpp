@@ -5827,6 +5827,11 @@ int main(int argc, char ** argv) {
             params.vision_coreml_model_path = "";
         }
 
+        // token2wav 声码器：可选 TensorRT .plan（需 ENABLE_TRT_VOCODER 构建）。
+        // 不传时回退到 OMNI_TRT_VOCODER_ENGINE 环境变量，两者都没有就用 ggml vocoder。
+        params.token2wav_trt_vocoder_engine =
+            json_value(data, "token2wav_trt_vocoder_engine", std::string(""));
+
         // 在 omni_init 前校验关键文件，避免仅返回泛型 "omni_init failed"
         {
             auto check_model_file = [&](const char * role, const std::string & path) -> bool {

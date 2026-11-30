@@ -5339,7 +5339,8 @@ bool hg2_hift_generator::build_graph_forward(ggml_context * ctx,
                                             ggml_tensor *  speech_feat_c80_t_b,
                                             ggml_tensor *  cache_source_t1_b,
                                             ggml_tensor ** out_wave_t_b,
-                                            ggml_tensor ** out_source_t1_b) {
+                                            ggml_tensor ** out_source_t1_b,
+                                            ggml_tensor ** out_source_stft) {
     if (!ctx || !speech_feat_c80_t_b || !cache_source_t1_b || !out_wave_t_b || !out_source_t1_b) {
         return false;
     }
@@ -5390,9 +5391,14 @@ bool hg2_hift_generator::build_graph_forward(ggml_context * ctx,
     }
     s_over = ggml_cont(ctx, s_over);
     ggml_tensor * wave_t_b = nullptr;
-    if (!build_graph_decode(ctx, speech_feat_c80_t_b, s_over, &wave_t_b)) {
+    if (!build_graph_decode(ctx, speech_feat_c80_t_b, s_over, &wave_t_b, out_source_stft)) {
         LOG_ERROR( "hg2_hift.build_graph_forward: decode failed\n");
         return false;
+    }
+    if (out_source_stft) {
+        // Source-only mode: only source_stft was computed, skip waveform
+        *out_source_t1_b = s_over;
+        return true;
     }
     *out_wave_t_b    = wave_t_b;
     *out_source_t1_b = s_over;
@@ -5401,7 +5407,8 @@ bool hg2_hift_generator::build_graph_forward(ggml_context * ctx,
 bool hg2_hift_generator::build_graph_decode(ggml_context * ctx,
                                             ggml_tensor *  speech_feat_c80_t_b,
                                             ggml_tensor *  source_t1_b,
-                                            ggml_tensor ** out_wave_t_b) {
+                                            ggml_tensor ** out_wave_t_b,
+                                            ggml_tensor ** out_source_stft) {
     if (!ctx || !speech_feat_c80_t_b || !source_t1_b || !out_wave_t_b) {
         return false;
     }
@@ -5443,6 +5450,13 @@ bool hg2_hift_generator::build_graph_decode(ggml_context * ctx,
     stft_imag_tfb               = ggml_cont(ctx, stft_imag_tfb);
     ggml_tensor * s_stft_tcb    = ggml_concat(ctx, stft_real_tfb, stft_imag_tfb, 1);
     s_stft_tcb                  = ggml_cont(ctx, s_stft_tcb);
+
+    // Early exit for source-only mode (used by TRT integration)
+    if (out_source_stft) {
+        *out_source_stft = s_stft_tcb;
+        return true;
+    }
+
     ggml_tensor * x_tcb = ggml_permute(ctx, speech_feat_c80_t_b, 1, 0, 2, 3);
     x_tcb               = ggml_cont(ctx, x_tcb);
     x_tcb               = hg_hift_conv1d_f32(ctx, x_tcb, conv_pre_weight, conv_pre_bias, 1, 3, 1);
@@ -6476,25 +6490,31 @@ bool hg2_stft16_params::hg_stft16_params_build_consts(ggml_context * ctx) {
     return true;
 }
 // 上传常量到后端
-bool hg2_stft16_params::hg_stft16_params_upload_consts(ggml_backend_t backend) {
+bool hg2_stft16_params::hg_stft16_params_upload_consts(ggml_backend_t backend, bool include_istft) {
     if (!backend) {
         return false;
     }
-    if (!window || !window_sq || !dft_cos_t || !dft_sin_t || !nyq_sign || !istft_ola_kernel) {
+    if (!window || !dft_cos_t || !dft_sin_t) {
         return false;
     }
-    if (host_window.empty() || host_window_sq.empty() || host_dft_cos_t.empty() || host_dft_sin_t.empty() ||
-        host_nyq_sign.empty() || host_istft_ola_kernel.empty()) {
+    if (host_window.empty() || host_dft_cos_t.empty() || host_dft_sin_t.empty()) {
+        return false;
+    }
+    if (include_istft &&
+        (!window_sq || !nyq_sign || !istft_ola_kernel || host_window_sq.empty() || host_nyq_sign.empty() ||
+         host_istft_ola_kernel.empty())) {
         return false;
     }
     // 把常量拷到 backend（GPU/CPU）
     ggml_backend_tensor_set(window, host_window.data(), 0, host_window.size() * sizeof(float));
-    ggml_backend_tensor_set(window_sq, host_window_sq.data(), 0, host_window_sq.size() * sizeof(float));
-    ggml_backend_tensor_set(nyq_sign, host_nyq_sign.data(), 0, host_nyq_sign.size() * sizeof(float));
     ggml_backend_tensor_set(dft_cos_t, host_dft_cos_t.data(), 0, host_dft_cos_t.size() * sizeof(float));
     ggml_backend_tensor_set(dft_sin_t, host_dft_sin_t.data(), 0, host_dft_sin_t.size() * sizeof(float));
-    ggml_backend_tensor_set(istft_ola_kernel, host_istft_ola_kernel.data(), 0,
-                            host_istft_ola_kernel.size() * sizeof(float));
+    if (include_istft) {
+        ggml_backend_tensor_set(window_sq, host_window_sq.data(), 0, host_window_sq.size() * sizeof(float));
+        ggml_backend_tensor_set(nyq_sign, host_nyq_sign.data(), 0, host_nyq_sign.size() * sizeof(float));
+        ggml_backend_tensor_set(istft_ola_kernel, host_istft_ola_kernel.data(), 0,
+                                host_istft_ola_kernel.size() * sizeof(float));
+    }
     return true;
 }
 }  // namespace hifigan2
@@ -6687,7 +6707,8 @@ bool voc_hg2_runner::voc_hg2_runner_build_graph(ggml_context * ctx,
                                                 ggml_tensor *  speech_feat_c80_t_b,
                                                 ggml_tensor *  cache_source_t1_b,
                                                 ggml_tensor ** out_wave_t_b,
-                                                ggml_tensor ** out_source_t1_b) const {
+                                                ggml_tensor ** out_source_t1_b,
+                                                ggml_tensor ** out_source_stft) const {
     if (!model || !model->hg2 || !ctx || !gf || !speech_feat_c80_t_b || !cache_source_t1_b || !out_wave_t_b ||
         !out_source_t1_b) {
         return false;
@@ -6700,8 +6721,17 @@ bool voc_hg2_runner::voc_hg2_runner_build_graph(ggml_context * ctx,
     model->hg2->gen.source_nsf.sine_gen.hg_sine_gen2_init(ctx, 8);
     ggml_tensor * wave_t_b    = nullptr;
     ggml_tensor * source_t1_b = nullptr;
-    if (!model->hg2->gen.build_graph_forward(ctx, speech_feat_c80_t_b, cache_source_t1_b, &wave_t_b, &source_t1_b)) {
+    ggml_tensor * src_stft_tcb = nullptr;
+    ggml_tensor ** src_stft_out = out_source_stft ? &src_stft_tcb : nullptr;
+    if (!model->hg2->gen.build_graph_forward(ctx, speech_feat_c80_t_b, cache_source_t1_b, &wave_t_b, &source_t1_b, src_stft_out)) {
         return false;
+    }
+    if (out_source_stft) {
+        // Source-only mode: only source_stft was computed
+        *out_source_stft = src_stft_tcb;
+        *out_source_t1_b = source_t1_b;
+        ggml_build_forward_expand(gf, src_stft_tcb);
+        return true;
     }
     wave_t_b    = ggml_cont(ctx, wave_t_b);
     source_t1_b = ggml_cont(ctx, source_t1_b);
@@ -6825,6 +6855,125 @@ bool voc_hg2_runner::voc_hg2_runner_eval_stream(const std::vector<float> & speec
     ggml_free(ctx);
     return true;
 }
+
+bool voc_hg2_runner::compute_source_stft(const std::vector<float> & speech_feat_bct,
+                                          int64_t                    T_mel,
+                                          std::vector<float> &       out_source_stft) const {
+    std::vector<float> empty_cache;
+    std::vector<float> source_dummy;
+    int64_t            T_source_dummy = 0;
+    return compute_source_stft(speech_feat_bct, T_mel, empty_cache, 0, out_source_stft, source_dummy,
+                               T_source_dummy);
+}
+
+bool voc_hg2_runner::compute_source_stft(const std::vector<float> & speech_feat_bct,
+                                          int64_t                    T_mel,
+                                          const std::vector<float> & cache_source_bt1,
+                                          int64_t                    Tc,
+                                          std::vector<float> &       out_source_stft,
+                                          std::vector<float> &       out_source_bt1,
+                                          int64_t &                  out_T_source) const {
+    // Lightweight: runs only F0 predictor + NSF + source STFT (~5ms on GPU).
+    // Uses the same ggml backend but builds a source-only graph.
+    out_source_stft.clear();
+    out_source_bt1.clear();
+    out_T_source = 0;
+    if (!model || !model->hg2 || !model->backend || !model->galloc) {
+        std::fprintf(stderr, "compute_source_stft: model/backend not initialized\n");
+        return false;
+    }
+    const int64_t B = 1, C = 80;
+    if (T_mel <= 0 || speech_feat_bct.size() != (size_t)(B * C * T_mel)) {
+        std::fprintf(stderr, "compute_source_stft: invalid mel size, T_mel=%lld size=%zu expected=%zu\n",
+                     (long long) T_mel, speech_feat_bct.size(), (size_t)(B * C * T_mel));
+        return false;
+    }
+    if (Tc < 0) {
+        std::fprintf(stderr, "compute_source_stft: invalid Tc=%lld\n", (long long) Tc);
+        return false;
+    }
+    if (!(Tc == 0 && cache_source_bt1.empty()) && (int64_t) cache_source_bt1.size() != Tc * B) {
+        std::fprintf(stderr, "compute_source_stft: invalid cache size, Tc=%lld size=%zu\n",
+                     (long long) Tc, cache_source_bt1.size());
+        return false;
+    }
+
+    ggml_init_params params{};
+    params.mem_size   = 512ull * 1024ull * 1024ull;
+    params.mem_buffer = nullptr;
+    params.no_alloc   = true;
+    ggml_context * ctx = ggml_init(params);
+    if (!ctx) {
+        std::fprintf(stderr, "compute_source_stft: ggml_init failed\n");
+        return false;
+    }
+
+    ggml_tensor * speech_upload   = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, T_mel, C, B);
+    ggml_tensor * mel_tcb         = ggml_cont(ctx, ggml_permute(ctx, speech_upload, 1, 0, 2, 3));
+    ggml_tensor * cache_source    = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, Tc, 1, B);
+    ggml_tensor * src_stft_tcb    = nullptr;
+    ggml_tensor * wave_dummy      = nullptr;
+    ggml_tensor * source_dummy    = nullptr;
+
+    ggml_cgraph * gf = ggml_new_graph_custom(ctx, GGML_DEFAULT_GRAPH_SIZE * 256, false);
+    ggml_gallocr * tmp_galloc = nullptr;
+    {
+        if (!voc_hg2_runner_build_graph(ctx, gf, mel_tcb, cache_source, &wave_dummy, &source_dummy, &src_stft_tcb)) {
+            std::fprintf(stderr, "compute_source_stft: build source graph failed\n");
+            ggml_free(ctx); return false;
+        }
+        ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(model->backend);
+        tmp_galloc = ggml_gallocr_new(buft);
+        if (!tmp_galloc) {
+            std::fprintf(stderr, "compute_source_stft: ggml_gallocr_new failed\n");
+            ggml_free(ctx); return false;
+        }
+        if (!ggml_gallocr_alloc_graph(tmp_galloc, gf)) {
+            std::fprintf(stderr, "compute_source_stft: ggml_gallocr_alloc_graph failed\n");
+            ggml_gallocr_free(tmp_galloc); ggml_free(ctx); return false;
+        }
+    }
+    // Upload mel
+    hg_backend_tensor_set(model->backend, speech_upload, speech_feat_bct.data(),
+                           speech_feat_bct.size() * sizeof(float));
+    if (Tc > 0) {
+        hg_backend_tensor_set(model->backend, cache_source, cache_source_bt1.data(),
+                              cache_source_bt1.size() * sizeof(float));
+    }
+    if (!model->hg2->gen.dsp.hg_stft16_params_upload_consts(model->backend, false) ||
+        !model->hg2->gen.source_nsf.sine_gen.hg_sine_gen2_upload_consts(model->backend)) {
+        std::fprintf(stderr, "compute_source_stft: upload source constants failed\n");
+        ggml_gallocr_free(tmp_galloc); ggml_free(ctx); return false;
+    }
+
+    if (ggml_backend_graph_compute(model->backend, gf) != GGML_STATUS_SUCCESS) {
+        std::fprintf(stderr, "compute_source_stft: ggml_backend_graph_compute failed\n");
+        ggml_gallocr_free(tmp_galloc); ggml_free(ctx); return false;
+    }
+
+    // Download source_stft: [18, T_frame, B] = 18*T_frame floats
+    std::vector<float> src_tcb;
+    if (!hg_read_tensor_3d_tcb_f32(model->backend, src_stft_tcb, src_tcb)) {
+        std::fprintf(stderr, "compute_source_stft: read source_stft failed\n");
+        ggml_gallocr_free(tmp_galloc); ggml_free(ctx); return false;
+    }
+    out_source_stft.swap(src_tcb);
+    std::vector<float> source_tcb;
+    if (!hg_read_tensor_3d_tcb_f32(model->backend, source_dummy, source_tcb)) {
+        std::fprintf(stderr, "compute_source_stft: read source cache failed\n");
+        ggml_gallocr_free(tmp_galloc); ggml_free(ctx); return false;
+    }
+    out_T_source = source_dummy->ne[0];
+    std::vector<float> source_t1b((size_t) out_T_source);
+    for (int64_t t = 0; t < out_T_source; ++t) {
+        source_t1b[(size_t) t] = source_tcb[(size_t) t];
+    }
+    hg_t1b_to_bt1(source_t1b, out_T_source, B, out_source_bt1);
+    ggml_gallocr_free(tmp_galloc);
+    ggml_free(ctx);
+    return true;
+}
+
 }  // namespace vocoder
 }  // namespace omni
 
@@ -9672,7 +9821,8 @@ bool Token2Wav::load_models(const std::string & encoder_gguf,
                             const std::string & vocoder_gguf,
                             const std::string & device_token2mel,
                             const std::string & device_vocoder,
-                            const std::string & coreml_model_path) {
+                            const std::string & coreml_model_path,
+                            const std::string & trt_vocoder_engine) {
     reset_stream();
 
     constexpr int kDefaultThreads = 8;
@@ -9690,6 +9840,19 @@ bool Token2Wav::load_models(const std::string & encoder_gguf,
 
     voc_runner_.model = &voc_model_;
     models_loaded_    = true;
+
+#ifdef ENABLE_TRT_VOCODER
+    if (!trt_vocoder_engine.empty()) {
+        omni::vocoder::TrtVocoderConfig cfg;
+        cfg.engine_path = trt_vocoder_engine;
+        cfg.max_mel_frames = 100;
+        if (trt_vocoder_.init(cfg)) {
+            use_trt_vocoder_ = true;
+            fprintf(stderr, "[TRT] TRT vocoder enabled: %s\n", trt_vocoder_engine.c_str());
+        }
+    }
+#endif
+
     return true;
 }
 
@@ -9794,9 +9957,46 @@ bool Token2Wav::push_tokens_window(const int32_t *      tokens,
     std::vector<float> out_source_bt1;
     int64_t            out_T_source = 0;
     const auto t_voc0 = clock::now();
-    if (!voc_runner_.voc_hg2_runner_eval_stream(mel_in_bct, T_mel, voc_cache_source_bt1_, voc_Tc_, wave_bt_out,
-                                                out_T_audio, out_source_bt1, out_T_source)) {
-        LOG_ERROR( "Token2Wav.push_tokens_window: voc_hg2_runner_eval_stream failed\n");
+
+    bool voc_ok = false;
+#ifdef ENABLE_TRT_VOCODER
+    if (use_trt_vocoder_) {
+        std::vector<float> src_stft;
+        voc_ok = voc_runner_.compute_source_stft(mel_in_bct, T_mel, voc_cache_source_bt1_, voc_Tc_, src_stft,
+                                                 out_source_bt1, out_T_source);
+        if (voc_ok) {
+            if (src_stft.empty() || (src_stft.size() % 18) != 0) {
+                std::fprintf(stderr, "[TRT][WARN] push_tokens_window: invalid source_stft size=%zu (T_mel=%lld)\n",
+                             src_stft.size(), (long long) T_mel);
+                voc_ok = false;
+            }
+        } else {
+            std::fprintf(stderr, "[TRT][WARN] push_tokens_window: compute_source_stft failed (T_mel=%lld)\n",
+                         (long long) T_mel);
+        }
+        if (voc_ok) {
+            const int64_t T_source_frame = (int64_t) src_stft.size() / 18;
+            voc_ok = trt_vocoder_.infer(mel_in_bct.data(), (int)T_mel, src_stft.data(), (int)T_source_frame,
+                                        wave_bt_out, out_T_audio);
+            if (!voc_ok) {
+                std::fprintf(stderr,
+                             "[TRT][WARN] push_tokens_window: infer failed (T_mel=%lld, T_source=%lld)\n",
+                             (long long) T_mel, (long long) T_source_frame);
+            }
+        }
+        if (!voc_ok) {
+            // 宁可慢也不能静音：本 chunk 退回 ggml vocoder 重算
+            std::fprintf(stderr, "[TRT][WARN] push_tokens_window: falling back to ggml vocoder for this chunk\n");
+        }
+    }
+    if (!use_trt_vocoder_ || !voc_ok)
+#endif
+    {
+        voc_ok = voc_runner_.voc_hg2_runner_eval_stream(mel_in_bct, T_mel, voc_cache_source_bt1_, voc_Tc_, wave_bt_out,
+                                                         out_T_audio, out_source_bt1, out_T_source);
+    }
+    if (!voc_ok) {
+        LOG_ERROR( "Token2Wav.push_tokens_window: vocoder failed\n");
         return false;
     }
     const auto t_voc1 = clock::now();
