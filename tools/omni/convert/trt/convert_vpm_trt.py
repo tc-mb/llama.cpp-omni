@@ -159,8 +159,9 @@ def parse_args():
                    help="Maximum patch count in the TRT profile (default: 1024)")
     p.add_argument("--reuse-plan", action="store_true",
                    help="Skip ONNX export + engine build when --plan already exists")
-    p.add_argument("--precision", choices=("fp16", "fp32"), default="fp16",
-                   help="Engine precision (default: fp16). fp32 is slower but bit-closer to ggml")
+    p.add_argument("--precision", choices=("fp16", "tf32", "fp32"), default="fp16",
+                   help="Engine precision: fp16 (fastest, ~0.8%% off the fp32 reference), "
+                        "tf32 (FP32 engine with TF32 tensor cores, ~0.16%%), fp32 (exact to ~1e-6)")
     p.add_argument("--pin-fp32", default="norm,softmax",
                    help="Comma-separated layer categories kept in FP32 when --precision fp16: "
                         "norm,softmax,activation,elementwise,reduce,pool,all (default: norm,softmax)")
@@ -285,6 +286,14 @@ def main():
                     layer.precision = trt.DataType.FLOAT
                     kept += 1
             print(f"  {kept} layers pinned to FP32 ({','.join(sorted(wanted)) or 'none'})")
+        elif args.precision == "fp32":
+            # TensorRT enables TF32 by default and TF32 also carries just 10 mantissa
+            # bits, so `--precision fp32` would otherwise behave much like `tf32`.
+            config.clear_flag(trt.BuilderFlag.TF32)
+            print("  TF32 disabled (true FP32 math)")
+        else:
+            config.set_flag(trt.BuilderFlag.TF32)
+            print("  TF32 enabled (FP32 tensors, 10-bit mantissa tensor cores)")
 
 
         profile = builder.create_optimization_profile()
