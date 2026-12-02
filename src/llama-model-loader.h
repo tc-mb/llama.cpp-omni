@@ -287,6 +287,7 @@ struct llama_model_loader {
     ///
     /// 名字不在文件里时返回 nullptr —— manifest 布局走的就是这条路。
     const llama_moe_region * take_expert_region(const char * name);
+    void validate_expert_regions() const;
 
     /// 专家区的最小文件偏移；没有专家区时为 (size_t) -1。
     /// init_mappings() 用它把加载期预读限制在常驻前缀内。
