@@ -1002,6 +1002,7 @@ struct llama_model::impl {
 
     // contexts where the model tensors metadata is stored as well as the corresponding buffers:
     std::vector<std::pair<ggml_context_ptr, std::vector<ggml_backend_buffer_ptr>>> ctxs_bufs;
+    ggml_context_ptr expert_meta;
 
     buft_list_t cpu_buft_list;
     std::map<ggml_backend_dev_t, buft_list_t> gpu_buft_list;
@@ -1654,6 +1655,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         }
     }
     ml.done_getting_tensors(ml.partial_load);
+    pimpl->expert_meta = std::move(ml.expert_meta);
 
     GGML_ASSERT(!(output && tok_embd &&
             strcmp(output->name, tok_embd->name) == 0 &&
@@ -1859,21 +1861,9 @@ ggml_tensor * llama_model_base::create_tensor_own_alloc(llama_model_loader & ml,
 }
 
 ggml_tensor * llama_model_base::create_expert_tensor_from_manifest(llama_model_loader & ml, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, ggml_type type) {
-    // gguf 里没有这个专家张量（已剥离），只能用 experts manifest 的形状/类型合成。
-    // 必须放在 alloc_only_buft 上：专家内容是 preadv 运行时写入的，不能被 mmap
-    // 的文件映射包住（见 create_tensor_own_alloc 的说明）。
-    ggml_backend_dev_t dev = tn.bid == -1
-        ? nullptr
-        : ggml_backend_buft_get_device(pimpl->dev_layer.at(tn.bid).buft_list->front().second);
-
-    const auto it = dev ? pimpl->alloc_only_buft.find(dev) : pimpl->alloc_only_buft.end();
-    if (it == pimpl->alloc_only_buft.end()) {
-        throw std::runtime_error(format(
-            "%s: backend has no alloc-only buft, cannot synthesize stripped expert tensor '%s'",
-            __func__, tn.str().c_str()));
-    }
-
-    return ml.create_tensor_alloc(hparams, it->second, tn.str(), ne, type);
+    // Only describe the stripped tensor here. Each llama_context owns its writable
+    // LES bank; these templates must never be mmap'd or allocated as model weights.
+    return ml.create_expert_template(hparams, tn.str(), ne, type);
 }
 
 std::string llama_model::arch_name() const {
@@ -2230,10 +2220,10 @@ bool llama_model::moe_expert_predictor_enabled() const {
 ggml_backend_buffer_type_t llama_model::moe_expert_predictor_buft() const {
     // The _prev weights are optional; the plain predictor weights are not.
     for (uint32_t il = hparams.n_layer_dense_lead; il < hparams.n_layer; ++il) {
-        if (layers[il].ffn_gate_inp_pred_prev) {
+        if (layers[il].ffn_gate_inp_pred_prev && layers[il].ffn_gate_inp_pred_prev->buffer) {
             return ggml_backend_buffer_get_type(layers[il].ffn_gate_inp_pred_prev->buffer);
         }
-        if (layers[il].ffn_gate_inp_pred) {
+        if (layers[il].ffn_gate_inp_pred && layers[il].ffn_gate_inp_pred->buffer) {
             return ggml_backend_buffer_get_type(layers[il].ffn_gate_inp_pred->buffer);
         }
     }

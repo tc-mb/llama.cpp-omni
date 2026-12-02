@@ -1307,13 +1307,18 @@ struct ggml_tensor * llama_model_loader::create_tensor(
     return tensor;
 }
 
-ggml_tensor * llama_model_loader::create_tensor_alloc(
+ggml_tensor * llama_model_loader::create_expert_template(
         const llama_hparams & hparams,
-        ggml_backend_buffer_type_t buft,
         const std::string & name,
         const std::initializer_list<int64_t> & ne,
         ggml_type type) {
-    ggml_context * ctx = ctx_for_buft(hparams, buft);
+    if (!expert_meta) {
+        expert_meta.reset(ggml_init({ggml_tensor_overhead() * (16 * hparams.n_layer + 64), nullptr, true}));
+        if (!expert_meta) {
+            throw std::runtime_error("failed to create LES bank templates");
+        }
+    }
+    ggml_context * ctx = expert_meta.get();
 
     // 与 create_tensor 一样记下 ctx：expert_ctx / last_create_ctx 供后续
     // 建「decode 窗口」的 view 用（见 virtualize_expert_tensor）。
