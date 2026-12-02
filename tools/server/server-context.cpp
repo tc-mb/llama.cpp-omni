@@ -18,6 +18,7 @@
 #include "mtmd-helper.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cstddef>
 #include <cinttypes>
 #include <exception>
@@ -51,6 +52,16 @@ static bool spec_probe_on() {
         return p && *p && *p != '0';
     }();
     return on;
+}
+
+static uint32_t resolve_draft_ubatch(const llama_context_params & cparams, uint32_t requested) {
+    if (requested == 0) {
+        return cparams.n_ubatch;
+    }
+
+    const uint32_t inherited = cparams.n_ubatch == 0 ? cparams.n_batch : cparams.n_ubatch;
+    // Never grow the inherited batch, even when it is smaller than one draft block.
+    return std::min({inherited, cparams.n_batch, std::max(16u, requested)});
 }
 
 // state diagram: https://github.com/ggml-org/llama.cpp/pull/9283
@@ -777,6 +788,30 @@ private:
 
         std::string & mmproj_path = params_base.mmproj.path;
         bool has_mmproj = !mmproj_path.empty();
+
+        const auto & spec_types = params_base.speculative.types;
+        const bool spec_mtp = std::find(spec_types.begin(), spec_types.end(),
+                                        COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != spec_types.end();
+        const bool spec_dspark = std::find(spec_types.begin(), spec_types.end(),
+                                           COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK) != spec_types.end();
+        const bool spec_dflash = std::find(spec_types.begin(), spec_types.end(),
+                                           COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH) != spec_types.end();
+        uint32_t draft_ubatch = 0;
+        if (params_base.speculative.has_dft() && !spec_mtp && (spec_dspark || spec_dflash)) {
+            if (const char * env = std::getenv("LLAMA_DSPARK_UBATCH")) {
+                const char * end = env + std::strlen(env);
+                const auto parsed = std::from_chars(env, end, draft_ubatch);
+                if (parsed.ec != std::errc{} || parsed.ptr != end) {
+                    SRV_WRN("%s", "ignoring invalid LLAMA_DSPARK_UBATCH (expected an unsigned integer)\n");
+                    draft_ubatch = 0;
+                } else if (draft_ubatch != 0 && has_mmproj && !(spec_dspark && common_speculative_dspark_media_features_enabled())) {
+                    // Raw media can require an entire non-causal chunk in one microbatch.
+                    SRV_WRN("%s", "ignoring LLAMA_DSPARK_UBATCH with a media projector unless DSpark media features are enabled\n");
+                    draft_ubatch = 0;
+                }
+            }
+        }
+
         mtmd_context_params mparams = mtmd_context_params_default();
         if (has_mmproj) {
             mparams.use_gpu          = params_base.mmproj_use_gpu;
@@ -817,9 +852,6 @@ private:
 
         // optionally reserve VRAM for the draft / MTP context before fitting the target model
         if (params_base.fit_params) {
-            const bool spec_mtp = std::find(params_base.speculative.types.begin(),
-                                            params_base.speculative.types.end(),
-                                            COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params_base.speculative.types.end();
             const bool has_draft = params_base.speculative.has_dft();
 
             if (has_draft || spec_mtp) {
@@ -849,6 +881,7 @@ private:
 
                 auto mparams_dft = common_model_params_to_llama(params_dft);
                 auto cparams_dft = common_context_params_to_llama(params_dft);
+                cparams_dft.n_ubatch = resolve_draft_ubatch(cparams_dft, draft_ubatch);
                 if (spec_mtp) {
                     cparams_dft.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
                     cparams_dft.type_k   = params_base.speculative.draft.cache_type_k;
@@ -956,10 +989,8 @@ private:
             }
 
             auto cparams = common_context_params_to_llama(params_dft);
+            cparams.n_ubatch = resolve_draft_ubatch(cparams, draft_ubatch);
 
-            const bool spec_mtp = std::find(params_base.speculative.types.begin(),
-                                            params_base.speculative.types.end(),
-                                            COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params_base.speculative.types.end();
             if (spec_mtp) {
                 cparams.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
             }
@@ -976,8 +1007,7 @@ private:
 
             params_base.speculative.draft.ctx_tgt = ctx_tgt;
             params_base.speculative.draft.ctx_dft = ctx_dft.get();
-        } else if (std::find(params_base.speculative.types.begin(), params_base.speculative.types.end(),
-                             COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params_base.speculative.types.end()) {
+        } else if (spec_mtp) {
             SRV_INF("creating MTP draft context against the target model '%s'\n",
                     params_base.model.path.c_str());
 
@@ -2395,7 +2425,13 @@ private:
         if (batch.n_tokens != 0) {
             return 0;
         }
-        if (!input_tokens.has_mtmd || mctx == nullptr) {
+        if (!input_tokens.has_mtmd || mctx == nullptr || slots.size() != 1 || !mtmd_decode_use_mrope(mctx)) {
+            return 0;
+        }
+        const auto & types = params_base.speculative.types;
+        if (ctx_dft && common_speculative_dspark_media_features_enabled() &&
+                std::find(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK) != types.end() &&
+                llama_model_rope_type(model_dft.get()) != LLAMA_ROPE_TYPE_MROPE) {
             return 0;
         }
 
@@ -2404,9 +2440,6 @@ private:
         if (n_embd <= 0 || batch.embd == nullptr) {
             return 0;
         }
-        const bool use_mrope = mtmd_decode_use_mrope(mctx);
-        const int32_t n_pos = use_mrope ? 4 : 1;
-
         // 上限取 n_batch：保证整段能落在**一次** llama_decode 里 —— embedding 路径的位置是
         // section-major（步长 = 总 token 数），跨切片就没法按偏移切了。
         const size_t cap = std::min<size_t>((size_t) batch_cap, (size_t) n_batch_max);
@@ -2418,15 +2451,34 @@ private:
         size_t n_added = 0;
         llama_pos pos = slot.prompt.tokens.pos_next();
 
-        while (slot.prompt.n_tokens() < slot.task->n_tokens() && n_added < cap) {
+        int32_t media_end = slot.task->n_tokens();
+        if (params_base.n_ctx_checkpoints > 0 &&
+            slot.task->type == SERVER_TASK_TYPE_COMPLETION && media_end > 4) {
+            bool text_tail = true;
+            for (int i = media_end - 4; i < media_end; ++i) {
+                text_tail = text_tail && input_tokens[i] != LLAMA_TOKEN_NULL;
+            }
+            if (text_tail) {
+                // Keep the existing token path and its "last 4" recurrent checkpoint.
+                media_end -= 4;
+            }
+        }
+
+        while (slot.prompt.n_tokens() < media_end && n_added < cap) {
             const size_t idx = slot.prompt.n_tokens();
             const llama_token cur = input_tokens[idx];
 
             if (cur == LLAMA_TOKEN_NULL) {
                 // ── 一个图像切片 ────────────────────────────────────────
                 const mtmd_input_chunk * chunk = input_tokens.find_chunk(idx).get();
-                if (chunk == nullptr) {
+                if (!chunk || mtmd_input_chunk_get_type(chunk) != MTMD_INPUT_CHUNK_TYPE_IMAGE ||
+                        mtmd_decode_use_non_causal(mctx, chunk)) {
+                    // Audio and non-causal images need ordinary chunk processing.
                     break;
+                }
+                const mtmd_image_tokens * it = mtmd_input_chunk_get_tokens_image(chunk);
+                if (!it) {
+                    return -3;
                 }
                 const int32_t n_tok = (int32_t) mtmd_input_chunk_get_n_tokens(chunk);
                 if (n_tok <= 0 || n_added + (size_t) n_tok > cap) {
@@ -2434,17 +2486,16 @@ private:
                 }
                 if (mtmd_encode_chunk(mctx, chunk) != 0) {
                     SRV_ERR("%s", "media-embd-batch: vision encode failed\n");
-                    return 0;
+                    return -3;
                 }
                 const float * src = mtmd_get_output_embd(mctx);
                 if (src == nullptr) {
-                    return 0;
+                    return -3;
                 }
                 std::memcpy(batch.embd + n_added * (size_t) n_embd,
                             src, (size_t) n_tok * (size_t) n_embd * sizeof(float));
 
                 // 位置：chunk 自带 (t,y,x,z)
-                const mtmd_image_tokens * it = mtmd_input_chunk_get_tokens_image(chunk);
                 std::vector<mtmd_decoder_pos> rel((size_t) n_tok);
                 mtmd_helper_image_get_decoder_pos(it, pos, rel.data());
                 for (int32_t i = 0; i < n_tok; ++i) {
@@ -2461,7 +2512,7 @@ private:
             } else {
                 // ── 一段文本 token（连续的就一起取 embedding）───────────
                 size_t run = 0;
-                while (idx + run < (size_t) slot.task->n_tokens() && n_added + run < cap) {
+                while (idx + run < (size_t) media_end && n_added + run < cap) {
                     const llama_token t = input_tokens[idx + run];
                     if (t == LLAMA_TOKEN_NULL) {
                         break;
@@ -2478,13 +2529,13 @@ private:
                 if (llama_model_token_embd(model, ids.data(), (int32_t) run,
                                            batch.embd + n_added * (size_t) n_embd) != 0) {
                     SRV_ERR("%s", "media-embd-batch: llama_model_token_embd failed\n");
-                    return 0;
+                    return -3;
                 }
                 for (size_t i = 0; i < run; ++i) {
                     pos_t[n_added + i] = pos;
                     pos_y[n_added + i] = pos;
                     pos_x[n_added + i] = pos;
-                    pos_z[n_added + i] = n_pos > 1 ? 0 : pos; // 第 4 维与 token 路径一致，填 0
+                    pos_z[n_added + i] = 0; // 第 4 维与 token 路径一致，填 0
                     slot.prompt.tokens.push_back(ids[i]);
                     slot.n_prompt_tokens_processed++;
                     pos++;
@@ -2500,9 +2551,9 @@ private:
         // 位置必须 section-major 写回（见函数头注释）
         for (size_t i = 0; i < n_added; ++i) {
             batch.pos[i]                = pos_t[i];
-            batch.pos[i + n_added]      = n_pos > 1 ? pos_y[i] : pos_t[i];
-            batch.pos[i + 2 * n_added]  = n_pos > 1 ? pos_x[i] : pos_t[i];
-            batch.pos[i + 3 * n_added]  = n_pos > 1 ? pos_z[i] : pos_t[i];
+            batch.pos[i + n_added]      = pos_y[i];
+            batch.pos[i + 2 * n_added]  = pos_x[i];
+            batch.pos[i + 3 * n_added]  = pos_z[i];
         }
         for (size_t i = 0; i < n_added; ++i) {
             batch.n_seq_id[i]  = 1;
@@ -2514,9 +2565,21 @@ private:
         batch.n_tokens  = (int32_t) n_added;
         batch_is_embd   = true;
 
-        SLT_INF(slot, "media-embd-batch: %zu tokens as one embedding batch (%s)\n",
-                n_added, n_pos > 1 ? "M-RoPE" : "1D");
+        SLT_INF(slot, "media-embd-batch: %zu tokens as one embedding batch (M-RoPE)\n", n_added);
         return (int32_t) n_added;
+    }
+
+    void fail_media_prefill(server_slot & slot, const char * reason) {
+        llama_synchronize(ctx_tgt);
+        if (ctx_dft) {
+            llama_synchronize(ctx_dft.get());
+        }
+        slot.prompt_clear(true);
+        slot.prompt.checkpoints.clear();
+        common_batch_clear(batch);
+        batch_is_embd = false;
+        send_error(slot, reason, ERROR_TYPE_SERVER);
+        slot.release();
     }
 
     void update_slots() {
@@ -3109,7 +3172,12 @@ private:
 
                     // [路线 A] 图文混合时把整段拼成一个 embedding 批次，一次 decode。
                     // 返回 >0 表示已接管，跳过下面的「逐 chunk 解码」与「逐 token 入批」两个循环。
-                    if (prefill_media_embd_batch(slot, input_tokens, n_batch) > 0) {
+                    const int32_t n_media = prefill_media_embd_batch(slot, input_tokens, n_batch);
+                    if (n_media < 0) {
+                        fail_media_prefill(slot, "media prefill preparation failed");
+                        return;
+                    }
+                    if (n_media > 0) {
                         has_mtmd = true;
                     } else {
 
@@ -3117,21 +3185,47 @@ private:
                     while (slot.prompt.n_tokens() < slot.task->n_tokens() && input_tokens[slot.prompt.n_tokens()] == LLAMA_TOKEN_NULL) {
                         // process the image
                         size_t n_tokens_out = 0;
-                        int32_t res = input_tokens.process_chunk(ctx_tgt, mctx, slot.prompt.n_tokens(), slot.prompt.tokens.pos_next(), slot.id, n_tokens_out);
+                        const auto & chunk = input_tokens.find_chunk(slot.prompt.n_tokens());
+                        const auto & types = params_base.speculative.types;
+                        const bool dspark = std::find(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK) != types.end();
+                        const bool fuse = dspark && ctx_dft && spec && common_speculative_dspark_media_features_enabled() &&
+                                mtmd_decode_use_mrope(mctx) && llama_model_rope_type(model_dft.get()) == LLAMA_ROPE_TYPE_MROPE && chunk &&
+                                mtmd_input_chunk_get_type(chunk.get()) == MTMD_INPUT_CHUNK_TYPE_IMAGE;
+                        if (ctx_dft && !fuse && chunk) {
+                            const bool dflash = std::find(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH) != types.end();
+                            // DFlash-style drafts disable causal attention independently of the projector.
+                            if ((dspark || dflash || mtmd_decode_use_non_causal(mctx, chunk.get())) &&
+                                    mtmd_input_chunk_get_n_tokens(chunk.get()) > llama_n_ubatch(ctx_dft.get())) {
+                                fail_media_prefill(slot, "non-causal media chunk exceeds the draft microbatch size");
+                                return;
+                            }
+                        }
+                        int32_t res = 0;
+                        if (fuse) {
+                            llama_pos next = slot.prompt.tokens.pos_next();
+                            res = mtmd_helper_eval_chunk_single_cb(mctx, ctx_tgt, chunk.get(),
+                                    slot.prompt.tokens.pos_next(), slot.id, llama_n_batch(ctx_tgt), true, &next,
+                                    [](const llama_batch * b, void * data) {
+                                        return common_speculative_process(static_cast<common_speculative *>(data), *b,
+                                                common_speculative_batch_layout::mrope_media);
+                                    }, spec.get());
+                            if (res == 0) {
+                                n_tokens_out = mtmd_input_chunk_get_n_tokens(chunk.get());
+                            }
+                        } else {
+                            res = input_tokens.process_chunk(ctx_tgt, mctx, slot.prompt.n_tokens(), slot.prompt.tokens.pos_next(), slot.id, n_tokens_out);
+                        }
                         if (res != 0) {
-                            SLT_ERR(slot, "failed to process image, res = %d\n", res);
-                            send_error(slot, "failed to process image", ERROR_TYPE_SERVER);
-                            slot.release();
-                            continue;
+                            SLT_ERR(slot, "failed to process media chunk, res = %d\n", res);
+                            fail_media_prefill(slot, "failed to process media chunk");
+                            return;
                         }
 
-                        if (ctx_dft) {
-                            // TODO: in the future, figure out how to infuse target embeddings to the images
-                            //       for now, we skip this for simplicity
-                            //       maybe we simply need to call `common_speculative_process()` on the mtmd batches in the `process_chunk` above?
+                        if (ctx_dft && !fuse) {
                             res = input_tokens.process_chunk(ctx_dft.get(), mctx, slot.prompt.n_tokens(), slot.prompt.tokens.pos_next(), slot.id, n_tokens_out);
                             if (res != 0) {
-                                GGML_ABORT("failed to process multi-modal data on draft context\n");
+                                fail_media_prefill(slot, "failed to process media chunk on draft context");
+                                return;
                             }
                         }
 
@@ -3436,7 +3530,13 @@ private:
             //        }
             //    }
             //}
-            if (!common_speculative_process(spec.get(), batch_view)) {
+            const auto layout = batch_is_embd ? common_speculative_batch_layout::mrope_media
+                                             : common_speculative_batch_layout::regular;
+            if (!common_speculative_process(spec.get(), batch_view, layout)) {
+                if (batch_is_embd && slot_batched) {
+                    fail_media_prefill(*slot_batched, "failed to process speculative media batch");
+                    return;
+                }
                 SRV_ERR("%s", "failed to process speculative batch\n");
 
                 // TODO: handle error

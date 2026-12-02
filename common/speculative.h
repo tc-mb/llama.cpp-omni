@@ -50,8 +50,18 @@ common_speculative_draft_params & common_speculative_get_draft_params(common_spe
 // optionally call once at the beginning of a new generation
 void common_speculative_begin(common_speculative * spec, llama_seq_id seq_id, const llama_tokens & prompt);
 
-// process the batch and update the internal state of the speculative context
-bool common_speculative_process(common_speculative * spec, const llama_batch & batch);
+enum class common_speculative_batch_layout {
+    regular,
+    // Embedding-only batch whose pos has 4 * n_tokens entries in plane-major order.
+    // Only a producer that provides this storage may mark the batch as mrope_media.
+    mrope_media,
+};
+
+bool common_speculative_dspark_media_features_enabled();
+
+// Untagged embeddings do not opt into DSpark media injection.
+bool common_speculative_process(common_speculative * spec, const llama_batch & batch,
+        common_speculative_batch_layout layout = common_speculative_batch_layout::regular);
 
 // true if any implementation requires target post-norm embeddings to be extracted
 bool common_speculative_need_embd(common_speculative * spec);
