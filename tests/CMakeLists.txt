@@ -119,6 +119,19 @@ endfunction()
 # build test-tokenizer-0 target once and add many tests
 llama_build(test-tokenizer-0.cpp)
 
+# Internal LES APIs are not exported from Windows shared libraries.
+if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
+    set(LES_TEST_ENV
+        "LLAMA_MOE_PREFETCH_READ=1;LLAMA_MOE_PREFETCH_UNIFIED=1;LLAMA_MOE_WINDOW_MAX_ROWS=1;LLAMA_MOE_DUMMY_READ=0;LLAMA_MOE_SKIP_READ=0;LLAMA_MOE_READ_DELAY_US=0;LLAMA_MOE_PREWARM=;LLAMA_MOE_LAYER_WINDOWS=;LLAMA_MOE_DECODE_WINDOW=2;LLAMA_MOE_LOOKAHEAD_PREFETCH=0;LLAMA_MOE_MATMUL_SPLIT=0;LLAMA_MOE_IO_THREADS=4")
+    llama_build(test-les.cpp)
+    target_include_directories(test-les PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/vendor ${PROJECT_SOURCE_DIR}/ggml/src)
+    foreach(les_case cpu-packed layout quantizer no-alloc rollback packed-inplace dense-leading-window)
+        llama_test(test-les NAME test-les-${les_case} ARGS --case ${les_case} --backend CPU)
+        set_tests_properties(test-les-${les_case} PROPERTIES ENVIRONMENT "${LES_TEST_ENV}")
+    endforeach()
+    unset(LES_TEST_ENV)
+endif()
+
 llama_test(test-tokenizer-0 NAME test-tokenizer-0-bert-bge          ARGS ${PROJECT_SOURCE_DIR}/models/ggml-vocab-bert-bge.gguf)
 llama_test(test-tokenizer-0 NAME test-tokenizer-0-command-r         ARGS ${PROJECT_SOURCE_DIR}/models/ggml-vocab-command-r.gguf)
 llama_test(test-tokenizer-0 NAME test-tokenizer-0-deepseek-coder    ARGS ${PROJECT_SOURCE_DIR}/models/ggml-vocab-deepseek-coder.gguf)
