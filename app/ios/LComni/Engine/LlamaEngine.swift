@@ -1,0 +1,690 @@
+import Foundation
+import LComniCore
+import llama
+
+/// Runs MiniCPM-V (and any other GGUF the store knows) with `llama` + `mtmd` straight from
+/// `llama.xcframework`. No Objective-C++: `mtmd_helper_eval_chunks` already handles batching,
+/// M-RoPE positions and the non-causal mask that vision models need.
+///
+/// One model at a time. `load` frees the previous one first, `generate` clears the KV cache and
+/// rebuilds the prompt from the request history, so no state leaks between turns.
+actor LlamaEngine: Engine, ContextSizedEngine {
+    private let store: LocalModelStore
+    private var contextLength: UInt32
+    private let threads: Int32
+
+    private var model: OpaquePointer?
+    private var context: OpaquePointer?
+    private var vision: OpaquePointer?
+    private var vocab: OpaquePointer?
+    private var loadedID: String?
+    private var backendReady = false
+
+    private var imageFiles: [UUID: URL] = [:]
+
+    init(store: LocalModelStore = LocalModelStore(), contextLength: UInt32 = 4096, threads: Int32? = nil) {
+        self.store = store
+        self.contextLength = contextLength
+        self.threads = threads ?? max(2, Int32(ProcessInfo.processInfo.activeProcessorCount) - 2)
+    }
+
+    // MARK: Les
+
+    /// Which expert packings this binary reads.
+    ///
+    /// The engine source decides this, not the app: `scripts/build-xcframework.sh` writes one
+    /// compilation condition per readable packing into `Config/Engine.xcconfig`, so the model list
+    /// cannot offer a file this particular binary would open with `notInstalled`.
+    nonisolated static let expertLayouts: Set<ExpertLayout> = {
+        var found: Set<ExpertLayout> = []
+        #if LCOMNI_EXPERTS_LAYOUT
+        found.insert(.layout)
+        #endif
+        #if LCOMNI_EXPERTS_DESCRIPTOR
+        found.insert(.descriptor)
+        #endif
+        return found
+    }()
+
+
+    /// Whether the file declares an LES expert layout, read from the gguf header alone.
+    ///
+    /// Only the metadata is touched — `no_alloc` keeps the multi-gigabyte weights off the meter —
+    /// and the answer decides how the file is loaded, so it has to come before the load itself.
+    nonisolated static func streamsExperts(_ path: String) -> Bool {
+        let params = gguf_init_params(no_alloc: true, ctx: nil)
+        guard let ctx = path.withCString({ gguf_init_from_file($0, params) }) else { return false }
+        defer { gguf_free(ctx) }
+        let layout = gguf_find_key(ctx, "les.moe.layout")
+        let descriptor = gguf_find_key(ctx, "les.moe.descriptor")
+        return layout >= 0 || descriptor >= 0
+    }
+
+    /// Routed-expert geometry from the file header, through the engine's own reader.
+    ///
+    /// `bytes_per_slot` is one expert slot summed over every routed layer, which is the unit a
+    /// per-layer window is spent in. Reading it beats hard-coding a stride: the number belongs to
+    /// the file, and a second copy in the app is a second thing to get wrong.
+    nonisolated static func expertGeometry(_ path: String) -> llama_moe_experts_geometry? {
+        var geometry = llama_moe_experts_geometry()
+        let ok = path.withCString { llama_moe_experts_geometry_from_file($0, &geometry) }
+        guard ok, geometry.bytes_per_slot > 0, geometry.n_expert_used > 0 else { return nil }
+        return geometry
+    }
+
+    /// Resident expert slots: one whole expert set.
+    ///
+    /// Every slot is also prompt-eval capacity, not just a decode cache — one ubatch touches far
+    /// more distinct experts than one token does, so a bank sized for decode alone throws
+    /// `layer 0 requires more than 32 unique experts in one graph` on the very first prefill.
+    nonisolated static func expertSlots(_ path: String) -> Int32 {
+        guard let geometry = expertGeometry(path) else { return 32 }
+        let n = geometry.n_expert
+        // A sane bound: past this the file is not something to allocate slots for blindly.
+        return (n > 0 && n <= 1024) ? n : 32
+    }
+
+    /// Bytes of a streamed file that are **not** routed experts — the part that stays resident.
+    nonisolated static func residentWeightBytes(_ path: String) -> Double {
+        guard let geometry = expertGeometry(path) else { return 0 }
+        let fileBytes = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.doubleValue ?? 0
+        let expertBytes = Double(geometry.n_layer) * Double(geometry.n_expert) * Double(geometry.bytes_per_slot)
+        return max(0, fileBytes - expertBytes)
+    }
+
+    /// Decode-cache slots per layer (the `c` in the engine's `LLAMA_MOE_DECODE_WINDOW`).
+    ///
+    /// The window is real memory: `c` slots × one slot across every layer, plus the prefetch area
+    /// the engine adds on top. It sits on top of the resident weights, the projector, KV and the
+    /// compute graph, and on this 12 GB phone that budget is tight enough that a fixed 64 slots
+    /// (3.3 GB) died in `posix_memalign` reserving a 496 MB graph buffer. So the number is computed
+    /// here instead of copied from a bigger device.
+    ///
+    /// Returns 0 when nothing fits, which leaves streaming on and the cache off: slow, not broken.
+    nonisolated static func decodeWindowSlots(modelPath: String, nCtx: Int32, mapped: Bool) -> Int {
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-moe-no-cache") { return 0 }
+        if let i = arguments.firstIndex(of: "-moe-decode-window"), arguments.indices.contains(i + 1),
+           let override = Int(arguments[i + 1]) {
+            return max(0, min(64, override))
+        }
+        guard let geometry = expertGeometry(modelPath) else { return 0 }
+
+        let mib = 1_048_576.0
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        // What this app may use in total, by device class. The reported size is always a little
+        // under the marketing number (a 12 GB phone reports 11.3 GiB), so the tiers are compared in
+        // GiB and deliberately below the hardware size.
+        let gib = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824
+        let ceiling = (gib >= 13.5 ? 11.0 : gib >= 9.5 ? 6.0 : 5.0) * 1_073_741_824
+        var footprint = 0.0
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        if kr == KERN_SUCCESS { footprint = Double(info.phys_footprint) }
+        let available = Double(os_proc_available_memory())
+        let byCeiling = max(0, ceiling - footprint)
+        let headroom = available > 0 ? min(available, byCeiling) : byCeiling
+        #else
+        let headroom = Double(ProcessInfo.processInfo.physicalMemory) * 0.55
+        #endif
+        guard headroom > 0 else { return 0 }
+
+        // What has to stay resident alongside the window. The 2400 baseline already covers the
+        // projector (~1.2 GiB), the Metal compute graph and 2k of KV; charging any of them again
+        // here is what once computed a window of zero on a device that has room for one.
+        //
+        // A mapped file holds its non-expert weights as clean file-backed pages, which the system
+        // can evict under pressure, so those do not count against the budget. A file read instead
+        // holds them in anonymous memory and has to be charged.
+        let kvMiB = Double(nCtx) * 20_480 / mib
+        let heldMiB = mapped ? 0 : Self.residentWeightBytes(modelPath) / mib
+        let reservedMiB = 2_400 + max(0, kvMiB - 40) + heldMiB
+        let budget = headroom - reservedMiB * mib
+        guard budget > 0 else { return 0 }
+
+        let totalSlots = Int(budget / Double(geometry.bytes_per_slot))
+        let cacheSlots = totalSlots - Int(geometry.n_expert_used)
+        guard cacheSlots >= 16 else { return 0 }
+        // Whole steps of top-k only; 64 is where a wider window stops paying for its page-cache fee.
+        return min(64, cacheSlots / 8 * 8)
+    }
+
+    /// Mirrors engine output to a file in the app container, in addition to stderr.
+    ///
+    /// On a physical device there is no console in the app's own path: when a load dies, the reason
+    /// dies with it. Written from the engine's own log callback so the C loader's lines are
+    /// included, and truncated at each launch so it always describes the run that matters.
+    nonisolated(unsafe) private static var mirroredLog: UnsafeMutablePointer<FILE>?
+
+    nonisolated static func startMirroringLogs() {
+        guard mirroredLog == nil else { return }
+        try? FileManager.default.createDirectory(at: AppPaths.root, withIntermediateDirectories: true)
+        let url = AppPaths.root.appendingPathComponent("engine.log")
+        guard let file = fopen(url.path(percentEncoded: false), "w") else { return }
+        mirroredLog = file
+        llama_log_set({ _, text, _ in
+            guard let text else { return }
+            fputs(text, stderr)
+            if let file = LlamaEngine.mirroredLog { fputs(text, file); fflush(file) }
+        }, nil)
+    }
+
+    nonisolated static var logURL: URL { AppPaths.root.appendingPathComponent("engine.log") }
+
+    /// Footprint and remaining budget, so a load that dies can be read back from the log.
+    nonisolated static func memorySnapshot() -> String {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        let footprint = kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1_000_000_000 : 0
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        let available = Double(os_proc_available_memory()) / 1_000_000_000
+        #else
+        let available: Double = 0
+        #endif
+        return String(format: "footprint=%.2f GB available=%.2f GB", footprint, available)
+    }
+
+    // MARK: Engine
+
+    /// Set by `AppModel` from the 运行方式 preset right before `load`.
+    func setContextLength(_ tokens: Int) async {
+        contextLength = UInt32(max(512, min(tokens, 262_144)))
+    }
+
+    func probe() async -> DeviceProfile {
+        let memory = Double(ProcessInfo.processInfo.physicalMemory) / 1_000_000_000
+        let free = (try? URL(fileURLWithPath: NSHomeDirectory())
+            .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage)
+            .map { Double($0) / 1_000_000_000 }
+        return DeviceProfile(canRun: true, isResponding: true, memoryGB: memory, freeStorageGB: free)
+    }
+
+    func load(optionID: String) async throws {
+        guard loadedID != optionID else { return }
+        unloadNow()
+
+        let files = try store.files(for: optionID)
+        let modelPath = files.model.path(percentEncoded: false)
+        let mmprojPath = files.mmproj?.path(percentEncoded: false)
+
+        if !backendReady {
+            Self.startMirroringLogs()
+            llama_backend_init()
+            backendReady = true
+        }
+        diagnostics("load \(optionID): before " + Self.memorySnapshot())
+
+        var mparams = llama_model_default_params()
+        #if targetEnvironment(simulator)
+        // The simulator's Metal shim caps shared-memory buffers well below what the compute graph
+        // asks for, so the whole engine runs on the CPU there. Device builds use Metal.
+        mparams.n_gpu_layers = 0
+        #else
+        mparams.n_gpu_layers = 999
+        #endif
+
+        // A file that declares an LES layout streams its experts: they are read on demand through a
+        // slot bank and never held whole. That is the only way a 35B runs on a phone, and it is the
+        // mode this app always uses for such a file — there is no "load it all" alternative, because
+        // there is no memory to load it into.
+        let streamed = Self.streamsExperts(modelPath)
+        let bank: Int32 = streamed ? Self.expertSlots(modelPath) : 0
+        mparams.moe_slot_bank = bank
+        // The mapping covers the whole file, but only the non-expert part of it is ever touched:
+        // the expert carriers are consumed by the slot runtime, not read as tensors. If the system
+        // still refuses the mapping the load retries as a plain read, which costs resident memory
+        // for the non-expert weights instead.
+        let forceNoMmap = ProcessInfo.processInfo.arguments.contains("-moe-no-mmap")
+        mparams.use_mmap = !forceNoMmap
+
+        if streamed {
+            // Sized for the mapped case, which is what the first load attempt uses.
+            let window = Self.decodeWindowSlots(modelPath: modelPath, nCtx: Int32(contextLength), mapped: mparams.use_mmap)
+            // K is one whole top-k: prefetching fewer than a layer will use cannot cover a step, and
+            // a deeper K only narrows the cache because prefetch and cache share one LRU window.
+            let k = window > 0 ? Int(Self.expertGeometry(modelPath)?.n_expert_used ?? 8) : 0
+            setenv("LLAMA_MOE_DECODE_WINDOW", "\(window)", 1)
+            setenv("LLAMA_MOE_LOOKAHEAD_PREFETCH", k > 0 ? "1" : "0", 1)
+            setenv("LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH", "\(k)", 1)
+            diagnostics("les: bank=\(bank) window=\(window) prefetch K=\(k)")
+        } else {
+            // Explicit zeros: the engine reads these once per load, and a previous streamed model in
+            // this process would otherwise leave a window behind for a dense one.
+            setenv("LLAMA_MOE_DECODE_WINDOW", "0", 1)
+            setenv("LLAMA_MOE_LOOKAHEAD_PREFETCH", "0", 1)
+        }
+
+        var loaded = llama_model_load_from_file(modelPath, mparams)
+        if loaded == nil, mparams.use_mmap {
+            diagnostics("load failed with mmap; retrying as a plain read")
+            mparams.use_mmap = false
+            // Reading instead of mapping keeps the non-expert weights resident, so the window has
+            // to shrink before the runtime reads it — hence the env is written again here.
+            if streamed {
+                let window = Self.decodeWindowSlots(modelPath: modelPath, nCtx: Int32(contextLength), mapped: false)
+                let k = window > 0 ? Int(Self.expertGeometry(modelPath)?.n_expert_used ?? 8) : 0
+                setenv("LLAMA_MOE_DECODE_WINDOW", "\(window)", 1)
+                setenv("LLAMA_MOE_LOOKAHEAD_PREFETCH", k > 0 ? "1" : "0", 1)
+                setenv("LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH", "\(k)", 1)
+                diagnostics("les: retry without mmap, bank=\(bank) window=\(window) prefetch K=\(k)")
+            }
+            loaded = llama_model_load_from_file(modelPath, mparams)
+        }
+        guard let model = loaded else {
+            diagnostics("llama_model_load_from_file failed: \(modelPath)")
+            throw EngineError.outOfMemory
+        }
+        self.model = model
+        vocab = llama_model_get_vocab(model)
+
+        var cparams = llama_context_default_params()
+        cparams.n_ctx = contextLength
+        cparams.n_batch = 2048
+        // A bigger chunk means fewer passes over the expert region. The engine caps this itself when
+        // the bank cannot hold one chunk's fan-out, so there is no second copy of that arithmetic.
+        cparams.n_ubatch = 1024
+        cparams.n_threads = threads
+        cparams.n_threads_batch = threads
+        cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO
+        cparams.no_perf = false
+
+        guard let context = llama_init_from_model(model, cparams) else {
+            diagnostics("llama_init_from_model failed")
+            llama_model_free(model)
+            self.model = nil
+            vocab = nil
+            throw EngineError.outOfMemory
+        }
+        self.context = context
+
+        if let mmprojPath {
+            var vparams = mtmd_context_params_default()
+            #if targetEnvironment(simulator)
+            // The simulator's Metal shim rejects the large shmem allocation the CLIP loader
+            // makes for the 1 GB projector, so the vision encoder runs on the CPU there.
+            vparams.use_gpu = false
+            #else
+            vparams.use_gpu = true
+            #endif
+            vparams.n_threads = threads
+            vparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO
+            vparams.warmup = true
+            if let vision = mtmd_init_from_file(mmprojPath, model, vparams) {
+                self.vision = vision
+            } else {
+                diagnostics("mtmd_init_from_file failed: \(mmprojPath)")
+            }
+        }
+
+        loadedID = optionID
+        diagnostics("loaded \(optionID): after " + Self.memorySnapshot())
+    }
+
+    func unload() async {
+        unloadNow()
+    }
+
+    func prepareImage(_ file: URL) async throws -> PreparedImage {
+        // Decoding happens inside the generation call; here we only take a durable copy so the
+        // caller can delete its temporary file as soon as the attachment is added.
+        let data = try? Data(contentsOf: file)
+        guard data != nil else { throw EngineError.notInstalled }
+
+        let dir = AppPaths.attachments.appendingPathComponent("prepared", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let id = UUID()
+        let destination = dir.appendingPathComponent(id.uuidString).appendingPathExtension(file.pathExtension.isEmpty ? "jpg" : file.pathExtension)
+        try? FileManager.default.copyItem(at: file, to: destination)
+        imageFiles[id] = destination
+        return PreparedImage(id: id)
+    }
+
+    nonisolated func generate(_ request: GenerateRequest) -> AsyncThrowingStream<GenerationEvent, any Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task { await self.run(request, into: continuation) }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    // MARK: Generation
+
+    private func run(
+        _ request: GenerateRequest,
+        into continuation: AsyncThrowingStream<GenerationEvent, any Error>.Continuation
+    ) async {
+        guard let context, let model, let vocab else {
+            continuation.finish(throwing: EngineError.notInstalled)
+            return
+        }
+
+        var mediaCount = 0
+        let marker = vision.map { _ in String(cString: mtmd_default_marker()!) } ?? ""
+        let prompt = render(request, marker: marker, mediaCount: &mediaCount)
+
+        let clock = ContinuousClock()
+        let started = clock.now
+
+        do {
+            try prefill(prompt: prompt, request: request, into: continuation)
+            // Prefill is a different phase with a different cost — an image can spend most of a
+            // turn there — so the reported speed starts after it. Charging decode for prefill is
+            // what made a phone generating 20 tok/s report half that.
+            let decodeStart = clock.now
+            let produced = try await decodeLoop(
+                context: context,
+                vocab: vocab,
+                params: request.params,
+                thinking: request.thinking,
+                into: continuation
+            )
+            let decodeElapsed = clock.now - decodeStart
+            let decodeSeconds = Double(decodeElapsed.components.seconds)
+                + Double(decodeElapsed.components.attoseconds) / 1e18
+            let elapsed = clock.now - started
+            let seconds = Double(elapsed.components.seconds)
+                + Double(elapsed.components.attoseconds) / 1e18
+            let rate = decodeSeconds > 0 ? Double(produced) / decodeSeconds : 0
+            continuation.yield(.done(tokensPerSecond: rate, seconds: seconds))
+            continuation.finish()
+        } catch {
+            continuation.finish(throwing: error)
+        }
+    }
+
+    /// Runs the prompt through the model. Images go through the mmproj; a text-only model takes the
+    /// plain `llama_batch` path.
+    private func prefill(
+        prompt: String,
+        request: GenerateRequest,
+        into continuation: AsyncThrowingStream<GenerationEvent, any Error>.Continuation
+    ) throws {
+        guard let context else { throw EngineError.unavailable }
+        llama_memory_clear(llama_get_memory(context), true)
+
+        if let vision {
+            // 高清细节 controls the slice cap the MiniCPM-V preprocessor may use. The GGUF carries
+            // 9 (a 3x3 grid plus the overview); 1 means overview only. It has to be set before
+            // `mtmd_tokenize`, which is where the grid is chosen.
+            let slices: Int32 = request.highDetail ? 9 : 1
+            mtmd_set_image_max_slice_nums(vision, slices)
+
+            let hasImages = request.messages.contains { !$0.images.isEmpty }
+            // The encoder is ~1.2 GiB and is only needed while an image is being turned into
+            // embeddings. It is released after every prefill, so it has to come back for the next
+            // picture — that trade is what lets a text turn use the memory for the expert window.
+            if hasImages, !mtmd_vision_loaded(vision) {
+                let reloadStart = ContinuousClock.now
+                guard mtmd_vision_reload(vision) else {
+                    diagnostics("mtmd_vision_reload failed")
+                    throw EngineError.unavailable
+                }
+                diagnostics("vision reloaded in \(ContinuousClock.now - reloadStart)")
+            }
+
+            var bitmaps: [OpaquePointer?] = []
+            for message in request.messages {
+                for image in message.images {
+                    guard let url = imageFiles[image.id] else { throw EngineError.notInstalled }
+                    guard let bitmap = mtmd_helper_bitmap_init_from_file(vision, url.path(percentEncoded: false)) else {
+                        diagnostics("bitmap failed: \(url.lastPathComponent)")
+                        throw EngineError.unreadableImage
+                    }
+                    bitmaps.append(bitmap)
+                }
+            }
+            defer { bitmaps.forEach { mtmd_bitmap_free($0) } }
+
+            let chunks = mtmd_input_chunks_init()
+            defer { mtmd_input_chunks_free(chunks) }
+
+            let rc: Int32 = prompt.withCString { text in
+                var input = mtmd_input_text(text: text, add_special: true, parse_special: true)
+                return bitmaps.withUnsafeMutableBufferPointer { buffer in
+                    mtmd_tokenize(vision, chunks, &input, buffer.baseAddress, buffer.count)
+                }
+            }
+            guard rc == 0 else {
+                diagnostics("mtmd_tokenize failed: \(rc) images=\(bitmaps.count)")
+                throw EngineError.unavailable
+            }
+
+            var past: llama_pos = 0
+            let eval: Int32 = mtmd_helper_eval_chunks(
+                vision, context, chunks, 0, 0, 2048, true, &past
+            )
+            guard eval == 0 else {
+                diagnostics("mtmd_helper_eval_chunks failed: \(eval)")
+                throw EngineError.outOfMemory
+            }
+
+            // The embeddings are in the KV cache now, so the encoder is dead weight for the rest of
+            // the turn — and the most expensive dead weight there is.
+            if mtmd_vision_loaded(vision) {
+                let before = Self.memorySnapshot()
+                mtmd_vision_unload(vision)
+                diagnostics("vision released after prefill: \(before) -> \(Self.memorySnapshot())")
+            }
+            return
+        }
+
+        var tokens = tokenize(prompt)
+        guard !tokens.isEmpty else { throw EngineError.unavailable }
+
+        let batchSize = Int(llama_n_batch(context))
+        var offset = 0
+        while offset < tokens.count {
+            if Task.isCancelled { break }
+            let count = min(batchSize, tokens.count - offset)
+            let rc: Int32 = tokens.withUnsafeMutableBufferPointer { buffer in
+                let batch = llama_batch_get_one(buffer.baseAddress! + offset, Int32(count))
+                return llama_decode(context, batch)
+            }
+            guard rc == 0 else {
+                diagnostics("llama_decode (prompt) failed: \(rc)")
+                throw EngineError.outOfMemory
+            }
+            offset += count
+        }
+    }
+
+    /// Streams text tokens. Returns how many were produced.
+    @discardableResult
+    private func decodeLoop(
+        context: OpaquePointer,
+        vocab: OpaquePointer,
+        params: GenerationParams,
+        thinking: Bool,
+        into continuation: AsyncThrowingStream<GenerationEvent, any Error>.Continuation
+    ) async throws -> Int {
+        let chainParams = llama_sampler_chain_default_params()
+        guard let sampler = llama_sampler_chain_init(chainParams) else {
+            throw EngineError.unavailable
+        }
+        defer { llama_sampler_free(sampler) }
+
+        if params.repeatPenalty > 0 {
+            llama_sampler_chain_add(sampler, llama_sampler_init_penalties(64, Float(params.repeatPenalty), 0, 0))
+        }
+        if params.topK > 0 {
+            llama_sampler_chain_add(sampler, llama_sampler_init_top_k(Int32(params.topK)))
+        }
+        if params.topP > 0 && params.topP < 1 {
+            llama_sampler_chain_add(sampler, llama_sampler_init_top_p(Float(params.topP), 1))
+        }
+        llama_sampler_chain_add(sampler, llama_sampler_init_temp(Float(max(params.temperature, 0))))
+        llama_sampler_chain_add(sampler, llama_sampler_init_dist(UInt32.random(in: 0...UInt32.max)))
+
+        var pending = Data()
+        var limit = max(1, params.maxTokens)
+        var produced = 0
+        // With 思考模式 on, everything up to `</think>` is the trace and the rest is the answer.
+        var inReasoning = thinking
+        var carry = ""
+        let marker = "</think>"
+
+        // The live number is a trailing window over decode only: prefill already ran before this
+        // loop started, so nothing here is contaminated by it.
+        let clock = ContinuousClock()
+        let decodeStart = clock.now
+        var samples: [(tokens: Int, seconds: Double)] = []
+        var lastReport = -1.0
+        let span = 8
+
+        while limit > 0 {
+            if Task.isCancelled { return produced }
+
+            let token = llama_sampler_sample(sampler, context, -1)
+            if llama_vocab_is_eog(vocab, token) { break }
+            llama_sampler_accept(sampler, token)
+
+            var piece = [CChar](repeating: 0, count: 256)
+            var written = llama_token_to_piece(vocab, token, &piece, Int32(piece.count), 0, false)
+            if written < 0 {
+                piece = [CChar](repeating: 0, count: Int(-written))
+                written = llama_token_to_piece(vocab, token, &piece, Int32(piece.count), 0, false)
+            }
+            if written > 0 {
+                pending.append(contentsOf: piece.prefix(Int(written)).map { UInt8(bitPattern: $0) })
+                if let text = String(data: pending, encoding: .utf8), !text.isEmpty {
+                    pending.removeAll(keepingCapacity: true)
+                    carry += text
+                } else if pending.count > 8 {
+                    // Broken sequence: show what we have rather than holding it forever.
+                    carry += String(decoding: pending, as: UTF8.self)
+                    pending.removeAll(keepingCapacity: true)
+                }
+
+                if inReasoning, let split = carry.range(of: marker) {
+                    let trace = String(carry[carry.startIndex..<split.lowerBound])
+                    if !trace.isEmpty { continuation.yield(.reasoning(delta: trace)) }
+                    carry = String(carry[split.upperBound...])
+                    inReasoning = false
+                }
+
+                if inReasoning {
+                    // Hold back as many characters as the marker is long, so a split marker is
+                    // never shown as part of the trace.
+                    if carry.count > marker.count {
+                        let cut = carry.index(carry.endIndex, offsetBy: -marker.count)
+                        continuation.yield(.reasoning(delta: String(carry[carry.startIndex..<cut])))
+                        carry = String(carry[cut...])
+                    }
+                } else if !carry.isEmpty {
+                    continuation.yield(.text(delta: carry))
+                    carry = ""
+                }
+            }
+
+            produced += 1
+            limit -= 1
+
+            var next = token
+            let rc = llama_decode(context, llama_batch_get_one(&next, 1))
+            if rc != 0 {
+                diagnostics("llama_decode (token) failed: \(rc)")
+                break
+            }
+
+            // Reported after the decode, so each sample covers work that actually happened.
+            let elapsed = clock.now - decodeStart
+            let at = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+            samples.append((produced, at))
+            if samples.count > span + 1 { samples.removeFirst() }
+            if let oldest = samples.first, samples.count > 1, at - lastReport >= 0.15 {
+                let window = at - oldest.seconds
+                if window > 0 {
+                    continuation.yield(.speed(tokensPerSecond: Double(produced - oldest.tokens) / window))
+                }
+                lastReport = at
+            }
+        }
+        if !carry.isEmpty {
+            continuation.yield(inReasoning ? .reasoning(delta: carry) : .text(delta: carry))
+        }
+        return produced
+    }
+
+    // MARK: Prompt
+
+    /// ChatML, which is what the MiniCPM-V GGUFs carry. The template writes an empty `<think>`
+    /// block to switch thinking off; 思考模式 leaves the block open so the model reasons first.
+    private func render(_ request: GenerateRequest, marker: String, mediaCount: inout Int) -> String {
+        var out = ""
+        if !request.system.isEmpty {
+            out += "<|im_start|>system\n\(request.system)<|im_end|>\n"
+        }
+        for message in request.messages {
+            switch message.role {
+            case .user:
+                var content = message.text
+                if !message.images.isEmpty {
+                    let marks = Array(repeating: marker, count: message.images.count).joined(separator: "\n")
+                    mediaCount += message.images.count
+                    content = content.isEmpty ? marks : marks + "\n" + content
+                }
+                out += "<|im_start|>user\n\(content)<|im_end|>\n"
+            case .assistant:
+                out += Self.closedThinkingPrefix + "\(message.text)<|im_end|>\n"
+            }
+        }
+        out += request.thinking ? Self.thinkingPrefix : Self.closedThinkingPrefix
+        return out
+    }
+
+    /// An assistant turn that ends by opening a think block, so the model reasons before answering.
+    private static let thinkingPrefix = "<|im_start|>assistant\n<think>\n"
+    /// A finished assistant turn: the same block, already closed.
+    private static let closedThinkingPrefix = "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+
+    private func tokenize(_ text: String) -> [llama_token] {
+        guard let vocab else { return [] }
+        var capacity = Int32(text.utf8.count) + 32
+        var tokens = [llama_token](repeating: 0, count: Int(capacity))
+        let count: Int32 = text.withCString { pointer in
+            llama_tokenize(vocab, pointer, Int32(text.utf8.count), &tokens, capacity, true, true)
+        }
+        if count < 0 {
+            capacity = -count
+            tokens = [llama_token](repeating: 0, count: Int(capacity))
+            return text.withCString { pointer in
+                let written = llama_tokenize(vocab, pointer, Int32(text.utf8.count), &tokens, capacity, true, true)
+                return written > 0 ? Array(tokens.prefix(Int(written))) : []
+            }
+        }
+        return Array(tokens.prefix(Int(count)))
+    }
+
+    // MARK: Teardown
+
+    private func unloadNow() {
+        if let vision { mtmd_free(vision) }
+        vision = nil
+        if let context { llama_free(context) }
+        context = nil
+        if let model { llama_model_free(model) }
+        model = nil
+        vocab = nil
+        loadedID = nil
+        imageFiles.removeAll()
+    }
+
+    private func diagnostics(_ message: String) {
+        let line = "LComniEngine: \(message)\n"
+        fputs(line, stderr)
+        if let file = Self.mirroredLog {
+            fputs(line, file)
+            fflush(file)
+        }
+    }
+}

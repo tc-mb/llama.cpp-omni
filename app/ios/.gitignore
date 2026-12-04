@@ -1,0 +1,10 @@
+# Build output
+
+.build/
+.swiftpm/
+DerivedData/
+build/
+*.xcframework/
+thirdparty/
+xcuserdata/
+*.xcuserstate
