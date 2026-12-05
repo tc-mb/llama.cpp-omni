@@ -65,6 +65,14 @@ CARRIER_NAME = "blk.{layer}.moe_exps_packed.weight"
 # 本工具产出的文件需要引擎实现的能力。
 REQUIRES = ["moe.expert_major_packed_v1"]
 
+# LCO 发布规范：只标"谁产出了这个文件"，不碰模型的 authorship 字段。
+PIPELINE_LABEL = "LES1.0"
+
+# 上游量化工具会把标定数据路径之类的调试信息写进 KV，推理时没有读者，且可能泄露内网结构。
+SCRUB_PREFIXES = (
+    "quantize.",  # quantize.imatrix.{dataset,file,chunks_count,entries_count}
+)
+
 
 class PackError(SystemExit):
     pass
@@ -444,10 +452,20 @@ def pack(args: argparse.Namespace) -> int:
     from gguf import GGUFValueType
 
     n_kv = 0
+    scrubbed = []
+    upstream_repo_url = None
     for name, field in source.fields.items():
         if name == "general.architecture" or name.startswith("GGUF."):
             continue
         if name == "general.alignment" or name.startswith("les.moe."):
+            continue
+        # 调试期留下的量化标定路径，整族剥掉
+        if any(name.startswith(p) for p in SCRUB_PREFIXES):
+            scrubbed.append(name)
+            continue
+        # 上游的 repo_url 指向"转换后的 GGUF 仓库"，先存下来，改写成 general.source.repo_url
+        if name == "general.repo_url":
+            upstream_repo_url = str(field.contents())
             continue
         vtype = field.types[0]
         subtype = field.types[-1] if vtype == GGUFValueType.ARRAY else None
@@ -463,8 +481,23 @@ def pack(args: argparse.Namespace) -> int:
         writer.add_key_value(name, field.contents(), vtype, sub_type=subtype)
         n_kv += 1
 
+    if scrubbed:
+        print(f"scrubbed {len(scrubbed)} KV: {', '.join(scrubbed)}")
+
+    # 上游转换者的出处保留在 source.repo_url，repo_url 让给 LCO 自己的仓库
+    if upstream_repo_url is not None:
+        writer.add_string("general.source.repo_url", upstream_repo_url)
+        n_kv += 1
+    if args.repo_url:
+        writer.add_string("general.repo_url", args.repo_url)
+        n_kv += 1
+    if args.quantized_by:
+        writer.add_string("general.quantized_by", args.quantized_by)
+        n_kv += 1
+
     writer.add_uint32("les.moe.version", LAYOUT_VERSION)
     writer.add_array("les.moe.requires", REQUIRES)
+    writer.add_string("les.moe.pipeline", PIPELINE_LABEL)
     writer.add_string("les.moe.layout", json.dumps(layout, separators=(",", ":")))
 
     # 常驻张量在前：加载期的预读上界 = 第一个专家区的偏移。
@@ -703,6 +736,13 @@ def main() -> int:
         help="bake the assistant turn's thinking mode into the chat template (default: off; "
              "llama.cpp defaults reasoning to on, which breaks this model). 'keep' copies the "
              "source template unchanged, for models that honour enable_thinking themselves")
+    p_pack.add_argument(
+        "--quantized-by", default=None,
+        help="write general.quantized_by (LCO releases use 'LComni'); omit to keep the source unset")
+    p_pack.add_argument(
+        "--repo-url", default=None,
+        help="write general.repo_url for the LCO repo; the source's own repo_url moves to "
+             "general.source.repo_url")
     p_pack.set_defaults(func=pack)
 
     p_attach = commands.add_parser(
