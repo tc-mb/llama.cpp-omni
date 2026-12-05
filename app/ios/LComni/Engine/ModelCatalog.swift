@@ -30,6 +30,12 @@ nonisolated struct RemoteModel: Hashable, Sendable {
     /// Memory the model needs resident, when that is not `sizeGB`: streaming keeps only the
     /// non-expert weights warm, so a 15 GB file can run in a few GB.
     var residentGB: Double?
+    /// Folder name in the ModelScope repo, when it cannot be derived from `repo`.
+    ///
+    /// The default is the Hub repo's short name, which holds for every LCO repack (`LComni/X` →
+    /// `X`). It does not hold for models republished under a renamed folder, and those are the ones
+    /// a wrong guess would silently turn into a 404 — so they say it outright instead.
+    var modelScopePath: String?
 
     var bytes: Int64 { modelFile.bytes + (mmprojFile?.bytes ?? 0) }
     var sizeGB: Double { Double(bytes) / 1_000_000_000 }
@@ -76,10 +82,24 @@ nonisolated struct DownloadHost: Hashable, Sendable {
     var base: String
     var kind: Kind
 
-    func url(repo: String, file: String) -> URL? {
+    func url(repo: String, folder: String?, file: String) -> URL? {
         switch kind {
-        case .official, .mirror: URL(string: "\(base)/\(repo)/resolve/main/\(file)")
-        case .modelScope: URL(string: "\(base)/\(repo)/resolve/master/\(file)")
+        case .official, .mirror:
+            return URL(string: "\(base)/\(repo)/resolve/main/\(file)")
+        case .modelScope:
+            // The `api/v1/.../repo?FilePath=` form, not `resolve/master`. For a file inside a
+            // subdirectory `resolve/master` answers 404 — the redirect it issues for a top-level file
+            // does not carry over to a nested path. Verified against both spellings: a nested file
+            // is 206 through the API and 404 through `resolve`.
+            //
+            // ModelScope holds one folder per model, named after the repo's short name — not after
+            // `org/repo`. Every LCO model is republished under `LComni/` on the Hub, so dropping the
+            // organisation segment covers them; anything republished under a renamed folder says so
+            // through `modelScopePath`.
+            let dir = folder ?? repo.split(separator: "/").last.map(String.init) ?? repo
+            let path = "\(dir)/\(file)".addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
+            guard let path else { return nil }
+            return URL(string: "\(base)/repo?Revision=master&FilePath=\(path)")
         }
     }
 
@@ -92,7 +112,9 @@ nonisolated struct DownloadHost: Hashable, Sendable {
 nonisolated enum ModelCatalog {
     /// Where the mirror lives, and where the ModelScope copy of every model is kept.
     static let mirrorBase = "https://hf-mirror.com"
-    static let modelScopeBase = "https://modelscope.cn/models/zerg13/LComni"
+    /// The `api/v1` prefix, because the download URLs go through `.../repo?FilePath=`. See
+    /// `DownloadHost.url` for why the friendlier `resolve/master` path is not used.
+    static let modelScopeBase = "https://modelscope.cn/api/v1/models/zerg13/LComni"
 
     /// Every host that may serve a file.
     ///
@@ -201,7 +223,8 @@ nonisolated enum ModelCatalog {
             expertLayout: .layout,
             // Non-expert weights (~0.95 GiB) plus the per-layer decode window; measured at
             // about 4.2 GiB of Metal memory with the default window.
-            residentGB: 2.7
+            residentGB: 2.7,
+            modelScopePath: "LCO-MiniCPM5-15B-A2.5B-gguf"
         ),
     ]
 
@@ -294,7 +317,7 @@ nonisolated enum ModelCatalog {
     static func urls(for model: RemoteModel, file: RemoteModel.File) -> [URL] {
         var seen = Set<String>()
         return orderedHosts.compactMap { host in
-            guard let url = host.url(repo: model.repo, file: file.name),
+            guard let url = host.url(repo: model.repo, folder: model.modelScopePath, file: file.name),
                   seen.insert(url.absoluteString).inserted else { return nil }
             return url
         }
