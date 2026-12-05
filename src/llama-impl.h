@@ -84,7 +84,7 @@ std::string llama_format_tensor_shape(const struct ggml_tensor * t);
 
 std::string gguf_kv_to_str(const struct gguf_context * ctx_gguf, int i);
 
-// extended arches: hint the OS to fault in specific rows of a host-resident table (the PLE
+// qwen4exp: hint the OS to fault in specific rows of a host-resident table (the PLE
 // n-gram embeddings) before the gather reads them. A no-op when the tensor is not host
 // memory, so it is safe to call unconditionally.
 struct ggml_tensor;

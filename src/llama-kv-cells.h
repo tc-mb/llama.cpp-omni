@@ -15,7 +15,7 @@ struct llama_kv_cell_ext {
     llama_pos x = 0;
     llama_pos y = 0;
 
-    // the token id stored in this cell, needed by PLE n-gram lookups (per-layer embeddings).
+    // the token id stored in this cell, needed by PLE n-gram lookups (qwen4exp).
     // 0 is a valid token, so callers treat a free cell's contents as "no predecessor".
     llama_token tok = 0;
 

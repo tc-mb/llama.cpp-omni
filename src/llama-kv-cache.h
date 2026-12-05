@@ -147,7 +147,7 @@ public:
     void state_write(llama_io_write_i & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) const override;
     void state_read (llama_io_read_i  & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) override;
 
-    // sparse attention: drop everything a sequence holds. A failed sparse-attention restore
+    // qwen4exp QSA: drop everything a sequence holds. A failed sparse-attention restore
     // needs the sequence gone before the retry, and the caller does not care whether the
     // stale K/V rows are zeroed (the cells are free, so no graph reads them).
     void state_clear(llama_seq_id seq_id) {
@@ -158,7 +158,7 @@ public:
         seq_rm(seq_id, -1, -1);
     }
 
-    // sparse attention: storage accessors the sparse-attention graph needs
+    // qwen4exp QSA: storage accessors the sparse-attention graph needs
     ggml_tensor * get_k_storage(int32_t il) const {
         const int32_t ikv = map_layer_ids.at(il);
         return layers[ikv].k;
@@ -171,14 +171,14 @@ public:
         return seq_to_stream[seq_id];
     }
 
-    // sparse attention: reads a stream's cell bookkeeping (positions, sequence sets) without
+    // qwen4exp QSA: reads a stream's cell bookkeeping (positions, sequence sets) without
     // touching the K/V tensors, so the indexer can block-pool on the same occupancy.
     const llama_kv_cells & get_cells(llama_seq_id seq_id) const {
         GGML_ASSERT(seq_id >= -1 && (seq_id == -1 || (size_t) seq_id < seq_to_stream.size()));
         return v_cells[seq_id < 0 ? 0 : seq_to_stream[seq_id]];
     }
 
-    // sparse attention: like state_read, but reports the slot layout it restored so a second
+    // qwen4exp QSA: like state_read, but reports the slot layout it restored so a second
     // cache (the indexer) can be restored onto the same cells. sinfos_in is accepted for
     // call symmetry; this cache is the authority on layout, so it is not consulted.
     void state_read_sinfo(
@@ -416,7 +416,7 @@ public:
     //   helps understand the implementation logic of cpy_k and cpy_v
     ggml_tensor * build_input_k_idxs(ggml_context * ctx, const llama_ubatch & ubatch) const;
 
-    // per-layer embeddings: for each token of `ubatch`, find the token ids at the `n_prev`
+    // qwen4exp PLE: for each token of `ubatch`, find the token ids at the `n_prev`
     // preceding positions in its sequence. A position with no cached cell reads as -1.
     // apply() has already stored the current ubatch, so its own tokens are visible.
     void get_prev_tokens(const llama_ubatch & ubatch, int32_t n_prev, std::vector<llama_token> & out) const;    ggml_tensor * build_input_v_idxs(ggml_context * ctx, const llama_ubatch & ubatch) const;

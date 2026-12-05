@@ -1913,7 +1913,7 @@ ggml_tensor * llm_graph_context::build_rope(ggml_tensor * cur, ggml_tensor * pos
     GGML_UNUSED(il);
 
     // the same ggml_rope_multi argument list qwen35moe writes inline; sections come from the
-    // file so an interleaved-mrope model (per-layer embeddings) keeps its per-axis rotation split
+    // file so an interleaved-mrope model (qwen4exp) keeps its per-axis rotation split
     int sections[GGML_MROPE_SECTIONS] = {};
     std::copy(hparams.rope_sections.begin(),
               hparams.rope_sections.begin() + std::min<size_t>(hparams.rope_sections.size(), GGML_MROPE_SECTIONS),
@@ -2986,6 +2986,9 @@ ggml_tensor * llm_graph_context::build_rwkv_token_shift_store(
 
 llm_graph_input_mem_hybrid * llm_graph_context::build_inp_mem_hybrid() const {
     const auto * mctx_cur = static_cast<const llama_memory_hybrid_context *>(mctx);
+    if (mctx_cur->get_recr() == nullptr) {
+        LLAMA_LOG_ERROR("%s: recurrent context is null (arch %d)\n", __func__, (int) arch);
+    }
 
     auto inp_rs   = build_rs_inp_impl     (ctx0, ubatch, mctx_cur->get_recr());
     auto inp_attn = build_attn_inp_kv_impl(ctx0, ubatch, hparams, cparams, mctx_cur->get_attn());
@@ -3285,24 +3288,24 @@ ggml_tensor * ggml_dsv4_hc_post(ggml_context * ctx0, ggml_tensor * block_out, gg
     return ggml_add(ctx0, residual, s);
 }
 
-// sparse attention stubs.
+// qwen4exp QSA stubs.
 //
 // These two ops belong to the sparse-attention path. The graph only builds them when the
 // model's indexer is enabled (memory context carries an indexer cache), and this tree runs
-// extended arches with the indexer off, so the dense attention path is used instead. Providing the
+// qwen4exp with the indexer off, so the dense attention path is used instead. Providing the
 // symbols lets the arch file link without pulling a ggml op (and its per-backend kernels)
 // that nothing here would execute.
 ggml_tensor * ggml_lightning_indexer(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k,
         ggml_tensor * weights, ggml_tensor * mask) {
     GGML_UNUSED(ctx); GGML_UNUSED(q); GGML_UNUSED(k); GGML_UNUSED(weights); GGML_UNUSED(mask);
-    GGML_ABORT("ggml_lightning_indexer is not implemented in this build; run with the sparse indexer disabled");
+    GGML_ABORT("ggml_lightning_indexer is not implemented in this build; run qwen4exp with the sparse indexer disabled");
 }
 
 ggml_tensor * ggml_top_k_mask(ggml_context * ctx, ggml_tensor * mask, ggml_tensor * top_k,
         ggml_tensor * score, ggml_tensor * blocks, ggml_tensor * extra) {
     GGML_UNUSED(ctx); GGML_UNUSED(mask); GGML_UNUSED(top_k); GGML_UNUSED(score);
     GGML_UNUSED(blocks); GGML_UNUSED(extra);
-    GGML_ABORT("ggml_top_k_mask is not implemented in this build; run with the sparse indexer disabled");
+    GGML_ABORT("ggml_top_k_mask is not implemented in this build; run qwen4exp with the sparse indexer disabled");
 }
 
 ggml_tensor * llama_mul_mat_hadamard(ggml_context * ctx0, ggml_tensor * x, const ggml_tensor & rot) {

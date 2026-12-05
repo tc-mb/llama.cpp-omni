@@ -76,9 +76,9 @@ struct llama_model_loader {
     static const int TENSOR_DUPLICATED      = 1 << 1;
     static const int TENSOR_SKIP            = 1 << 2;
     static const int TENSOR_SKIP_IF_VIRTUAL = 1 << 3;
-    // extended arches: the PLE key/query norms load as [n_embd, hc] and are reshaped in the graph
+    // qwen4exp: the PLE key/query norms load as [n_embd, hc] and are reshaped in the graph
     static const int TENSOR_ALLOW_RESHAPE   = 1 << 4;
-    // extended arches: the 20 GB PLE table is gathered by row, so it must not be read whole
+    // qwen4exp: the 20 GB PLE table is gathered by row, so it must not be read whole
     static const int TENSOR_READ_LAZY       = 1 << 5;
 
     int n_kv      = 0;
@@ -213,7 +213,7 @@ struct llama_model_loader {
 
     const struct ggml_tensor * check_tensor_dims(const std::string & name, const std::vector<int64_t> & ne, bool required) const;
 
-    // extended arches: like check_tensor_dims but only the element count must match, so a tensor
+    // qwen4exp: like check_tensor_dims but only the element count must match, so a tensor
     // stored flat can be reshaped by the graph
     const struct ggml_tensor * check_tensor_dims_count(const std::string & name, const std::vector<int64_t> & ne, bool required) const;
 
