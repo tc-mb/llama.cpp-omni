@@ -1,6 +1,9 @@
 #include "clip.h"
 #include "clip-impl.h"
 #include "clip_qnn/clip_qnn.h"
+#if defined(ENABLE_COREML)
+#include "ane/clip_ane.h"
+#endif
 #include "clip-model.h"
 #include "clip-graph.h"
 #include "models/models.h"
@@ -166,6 +169,10 @@ struct clip_ctx {
     // QNN context binary, when one was supplied and ENABLE_QNN is on
     const void * qnn_model = nullptr;
 
+    /// CoreML/ANE vision encoder, when one was supplied. Null means the ggml graph
+    /// runs, which is always correct — just slower.
+    const void * coreml_model = nullptr;
+
     // for measuring memory usage
     bool no_alloc = false;
     std::map<ggml_backend_dev_t, size_t> mem_usage;
@@ -226,6 +233,12 @@ struct clip_ctx {
     }
 
     ~clip_ctx() {
+#if defined(ENABLE_COREML)
+        if (coreml_model) {
+            clip_ane_closeModel(coreml_model);
+            coreml_model = nullptr;
+        }
+#endif
         if (qnn_model) {
             clip_qnn_closeModel(qnn_model);
             qnn_model = nullptr;
@@ -2991,6 +3004,23 @@ struct clip_init_result clip_init(const char * fname, struct clip_context_params
                 ctx_vision->qnn_model = clip_qnn_loadModel(ctx_params.qnn_model_path,
                                                            ctx_params.qnn_skel_dir);
             }
+#if defined(ENABLE_COREML)
+            // The encoder is only meaningful for the projector it was exported for;
+            // loading it against another one would produce plausible-looking numbers
+            // from the wrong network, so the projection type is checked here.
+            if (ctx_params.coreml_model_path && ctx_params.coreml_model_path[0] != '\0' &&
+                    ctx_vision->model.proj_type == PROJECTOR_TYPE_MINICPMV4_7) {
+                ctx_vision->coreml_model = clip_ane_loadModel(ctx_params.coreml_model_path);
+                if (ctx_vision->coreml_model) {
+                    LOG_INF("%s: ANE vision encoder: %d patches -> %d tokens\n", __func__,
+                            clip_ane_patch_capacity(ctx_vision->coreml_model),
+                            clip_ane_output_tokens(ctx_vision->coreml_model));
+                } else {
+                    LOG_WRN("%s: could not load the CoreML encoder at %s; using ggml\n",
+                            __func__, ctx_params.coreml_model_path);
+                }
+            }
+#endif
 
             // TODO: we don't support audio for Gemma 3N, but GGUF contains audio tensors
             // we can remove this check when we implement audio support for Gemma 3N
@@ -3427,6 +3457,18 @@ bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_ima
     // The OCR vision tower can run on the Hexagon NPU when a QNN context binary was
     // supplied. Fall through to the ggml path if it fails, so this is never a hard
     // dependency.
+#if defined(ENABLE_COREML)
+    // Full-pipeline accelerator: the model covers patch embedding through the final
+    // projection, so a successful call replaces the whole ggml graph.
+    if (ctx->coreml_model) {
+        const auto & img = imgs.entries[0];
+        if (clip_ane_encode(ctx->coreml_model, img->buf.data(), img->nx, img->ny, vec) == 0) {
+            return true;
+        }
+        LOG_WRN("%s: ANE encode failed, falling back to ggml\n", __func__);
+    }
+#endif
+
 #if defined(ENABLE_QNN)
     if (ctx->qnn_model && ctx->model.proj_type == PROJECTOR_TYPE_MINICPM_OCR_1_0) {
         const auto & img = imgs.entries[0];

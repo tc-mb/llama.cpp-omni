@@ -46,6 +46,9 @@ struct clip_context_params {
     bool no_alloc;
     const char * qnn_model_path;    // path to a QNN context binary for Hexagon acceleration
     const char * qnn_skel_dir;      // directory holding libQnnHtpV85Skel.so
+    // Compiled CoreML vision encoder for the Apple Neural Engine. Null, or a build
+    // without ENABLE_COREML, leaves the encoder on the ggml graph.
+    const char * coreml_model_path;
 };
 
 struct clip_init_result {

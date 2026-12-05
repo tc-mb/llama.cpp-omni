@@ -98,6 +98,12 @@ struct mtmd_context_params {
     // callback function passed over to mtmd proper
     ggml_backend_sched_eval_callback cb_eval;
     void * cb_eval_user_data;
+
+    // Path to a compiled CoreML vision encoder for the Apple Neural Engine
+    // (.mlmodelc, or a .mlpackage that is compiled on first use). Null disables the
+    // accelerator; a model that fails to load also falls back to the ggml graph, so
+    // this is never a hard dependency. Ignored by builds without ENABLE_COREML.
+    const char * coreml_model_path;
 };
 
 MTMD_API const char * mtmd_default_marker(void);
