@@ -765,6 +765,53 @@ Two separate settings, because wanting English answers and a Chinese interface i
   follows whatever the interface is in. The instruction is written in Chinese regardless: the model
   follows a Chinese instruction in any language, and that leaves one wording to maintain.
 
+## The vision tower on the Neural Engine
+
+The vision encoder can run on the ANE instead of the GPU. It is optional at every
+level — no model file, a model for a different projector, or a CoreML failure all fall
+back to the ggml graph, which is always correct.
+
+`scripts/build-vision-ane.sh` builds `LComni/VisionANE/MiniCPMV47Vision.mlmodelc`
+from the HF weights. The folder is gitignored: it is about 1 GB and derived.
+
+**What is inside the model.** The whole visual tower — patch embedding, the 27 SigLIP
+layers, the window-attention merger and the final projection — so one CoreML call
+replaces the entire ggml vision graph.
+
+```
+in   pixels [1, 3, 14, 14*1024]   the patch strip, scaled to [-1, 1]
+out  output [1, 64, 2048]         image embeddings, ready for the LLM
+```
+
+Only the pixel input crosses the boundary. Position ids, window indices and the 4→1
+merging are all inside the model, which is why the caller needs to know nothing about
+the architecture — and why a new backbone means a new model file, not a new code path.
+
+**Where the split is.** `ane/clip_ane.mm` packs pixels into the strip and calls CoreML;
+`clip.cpp` hooks it at the top of `clip_image_batch_encode`, exactly where the QNN/Hexagon
+path hooks in. Both accelerators share that shape: return non-zero and the ggml graph
+runs instead.
+
+**Fixed grid.** `patch_h * patch_w` is baked into the model, so a picture with fewer
+patches is zero-padded and a larger one truncated. That is the price of a fixed input
+shape, and it is the same trade the earlier LCO ANE models made.
+
+**Why the reference implementation cannot be exported directly.** It reorders tokens
+into window-major order with `index_select`, using indices computed from the patch grid
+at run time; coremltools needs compile-time indices and fails lowering the dependent
+integer arithmetic. The permutation is pure data movement, though, so the exporter says
+the same thing with `view`/`permute` instead, which converts. `export_v47_ane.py` in the
+ANE workspace does that and verifies against `transformers` before saving.
+
+**Verify it is actually in use.** The first vision encode logs
+
+```
+clip_init: ANE vision encoder: 1024 patches -> 64 tokens
+```
+
+and every encode after that goes through CoreML. Without a model the line is absent and
+the ggml graph runs.
+
 ## Reading images
 
 **高清细节** (设置 → 生成与性能) is the only thing that controls image resolution, and it is a slice
