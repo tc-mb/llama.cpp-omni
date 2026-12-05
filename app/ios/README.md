@@ -297,16 +297,27 @@ stalls rather than fails. The Hub still leads the list as a tie-break, because w
 the one host that is not a third party — an app whose claim is that content stays on the device
 should not default to a proxy or to another platform's mirror.
 
-ModelScope keeps every model in one repo (`zerg13/LComni`) under a folder that mirrors the Hub repo
-path, so `<repo>/resolve/master/<file>` needs no per-model table:
+ModelScope keeps every model in one repo (`zerg13/LComni`), one folder per model, named after the
+**Hub repo's short name** — not `org/repo`. Every LCO repack is published under `LComni/` on the Hub,
+so dropping the organisation segment covers them; a model republished under a different folder name
+declares it through `modelScopePath` instead of relying on the rule.
 
 ```
-zerg13/LComni/openbmb/MiniCPM-V-4.7-1B-gguf/MiniCPM-V-4_7-1B-Q4_K_M.gguf
-zerg13/LComni/Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf
-zerg13/LComni/LComni/LCO-Qwen4-35B-A3B-Q3-gguf/LCO-Qwen4-35B-A3B-Q3_K.gguf
+LCO-MiniCPM-V-4.7-35B-A3B-gguf/mmproj-model-f16.gguf
+LCO-MiniCPM5-15B-A2.5B-gguf/MiniCPM5-15B-A2_5B-Q3_gud-LCO.gguf
 ```
 
-The revision is `master`, not `main`: ModelScope keeps git's default branch name.
+Files are fetched through the API, **not** through `resolve/master`:
+
+```
+https://modelscope.cn/api/v1/models/zerg13/LComni/repo?Revision=master&FilePath=<folder>%2F<file>
+```
+
+`resolve/master` answers **404 for a file inside a subdirectory**, while working for a top-level one.
+It looks like it works because the redirect it issues carries a `Content-Range` header, so a probe sent
+without following redirects reports 206 and then the body 404s. The API form returns 206 with the
+correct `Content-Range` for both. The revision is `master`, not `main`: ModelScope keeps git's default
+branch name.
 
 Each file is fetched with an HTTP `Range` request, so pausing keeps the partial file and resuming
 continues from its last byte. The file is then checked against the LFS SHA-256 published by the Hub
