@@ -59,17 +59,73 @@ nonisolated struct RemoteModel: Hashable, Sendable {
     }
 }
 
+/// One place a model file can come from. The hosts do not share a URL shape, which is why this is
+/// a value and not a bare string.
+nonisolated struct DownloadHost: Hashable, Sendable {
+    enum Kind: Hashable, Sendable {
+        /// huggingface.co: `<base>/<repo>/resolve/main/<file>`.
+        case official
+        /// hf-mirror.com: same shape as the official host.
+        case mirror
+        /// ModelScope: one repo holding every model under a folder that mirrors the Hub repo path,
+        /// so `<base>/<repo>/resolve/master/<file>` needs no per-model table. Revision is `master`,
+        /// not `main` — ModelScope keeps git's default branch name.
+        case modelScope
+    }
+
+    var base: String
+    var kind: Kind
+
+    func url(repo: String, file: String) -> URL? {
+        switch kind {
+        case .official, .mirror: URL(string: "\(base)/\(repo)/resolve/main/\(file)")
+        case .modelScope: URL(string: "\(base)/\(repo)/resolve/master/\(file)")
+        }
+    }
+
+    /// ModelScope exists for readers in mainland China; from anywhere else it is slower than the
+    /// Hub and has no reason to be tried. Going through it at all is a last resort.
+    var isForMainlandChina: Bool { kind == .modelScope }
+}
+
 /// The built-in catalog. Sizes are the real byte counts on the Hub, so the download estimate matches.
 nonisolated enum ModelCatalog {
-    /// Tried in order, official host first.
+    /// Where the mirror lives, and where the ModelScope copy of every model is kept.
+    static let mirrorBase = "https://hf-mirror.com"
+    static let modelScopeBase = "https://modelscope.cn/models/zerg13/LComni"
+
+    /// Hosts in the order they will be tried, which depends on where the reader is.
     ///
-    /// The mirror used to lead, because in mainland China it is the difference between a download
-    /// and a timeout. But it is a third party: whoever runs it sees the reader's address and which
-    /// model they are fetching, for an app whose whole claim is that content stays on the device.
-    /// So the official host is asked first and the mirror is only the fallback — a slow first byte
-    /// for some readers in exchange for never making the proxy the default path. `-download-base`
-    /// replaces the list entirely while debugging.
-    nonisolated(unsafe) static var endpoints = ["https://huggingface.co", "https://hf-mirror.com"]
+    /// The Hub leads everywhere it works, because the mirror is a third party that would otherwise
+    /// see every reader's address and which model they fetch — in an app whose claim is that content
+    /// stays on the device. But huggingface.co has no PoP inside mainland China: there it does not
+    /// fail, it stalls, which is why the official host gets a short timeout (see `ModelDownloader`)
+    /// rather than the mirror being promoted to first place for everyone.
+    ///
+    /// In mainland China the order inverts: ModelScope is a domestic host that answers quickly, and
+    /// it is the difference between a download and a timeout. It stays in the list everywhere as a
+    /// last resort — a reader whose region is set elsewhere but whose network is in China would
+    /// otherwise have no working source at all.
+    ///
+    /// `-download-base <url>` replaces the list while debugging.
+    nonisolated(unsafe) static var hosts: [DownloadHost] = []
+
+    /// Region from the device, not the network: there is no reliable way to geolocate the current
+    /// path without asking a third party, and asking one would leak the address this app spends
+    /// effort not leaking. A wrong guess is not fatal — the timeout and the ordering below still
+    /// reach a host that works, they just take one stalled attempt to get there.
+    static var prefersMainlandChina: Bool {
+        Locale.current.region?.identifier == "CN"
+    }
+
+    /// Resolved once per launch unless a debug flag replaced them.
+    static var orderedHosts: [DownloadHost] {
+        if !hosts.isEmpty { return hosts }
+        let official = DownloadHost(base: "https://huggingface.co", kind: .official)
+        let mirror = DownloadHost(base: mirrorBase, kind: .mirror)
+        let scope = DownloadHost(base: modelScopeBase, kind: .modelScope)
+        return prefersMainlandChina ? [scope, official, mirror] : [official, mirror, scope]
+    }
 
     /// One entry per model. The users do not pick a quantization: Q4_K_M is the default for
     /// everything that ships, because it is the size/quality point that fits a phone. Adding a
@@ -240,8 +296,16 @@ nonisolated enum ModelCatalog {
 
     /// Every URL that could serve one file, best first.
     static func urls(for model: RemoteModel, file: RemoteModel.File) -> [URL] {
-        endpoints.compactMap { base in
-            URL(string: "\(base)/\(model.repo)/resolve/main/\(file.name)")
+        var seen = Set<String>()
+        return orderedHosts.compactMap { host in
+            guard let url = host.url(repo: model.repo, file: file.name),
+                  seen.insert(url.absoluteString).inserted else { return nil }
+            return url
         }
+    }
+
+    /// The host behind a URL, so the downloader can reason about timeouts without re-deriving it.
+    static func host(for url: URL) -> DownloadHost? {
+        orderedHosts.first { url.absoluteString.hasPrefix($0.base) }
     }
 }

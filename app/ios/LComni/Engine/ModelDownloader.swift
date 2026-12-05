@@ -22,8 +22,9 @@ nonisolated final class ModelDownloader: DownloadHandle, @unchecked Sendable {
     private var received: Int64 = 0
     private var completed: Int64 = 0
     private var urlIndex = 0
-    /// Raised to the mirror once the official host has failed; see `fetch`.
-    private var switchedToMirror = false
+    /// Set once any host has failed. The Hub is only given the short timeout while it is still
+    /// untested, because the stall it guards against is a first-contact problem.
+    private var stalledOnce = false
     private var attempts = 0
     private var allowsCellular = true
     private var paused = false
@@ -163,15 +164,22 @@ nonisolated final class ModelDownloader: DownloadHandle, @unchecked Sendable {
 
         let urls = ModelCatalog.urls(for: model, file: file)
         guard !urls.isEmpty else { throw EngineError.network }
+        // Logged once per file: which sources were resolved, and in which order. The order is the
+        // only visible effect of the region check, so without this a wrong region looks like a
+        // slow download rather than a decision.
+        trace("sources for \(file.name): " + urls.map(\.absoluteString).joined(separator: " | "))
 
         while existing < file.bytes {
             let index: Int = withLock { min(urlIndex, urls.count - 1) }
-            // Shorter patience on the official host than on the mirror. The two are not
+            // Shorter patience on the official host than on the others. The hosts are not
             // interchangeable: huggingface.co has no PoP inside mainland China, so there it does not
-            // fail — it stalls, and a 60s wait on every attempt would make the mirror unreachable in
-            // the only place it exists for. Timing out at 15s turns "slow" into "use the fallback",
-            // while a mirror that is merely slow still gets the full minute.
-            var request = URLRequest(url: urls[index], timeoutInterval: index == 0 && !switchedToMirror ? 15 : 60)
+            // fail — it stalls, and a 60s wait would make the fallback unreachable in the only place
+            // it exists for. Timing out at 15s turns "slow" into "use the next host".
+            //
+            // Only the Hub stalls this way, and only the first time: once it has failed, the
+            // remaining attempts expect a host that answers, so they get the full minute.
+            let officialStallRisk = !stalledOnce && ModelCatalog.host(for: urls[index])?.kind == .official
+            var request = URLRequest(url: urls[index], timeoutInterval: officialStallRisk ? 15 : 60)
             if existing > 0 {
                 request.setValue("bytes=\(existing)-", forHTTPHeaderField: "Range")
             }
@@ -184,9 +192,9 @@ nonisolated final class ModelDownloader: DownloadHandle, @unchecked Sendable {
             } catch {
                 trace("fetch error: \(error)")
                 let canRetry: Bool = withLock {
-                    if index == 0, !switchedToMirror { switchedToMirror = true }
+                    if !stalledOnce { stalledOnce = true }
                     attempts += 1
-                    guard attempts <= ModelCatalog.endpoints.count * 2 else { return false }
+                    guard attempts <= urls.count * 2 else { return false }
                     urlIndex = (urlIndex + 1) % urls.count
                     return true
                 }

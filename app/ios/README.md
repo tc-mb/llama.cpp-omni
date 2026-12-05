@@ -277,18 +277,48 @@ The catalog is built into the app (`LComni/Engine/ModelCatalog.swift`):
 | `minicpm-v-4.7-1b-q8` | vision | `MiniCPM-V-4_7-1B-Q8_0.gguf` + `mmproj-model-f16.gguf` | 2.19 GB |
 | `qwen3-0.6b-q8` | text | `Qwen3-0.6B-Q8_0.gguf` | 0.64 GB |
 
-Downloads come from `huggingface.co`, falling back to `hf-mirror.com`. The official host is asked
-first on purpose: the mirror is a third party that would otherwise see every reader's address and
-which model they fetch, in an app whose claim is that content stays on the device. Each file is
-fetched with an HTTP `Range` request, so pausing keeps the partial file and resuming continues from
-its last byte; endpoints are switched on a network error. The file is then checked against the LFS
-SHA-256 published by the Hub before it is moved into place.
+There are three sources, and the order depends on the device's region:
 
-The official host gets a 15s timeout instead of the mirror's 60s. Outside mainland China that
-changes nothing, because it answers; inside, `huggingface.co` does not fail, it stalls, and waiting a
-full minute before trying the fallback would make the mirror useless where it is the only option. One
-15s stall is paid per download (`switchedToMirror` then holds for the rest of that download's
-retries); nothing is remembered between downloads.
+| Region | Order |
+|---|---|
+| mainland China (`Locale.current.region == "CN"`) | ModelScope → `huggingface.co` → `hf-mirror.com` |
+| anywhere else | `huggingface.co` → `hf-mirror.com` → ModelScope |
+
+The Hub leads everywhere it works, because the mirror is a third party that would otherwise see every
+reader's address and which model they fetch — in an app whose claim is that content stays on the
+device. Inside mainland China that ordering is unusable: `huggingface.co` has no PoP there, so it does
+not fail, it stalls. ModelScope is a domestic host that answers, so the order inverts. It stays last
+everywhere else rather than being dropped: a reader whose region is set abroad but whose network is in
+China would otherwise have no working source at all.
+
+Region comes from the device, not from geolocating the path. There is no way to do the latter without
+asking a third party, and asking one would leak the address this app spends effort not leaking. A
+wrong guess costs one stalled attempt before the next host is tried, which is the same budget a
+correct guess spends on a slow network.
+
+ModelScope keeps every model in one repo (`zerg13/LComni`) under a folder that mirrors the Hub repo
+path, so `<repo>/resolve/master/<file>` needs no per-model table:
+
+```
+zerg13/LComni/openbmb/MiniCPM-V-4.7-1B-gguf/MiniCPM-V-4_7-1B-Q4_K_M.gguf
+zerg13/LComni/Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf
+zerg13/LComni/LComni/LCO-Qwen4-35B-A3B-Q3-gguf/LCO-Qwen4-35B-A3B-Q3_K.gguf
+```
+
+The revision is `master`, not `main`: ModelScope keeps git's default branch name.
+
+Each file is fetched with an HTTP `Range` request, so pausing keeps the partial file and resuming
+continues from its last byte; hosts are switched on a network error. The file is then checked against
+the LFS SHA-256 published by the Hub before it is moved into place.
+
+Only the Hub gets the short 15s timeout, and only while it is still untested in this download. The
+stall being guarded against is a first-contact problem specific to it; the other hosts answer, so a
+slower one still gets the full minute. One 15s stall is paid per download; nothing is remembered
+between downloads.
+
+`-download-base <url>` replaces the whole list while debugging. The URL shape differs per host, so the
+kind is inferred from the string rather than assumed — a base pointed at a local `Range` server wants
+the Hub shape, one containing `modelscope.cn` wants the `/resolve/master/` shape.
 
 Entries that need more memory than the device has are filtered out of the picker
 (`memoryGB ≈ sizeGB × 1.35 + 0.9`, compared with 60% of physical memory).
