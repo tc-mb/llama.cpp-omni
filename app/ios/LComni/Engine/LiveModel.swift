@@ -105,6 +105,27 @@ enum EngineSelfTest {
         }
         log("images=\(images.count)")
 
+        // `-vision-burn <rounds>`: price the ViT on its own, before anything else loads. Running it
+        // after the LLM has warmed up leaves no headroom for the tower on a 12 GB phone, and jetsam
+        // kills the process before the first sample.
+        if let rounds = SelfTestPrompt.visionBurnRounds(arguments: arguments), rounds > 0,
+           let image = SelfTestPrompt.imagePaths(arguments: arguments).first {
+            do {
+                let samples = try await engine.visionEncodeRounds(
+                    image: URL(fileURLWithPath: image), rounds: rounds,
+                    highDetail: arguments.contains("-high-detail"))
+                if !samples.isEmpty {
+                    let mean = samples.reduce(0, +) / Double(samples.count)
+                    log(String(format: "vision burn summary: %d rounds, mean %.1f ms, min %.1f, max %.1f",
+                               samples.count, mean, samples.min() ?? 0, samples.max() ?? 0))
+                }
+            } catch {
+                log("FAIL vision burn \(error)")
+            }
+            // The caller asked for the ViT only; skip the LLM answer so memory stays bounded.
+            if arguments.contains("-vision-only") { return }
+        }
+
         let request = GenerateRequest(
             modelID: id,
             system: "你是一个耐心、直接的助手。回答简短，先说结论。",

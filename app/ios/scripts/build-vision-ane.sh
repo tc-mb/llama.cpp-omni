@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+#
+# Build the CoreML vision encoder that runs on the Apple Neural Engine, and put it
+# where the app expects it.
+#
+# The encoder covers the whole visual tower — patch embedding, 27 SigLIP layers, the
+# window-attention merger and the final projection — so on the phone it replaces the
+# ggml vision graph entirely. Without this file the app still works; it just runs
+# that graph on Metal, which is several times slower and shares the GPU with the LLM.
+#
+# Inputs:  1 × 3 × 14 × 14336 float32 (the patch strip, scaled to [-1, 1])
+# Outputs: 1 × 64 × 2048 float32 (image embeddings, ready for the LLM)
+#
+# Usage:
+#   ./app/ios/scripts/build-vision-ane.sh                    # f16, 1024 patches
+#   PRECISION=f32 ./app/ios/scripts/build-vision-ane.sh       # keep float32
+#   SIDE=24 ./app/ios/scripts/build-vision-ane.sh             # a smaller grid
+#
+# The exporter lives in the LCO ANE workspace, not in this repository: it needs
+# torch and coremltools, which have no business in a llama.cpp checkout. Point
+# ANE_TOOLS at it if it is somewhere else.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+IOS_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
+
+: "${ANE_TOOLS:=$HOME/code/project/ane/tools/convert}"
+: "${MODEL_DIR:=$HOME/model/MiniCPM/MiniCPM-V-4.7-35B-A3B-hf}"
+: "${PRECISION:=f16}"
+: "${SIDE:=32}"
+: "${PYTHON:=python3}"
+
+EXPORTER="${ANE_TOOLS}/export_v47_ane.py"
+OUT_DIR="${IOS_DIR}/LComni/VisionANE"
+NAME="MiniCPMV47Vision"
+
+[[ -f "${EXPORTER}" ]] || {
+    echo "error: exporter not found at ${EXPORTER}" >&2
+    echo "       set ANE_TOOLS to the directory holding export_v47_ane.py" >&2
+    exit 1
+}
+
+# The index.json is the cheapest way to tell "weights present" from "a config-only
+# directory that was downloaded halfway".
+[[ -f "${MODEL_DIR}/model.safetensors.index.json" ]] || {
+    echo "error: ${MODEL_DIR} has no model.safetensors.index.json" >&2
+    echo "       the vision tensors live in shards 00002 and 00016 of that model" >&2
+    exit 1
+}
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "${WORK}"' EXIT
+
+echo "==> exporting ${PRECISION}, grid ${SIDE}x${SIDE}"
+FLAGS=()
+[[ "${PRECISION}" == "f32" ]] && FLAGS+=(--f32)
+"${PYTHON}" "${EXPORTER}" \
+    --model "${MODEL_DIR}" \
+    --out "${WORK}/${NAME}.mlpackage" \
+    --side "${SIDE}" \
+    "${FLAGS[@]+"${FLAGS[@]}"}"
+
+echo "==> compiling for the device"
+xcrun coremlcompiler compile "${WORK}/${NAME}.mlpackage" "${WORK}"
+
+mkdir -p "${OUT_DIR}"
+rm -rf "${OUT_DIR}/${NAME}.mlmodelc"
+cp -R "${WORK}/${NAME}.mlmodelc" "${OUT_DIR}/${NAME}.mlmodelc"
+
+echo "==> ${OUT_DIR}/${NAME}.mlmodelc"
+du -sh "${OUT_DIR}/${NAME}.mlmodelc"
+echo
+echo "Rebuild the app so the new resource is picked up:"
+echo "  ./app/ios/scripts/run.sh --device"

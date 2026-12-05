@@ -7,14 +7,23 @@ enum SelfTestPrompt {
     }
 
     /// Every `-engine-selftest-image`, in order.
+    ///
+    /// A bare name is resolved against the app's Documents folder. The container path changes with
+    /// every install, so passing an absolute one from a shell means looking it up first — and a test
+    /// harness that is annoying to invoke is a test harness that stops being run.
     static func imagePaths(arguments: [String]) -> [String] {
         var found: [String] = []
         for (index, argument) in arguments.enumerated() where argument == "-engine-selftest-image" {
             guard arguments.indices.contains(index + 1) else { continue }
             let value = arguments[index + 1]
-            if !value.hasPrefix("-") { found.append(value) }
+            if value.hasPrefix("-") { continue }
+            found.append(value.hasPrefix("/") ? value : documentsFolder.appendingPathComponent(value).path(percentEncoded: false))
         }
         return found
+    }
+
+    private static var documentsFolder: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
 
     /// Which installed model to run; the first one otherwise.
@@ -25,6 +34,11 @@ enum SelfTestPrompt {
     static func text(arguments: [String]) -> String {
         value(after: "-engine-selftest-text", in: arguments)
             ?? (imagePath(arguments: arguments) == nil ? "用一句话介绍你自己。" : "这张图里有什么？用一句话回答。")
+    }
+
+    /// `-vision-burn <rounds>`: encode one image N times with no LLM work, to price the ViT alone.
+    static func visionBurnRounds(arguments: [String]) -> Int? {
+        Int(value(after: "-vision-burn", in: arguments) ?? "")
     }
 
     /// `-thinking` runs the selftest with 思考模式 on.
