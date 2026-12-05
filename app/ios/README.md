@@ -277,24 +277,25 @@ The catalog is built into the app (`LComni/Engine/ModelCatalog.swift`):
 | `minicpm-v-4.7-1b-q8` | vision | `MiniCPM-V-4_7-1B-Q8_0.gguf` + `mmproj-model-f16.gguf` | 2.19 GB |
 | `qwen3-0.6b-q8` | text | `Qwen3-0.6B-Q8_0.gguf` | 0.64 GB |
 
-There are three sources, and the order depends on the device's region:
+There are three hosts, and the downloader does not guess which one to use — it asks all of them at
+once.
 
-| Region | Order |
-|---|---|
-| mainland China (`Locale.current.region == "CN"`) | ModelScope → `huggingface.co` → `hf-mirror.com` |
-| anywhere else | `huggingface.co` → `hf-mirror.com` → ModelScope |
+Each host is probed with a one-byte `Range: bytes=0-0` request. The first to answer with the file's
+real size wins and the rest are cancelled before any of the file is transferred; the winner is then
+streamed, and if it dies mid-download the next host continues from the bytes already on disk.
 
-The Hub leads everywhere it works, because the mirror is a third party that would otherwise see every
-reader's address and which model they fetch — in an app whose claim is that content stays on the
-device. Inside mainland China that ordering is unusable: `huggingface.co` has no PoP there, so it does
-not fail, it stalls. ModelScope is a domestic host that answers, so the order inverts. It stays last
-everywhere else rather than being dropped: a reader whose region is set abroad but whose network is in
-China would otherwise have no working source at all.
+An earlier version ordered the hosts by `Locale.current.region` and fell back sequentially. That
+guess is wrong often enough to matter — a phone bought abroad, a VPN, an English interface on a
+Chinese connection — and every wrong guess cost a 15s stall. The probe answers the same question
+with evidence instead of a setting.
 
-Region comes from the device, not from geolocating the path. There is no way to do the latter without
-asking a third party, and asking one would leak the address this app spends effort not leaking. A
-wrong guess costs one stalled attempt before the next host is tried, which is the same budget a
-correct guess spends on a slow network.
+Rejecting a wrong size is what makes this safe: an error page or a redirect body can answer quickly
+with 200, and without the check it would win the race and fail halfway through.
+
+ModelScope exists for readers in mainland China, where `huggingface.co` has no PoP and therefore
+stalls rather than fails. The Hub still leads the list as a tie-break, because when it works it is
+the one host that is not a third party — an app whose claim is that content stays on the device
+should not default to a proxy or to another platform's mirror.
 
 ModelScope keeps every model in one repo (`zerg13/LComni`) under a folder that mirrors the Hub repo
 path, so `<repo>/resolve/master/<file>` needs no per-model table:
@@ -308,13 +309,8 @@ zerg13/LComni/LComni/LCO-Qwen4-35B-A3B-Q3-gguf/LCO-Qwen4-35B-A3B-Q3_K.gguf
 The revision is `master`, not `main`: ModelScope keeps git's default branch name.
 
 Each file is fetched with an HTTP `Range` request, so pausing keeps the partial file and resuming
-continues from its last byte; hosts are switched on a network error. The file is then checked against
-the LFS SHA-256 published by the Hub before it is moved into place.
-
-Only the Hub gets the short 15s timeout, and only while it is still untested in this download. The
-stall being guarded against is a first-contact problem specific to it; the other hosts answer, so a
-slower one still gets the full minute. One 15s stall is paid per download; nothing is remembered
-between downloads.
+continues from its last byte. The file is then checked against the LFS SHA-256 published by the Hub
+before it is moved into place.
 
 `-download-base <url>` replaces the whole list while debugging. The URL shape differs per host, so the
 kind is inferred from the string rather than assumed — a base pointed at a local `Range` server wants

@@ -94,37 +94,33 @@ nonisolated enum ModelCatalog {
     static let mirrorBase = "https://hf-mirror.com"
     static let modelScopeBase = "https://modelscope.cn/models/zerg13/LComni"
 
-    /// Hosts in the order they will be tried, which depends on where the reader is.
+    /// Every host that may serve a file.
     ///
-    /// The Hub leads everywhere it works, because the mirror is a third party that would otherwise
-    /// see every reader's address and which model they fetch — in an app whose claim is that content
-    /// stays on the device. But huggingface.co has no PoP inside mainland China: there it does not
-    /// fail, it stalls, which is why the official host gets a short timeout (see `ModelDownloader`)
-    /// rather than the mirror being promoted to first place for everyone.
+    /// There is no region check here, and that is deliberate. Ordering by `Locale.current.region`
+    /// only approximates "which host answers from this network", and gets it wrong often enough to
+    /// matter — a phone bought abroad, a VPN, an English interface on a Chinese connection. The
+    /// approximation is also unnecessary: `ModelDownloader` asks all the hosts at once with a
+    /// one-byte probe and streams from whichever answers with the right size, so the real question
+    /// is answered by the network rather than guessed from a setting.
     ///
-    /// In mainland China the order inverts: ModelScope is a domestic host that answers quickly, and
-    /// it is the difference between a download and a timeout. It stays in the list everywhere as a
-    /// last resort — a reader whose region is set elsewhere but whose network is in China would
-    /// otherwise have no working source at all.
+    /// The order below is only a tie-break and the fallback order if no host answered the probe.
+    /// The Hub leads because, when it works, it is the one host that is not a third party —
+    /// an app whose claim is that content stays on the device should not default to a proxy or to
+    /// another platform's mirror. ModelScope trails for readers outside mainland China, where it is
+    /// the slowest of the three, and is essential inside it, where huggingface.co has no PoP and
+    /// therefore stalls rather than fails.
     ///
     /// `-download-base <url>` replaces the list while debugging.
     nonisolated(unsafe) static var hosts: [DownloadHost] = []
 
-    /// Region from the device, not the network: there is no reliable way to geolocate the current
-    /// path without asking a third party, and asking one would leak the address this app spends
-    /// effort not leaking. A wrong guess is not fatal — the timeout and the ordering below still
-    /// reach a host that works, they just take one stalled attempt to get there.
-    static var prefersMainlandChina: Bool {
-        Locale.current.region?.identifier == "CN"
-    }
-
     /// Resolved once per launch unless a debug flag replaced them.
     static var orderedHosts: [DownloadHost] {
         if !hosts.isEmpty { return hosts }
-        let official = DownloadHost(base: "https://huggingface.co", kind: .official)
-        let mirror = DownloadHost(base: mirrorBase, kind: .mirror)
-        let scope = DownloadHost(base: modelScopeBase, kind: .modelScope)
-        return prefersMainlandChina ? [scope, official, mirror] : [official, mirror, scope]
+        return [
+            DownloadHost(base: "https://huggingface.co", kind: .official),
+            DownloadHost(base: mirrorBase, kind: .mirror),
+            DownloadHost(base: modelScopeBase, kind: .modelScope),
+        ]
     }
 
     /// One entry per model. The users do not pick a quantization: Q4_K_M is the default for
@@ -302,10 +298,5 @@ nonisolated enum ModelCatalog {
                   seen.insert(url.absoluteString).inserted else { return nil }
             return url
         }
-    }
-
-    /// The host behind a URL, so the downloader can reason about timeouts without re-deriving it.
-    static func host(for url: URL) -> DownloadHost? {
-        orderedHosts.first { url.absoluteString.hasPrefix($0.base) }
     }
 }
