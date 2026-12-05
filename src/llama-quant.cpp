@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <cinttypes>
 #include <fstream>
@@ -1196,6 +1197,15 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
 
     int cur_split = -1;
     std::ofstream fout;
+    // Staging file for the interleaved expert regions. `gguf_add_tensor` fixes each tensor's offset
+    // from the order it is called in, and every carrier is registered after the resident tensors,
+    // so the bytes have to land there too. Holding the regions in a temp file keeps peak memory at
+    // one region instead of the whole expert area.
+    std::ofstream les_expert_stage;
+    if (params->les_experts && !params->dry_run) {
+        les_expert_stage.open(fname_out + ".experts.tmp", std::ios::binary | std::ios::trunc);
+        les_expert_stage.exceptions(std::ofstream::failbit);
+    }
     auto close_ofstream = [&]() {
         // Write metadata and close file handler
         if (fout.is_open()) {
@@ -1528,8 +1538,12 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                 }
                 if (++region.filled == region.expected) {
                     const size_t region_size = region.data.size();
-                    fout.write((const char *) region.data.data(), region_size);
-                    zeros(fout, GGML_PAD(region_size, align) - region_size);
+                    // The published layout keeps every resident tensor first and all expert regions
+                    // after them: `resident_end = min(carrier offset)` is what bounds the mmap
+                    // prefetch, so interleaving them would map the expert bytes as well. Regions
+                    // are staged here and appended once the resident pass is done.
+                    les_expert_stage.write((const char *) region.data.data(), (std::streamsize) region_size);
+                    zeros(les_expert_stage, GGML_PAD(region_size, align) - region_size);
                     total_size_new += region_size;
                     std::vector<uint8_t>().swap(region.data);
                 }
@@ -1542,6 +1556,26 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
     } // main loop
 
     if (!params->dry_run) {
+        // Append the staged expert regions now that every resident tensor is on disk. Layer order
+        // (ascending) matches the carrier registration order, so the offsets recorded in the layout
+        // describe exactly these bytes.
+        if (les_expert_stage.is_open()) {
+            les_expert_stage.flush();
+            les_expert_stage.close();
+            std::ifstream stage_in(fname_out + ".experts.tmp", std::ios::binary);
+            std::vector<char> copy_buf(16u << 20);
+            for (;;) {
+                stage_in.read(copy_buf.data(), (std::streamsize) copy_buf.size());
+                const auto got = stage_in.gcount();
+                if (got <= 0) {
+                    break;
+                }
+                fout.write(copy_buf.data(), got);
+            }
+            stage_in.close();
+            std::remove((fname_out + ".experts.tmp").c_str());
+            LLAMA_LOG_INFO("%s: appended staged expert regions\n", __func__);
+        }
         close_ofstream();
     }
 
