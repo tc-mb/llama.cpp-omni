@@ -47,6 +47,11 @@ enum SelfTestPrompt {
         value(after: "-onboarding", in: arguments)
     }
 
+    /// `-remove-model <option-id>` deletes one installed model from the app container.
+    static func removeModel(arguments: [String]) -> String? {
+        value(after: "-remove-model", in: arguments)
+    }
+
     /// `-use-model <option-id>` picks the model to switch to and answer with.
     static func useModel(arguments: [String]) -> String? {
         value(after: "-use-model", in: arguments)

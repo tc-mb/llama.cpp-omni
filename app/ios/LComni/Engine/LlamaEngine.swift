@@ -72,6 +72,32 @@ actor LlamaEngine: Engine, ContextSizedEngine {
         return geometry
     }
 
+    /// Whether a plain (unmapped) read is worth attempting, i.e. the whole file could be held.
+    ///
+    /// A mapped file costs its dirty pages; an unmapped one costs every tensor the loader reads,
+    /// including the ones a streamed model marks lazy. For a 33 GB Qwen4 that is 33 GB of nothing
+    /// but a slower refusal, so the retry is skipped when the file is larger than the budget.
+    nonisolated static func canReadWithoutMapping(modelPath: String, streamed: Bool) -> Bool {
+        guard streamed else { return true }
+        let fileBytes = (try? FileManager.default.attributesOfItem(atPath: modelPath)[.size] as? NSNumber)?.doubleValue ?? 0
+        guard fileBytes > 0 else { return true }
+        // The same ceiling the window sizing uses, so the two decisions cannot disagree.
+        let budget = Double(os_proc_available_memory()) + memoryFootprint()
+        return fileBytes <= budget
+    }
+
+    /// This process's own dirty pages, which `os_proc_available_memory` explicitly excludes.
+    nonisolated static func memoryFootprint() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return result == KERN_SUCCESS ? Double(info.phys_footprint) : 0
+    }
+
     /// Resident expert slots: one whole expert set.
     ///
     /// Every slot is also prompt-eval capacity, not just a decode cache — one ubatch touches far
@@ -253,9 +279,15 @@ actor LlamaEngine: Engine, ContextSizedEngine {
             let window = Self.decodeWindowSlots(modelPath: modelPath, nCtx: Int32(contextLength), mapped: mparams.use_mmap)
             // K is one whole top-k: prefetching fewer than a layer will use cannot cover a step, and
             // a deeper K only narrows the cache because prefetch and cache share one LRU window.
-            let k = window > 0 ? Int(Self.expertGeometry(modelPath)?.n_expert_used ?? 8) : 0
+            //
+            // Not gated on the decode window. The prefetch reads into the shared bank, which exists
+            // whenever experts stream, so it is useful even with the window off: it overlaps the
+            // read with the previous layer's compute instead of stalling on each miss. Gating it on
+            // `window > 0` meant a phone too tight for a cache also lost the overlap — the slowest
+            // configuration for the device that could least afford it.
+            let k = Int(Self.expertGeometry(modelPath)?.n_expert_used ?? 8)
             setenv("LLAMA_MOE_DECODE_WINDOW", "\(window)", 1)
-            setenv("LLAMA_MOE_LOOKAHEAD_PREFETCH", k > 0 ? "1" : "0", 1)
+            setenv("LLAMA_MOE_LOOKAHEAD_PREFETCH", "1", 1)
             setenv("LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH", "\(k)", 1)
             diagnostics("les: bank=\(bank) window=\(window) prefetch K=\(k)")
         } else {
@@ -266,7 +298,12 @@ actor LlamaEngine: Engine, ContextSizedEngine {
         }
 
         var loaded = llama_model_load_from_file(modelPath, mparams)
-        if loaded == nil, mparams.use_mmap {
+        // A plain read is only a fair retry when the file could plausibly be held. For a streamed
+        // model it is the opposite of what the file wants: without a mapping the tensors marked
+        // lazy get read whole, and Qwen4's PLE table alone is 11.5 GB. Retrying there turns a
+        // refusal into a slow death, so the failure is reported instead.
+        let readable = Self.canReadWithoutMapping(modelPath: modelPath, streamed: streamed)
+        if loaded == nil, mparams.use_mmap, readable {
             diagnostics("load failed with mmap; retrying as a plain read")
             mparams.use_mmap = false
             // Reading instead of mapping keeps the non-expert weights resident, so the window has
@@ -275,7 +312,7 @@ actor LlamaEngine: Engine, ContextSizedEngine {
                 let window = Self.decodeWindowSlots(modelPath: modelPath, nCtx: Int32(contextLength), mapped: false)
                 let k = window > 0 ? Int(Self.expertGeometry(modelPath)?.n_expert_used ?? 8) : 0
                 setenv("LLAMA_MOE_DECODE_WINDOW", "\(window)", 1)
-                setenv("LLAMA_MOE_LOOKAHEAD_PREFETCH", k > 0 ? "1" : "0", 1)
+                setenv("LLAMA_MOE_LOOKAHEAD_PREFETCH", "1", 1)
                 setenv("LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH", "\(k)", 1)
                 diagnostics("les: retry without mmap, bank=\(bank) window=\(window) prefetch K=\(k)")
             }

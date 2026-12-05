@@ -74,7 +74,7 @@ nonisolated enum ModelCatalog {
     /// One entry per model. The users do not pick a quantization: Q4_K_M is the default for
     /// everything that ships, because it is the size/quality point that fits a phone. Adding a
     /// second quant for the same model would turn the picker into a spreadsheet.
-    static var all: [RemoteModel] { [streamingMoE] + smaller }
+    static var all: [RemoteModel] { [streamingMoE, streamingTextMoE] + smaller }
 
     /// The models small enough to run whole. Listed after the MoE one because the MoE one is only
     /// offered when the engine can stream it.
@@ -189,6 +189,49 @@ nonisolated enum ModelCatalog {
         isRecommended: false,
         expertLayout: .layout,
         residentGB: 2.75
+    )
+
+    /// Qwen4 35B-A3B: text-only streaming MoE, 35B total / 3B active, 256 routed experts (top-8).
+    ///
+    /// A hybrid rather than a plain transformer: three of every four blocks are SSM (recurrent) and
+    /// every fourth keeps full attention, with a sparse-attention indexer scoring pools of 2048 keys.
+    /// The engine handles all of that; from this side it is another LES file with an expert packing.
+    ///
+    /// Two sizes make it look impossible and are not resident. The routed experts are 12.9 GB and go
+    /// through the slot bank; the PLE table — a per-layer embedding gathered by token id — is 11.5 GB
+    /// and is read by row out of the mapping.
+    ///
+    /// Q3_K, not Q4_K. Both quantise correctly, but at 1.35 MB per expert against 1.69 MB, Q3_K reads
+    /// 48 misses' worth (62 MiB) per token instead of 71 (120 MiB), and the memory it saves lets
+    /// `decodeWindowSlots` raise the window from 40 slots to 56 — which lifts the hit rate from 78%
+    /// to 85%. Measured on a phone: 28 ms of pread per token instead of 59 ms.
+    ///
+    /// Measured `phys_footprint` through this engine during decode is **4.4 GB** including the
+    /// window, which is what `residentGB` carries (the non-expert weights alone are 3.3 GB).
+    ///
+    /// It also means the file has to stay mapped: reading it instead would pull the PLE table in
+    /// whole. `LlamaEngine.canReadWithoutMapping` refuses that retry for a file this much larger than
+    /// the budget rather than trying it slowly.
+    static let streamingTextMoE = RemoteModel(
+        id: "qwen4-35b-a3b",
+        name: "Qwen4 35B-A3B",
+        shortName: "Qwen4 35B-A3B",
+        modelID: "qwen4-35b-a3b",
+        repo: "LComni/LCO-Qwen4-35B-A3B-Q3-gguf",
+        modelFile: .init(
+            name: "LCO-Qwen4-35B-A3B-Q3_K.gguf",
+            bytes: 27_020_738_560,
+            sha256: "48abb5227e3889aed876eb537c11b3d3ab0da8584af902df712a13d54de676a0"
+        ),
+        mmprojFile: nil,
+        kind: .text,
+        capabilities: [],
+        specLabel: "MoE",
+        specTag: "Q3_K · 3B 激活",
+        loadSeconds: 15,
+        isRecommended: false,
+        expertLayout: .layout,
+        residentGB: 3.3
     )
 
     static func find(_ id: String) -> RemoteModel? {
