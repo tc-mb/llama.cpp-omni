@@ -112,7 +112,7 @@ public:
     std::vector<ggml_tensor *> r_l;
     std::vector<ggml_tensor *> s_l;
 
-    // per-layer embeddings: one conv-history tensor per PLE layer, kept apart from the
+    // qwen4exp PLE: one conv-history tensor per PLE layer, kept apart from the
     // delta-net state because a layer runs both modules
     std::vector<ggml_tensor *> p_l;
 
@@ -175,7 +175,7 @@ public:
     ggml_tensor * get_r_l(int32_t il) const;
     ggml_tensor * get_s_l(int32_t il) const;
 
-    // per-layer embeddings: the conv history of the PLE module on layer il
+    // qwen4exp PLE: the conv history of the PLE module on layer il
     ggml_tensor * get_p_l(int32_t il) const;
 
     int32_t s_copy(int i) const;

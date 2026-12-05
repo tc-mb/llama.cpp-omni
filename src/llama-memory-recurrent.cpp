@@ -106,7 +106,7 @@ llama_memory_recurrent::llama_memory_recurrent(
         r_l[i] = r;
         s_l[i] = s;
 
-        // per-layer embeddings: the n-gram conv history needs its own row, separate from the
+        // qwen4exp PLE: the n-gram conv history needs its own row, separate from the
         // delta-net conv state right next to it
         if (hparams.ple_conv_state() > 0 && hparams.is_ple(i)) {
             ggml_tensor * p = ggml_new_tensor_2d(ctx, type_r, hparams.ple_conv_state(), n_rows);
@@ -1244,7 +1244,10 @@ uint32_t llama_memory_recurrent_context::get_size() const {
 }
 
 ggml_tensor * llama_memory_recurrent_context::get_r_l(int32_t il) const {
-    return mem->r_l[il];
+    if ((size_t) il >= mem->r_l.size() || mem->r_l[il] == nullptr) {
+        LLAMA_LOG_ERROR("%s: no r_l for layer %d (size %zu)\n", __func__, il, mem->r_l.size());
+    }
+    return (size_t) il < mem->r_l.size() ? mem->r_l[il] : nullptr;
 }
 
 ggml_tensor * llama_memory_recurrent_context::get_s_l(int32_t il) const {

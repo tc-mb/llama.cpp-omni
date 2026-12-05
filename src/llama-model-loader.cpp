@@ -356,7 +356,7 @@ namespace GGUFMeta {
             case GGUF_TYPE_UINT32:
             case GGUF_TYPE_INT32:   GGML_ASSERT((std::is_same<T,     int32_t>::value) ||
                                                 (std::is_same<T,    uint32_t>::value)); break;
-            // per-layer embeddings: the n-gram hash multipliers reach ~2.4e13 and are stored as uint64
+            // qwen4exp PLE: the n-gram hash multipliers reach ~2.4e13 and are stored as uint64
             case GGUF_TYPE_UINT64:  GGML_ASSERT((std::is_same<T,     uint64_t>::value)); break;
             case GGUF_TYPE_FLOAT32: GGML_ASSERT((std::is_same<T,       float>::value)); break;
             case GGUF_TYPE_STRING:  GGML_ASSERT((std::is_same<T, std::string>::value)); break;
@@ -399,7 +399,7 @@ namespace GGUFMeta {
     template bool llama_model_loader::get_arr<std::vector<int32_t>>(enum llm_kv kid, std::vector<int32_t> & result, bool required);
     template bool llama_model_loader::get_arr<std::vector<uint32_t>>(enum llm_kv kid, std::vector<uint32_t> & result, bool required);
 
-    // per-layer embeddings: the hash multipliers need 64 bits, and the per-layer flags are bool
+    // qwen4exp PLE: the hash multipliers need 64 bits, and the per-layer flags are bool
     template bool llama_model_loader::get_arr<std::array<uint64_t, LLAMA_MAX_PLE_NGRAM>>(enum llm_kv kid, std::array<uint64_t, LLAMA_MAX_PLE_NGRAM> & result, bool required);
     template bool llama_model_loader::get_arr<std::array<uint64_t, LLAMA_MAX_PLE_HEADS>>(enum llm_kv kid, std::array<uint64_t, LLAMA_MAX_PLE_HEADS> & result, bool required);
     template bool llama_model_loader::get_arr<std::array<uint32_t, LLAMA_MAX_PLE_HEADS>>(enum llm_kv kid, std::array<uint32_t, LLAMA_MAX_PLE_HEADS> & result, bool required);
@@ -1321,7 +1321,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
     }
 
     LLAMA_LOG_DEBUG("%s: loading tensor %s\n", __func__, tn.str().c_str());
-    // extended arches: the per-layer norm gammas load flat and are reshaped to [n_embd, hc] in the
+    // qwen4exp: the per-layer norm gammas load flat and are reshaped to [n_embd, hc] in the
     // graph, so an element count that matches is enough; the exact shape is not enforced
     const struct ggml_tensor * cur = (flags & TENSOR_ALLOW_RESHAPE)
         ? check_tensor_dims_count(tn.str(), ne, !(flags & TENSOR_NOT_REQUIRED))
@@ -1333,7 +1333,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
 
     const bool duplicated = flags & TENSOR_DUPLICATED;
 
-    // extended arches: a tensor whose element count matches but whose shape does not is created
+    // qwen4exp: a tensor whose element count matches but whose shape does not is created
     // with the shape the arch asked for; the stored bytes are unchanged, so the graph sees
     // [n_embd, hc] instead of a flat [n_embd*hc]
     struct ggml_tensor t_meta_r = *cur;

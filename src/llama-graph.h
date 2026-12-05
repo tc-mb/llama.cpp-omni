@@ -37,7 +37,7 @@ enum llm_graph_type {
     LLM_GRAPH_TYPE_DECODER_MTP,
 };
 
-// extended arches: optional operator fusions (hyper-connection pre/post, sparse mask).
+// qwen4exp: optional operator fusions (hyper-connection pre/post, sparse mask).
 // Without a backend that implements one, the tensor is used through the ordinary graph.
 enum llm_fused_op {
     LLM_FUSED_OP_FLASH_ATTN,
@@ -145,7 +145,7 @@ public:
 class llm_graph_input_embd_h : public llm_graph_input_i {
 public:
     llm_graph_input_embd_h(int64_t n_embd) : n_embd(n_embd), n_embd_out(n_embd) {}
-    // MTP: the hidden state is hc times wider than the token embedding
+    // qwen4exp MTP: the hidden state is hc times wider than the token embedding
     llm_graph_input_embd_h(int64_t n_embd_in, int64_t n_embd_out) : n_embd(n_embd_in), n_embd_out(n_embd_out) {}
     virtual ~llm_graph_input_embd_h() = default;
 
@@ -723,7 +723,7 @@ struct llm_graph_params {
             moe_decode_phase == other.moe_decode_phase &&
             cross == other.cross;
     }
-    // extended arches build straight from the model's tensors
+    // qwen4exp builds straight from the model's tensors
     const llama_model * model = nullptr;
 };
 
@@ -733,10 +733,10 @@ public:
 
     virtual ~llm_graph_result() = default;
 
-    // extended arches: record a fusion candidate; recording is all this tree needs
+    // qwen4exp: record a fusion candidate; recording is all this tree needs
     void add_fused_node(llm_graph_fused_node result) { fused_nodes.push_back(result); }
 
-    // extended arches: the hidden state the MTP block consumes
+    // qwen4exp: the hidden state the MTP block consumes
     ggml_tensor * get_h_nextn() const { return t_h_nextn; }
     void set_h_nextn(ggml_tensor * t) { t_h_nextn = t; }
     ggml_tensor * t_h_nextn = nullptr;
@@ -800,7 +800,7 @@ public:
     int64_t max_nodes;
 
 private:
-    // extended arches: fusion candidates recorded by the arch graph; a backend without the fused
+    // qwen4exp: fusion candidates recorded by the arch graph; a backend without the fused
     // op runs the tensors through the ordinary graph and ignores this list
     std::vector<llm_graph_fused_node> fused_nodes;
 
@@ -1006,7 +1006,7 @@ struct llm_graph_context {
     //
 
     ggml_tensor * build_inp_embd(ggml_tensor * tok_embd) const;
-    // extended arches: apply the model's RoPE (interleaved mrope for this arch) to one tensor,
+    // qwen4exp: apply the model's RoPE (interleaved mrope for this arch) to one tensor,
     // using the sections the file declares. Kept as a helper so the arch file does not
     // repeat the ggml_rope_multi argument list at every call site.
     ggml_tensor * build_rope(ggml_tensor * cur, ggml_tensor * pos, int il) const;
@@ -1220,10 +1220,10 @@ int32_t llama_relative_position_bucket(llama_pos x, llama_pos y, uint64_t n_buck
 // `rot` is the n x n rotation matrix built by ggml_gen_hadamard (res * res^T == I), so
 // this is a plain matmul with the head dimension as the inner axis. The result keeps x's
 // shape, which lets the caller splice it straight back into the attention path.
-// Shared by DeepSeek-V4 MLA and sparse attention.
+// Shared by DeepSeek-V4 MLA and qwen4exp QSA.
 struct ggml_context;
 struct ggml_tensor;
-// sparse attention: declared here, implemented as abort stubs in llama-graph.cpp. The arch
+// qwen4exp QSA: declared here, implemented as abort stubs in llama-graph.cpp. The arch
 // graph only reaches them with the sparse indexer enabled, which this tree does not run.
 ggml_tensor * ggml_lightning_indexer(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k,
         ggml_tensor * weights, ggml_tensor * mask);
@@ -1232,7 +1232,7 @@ ggml_tensor * ggml_top_k_mask(ggml_context * ctx, ggml_tensor * mask, ggml_tenso
 
 ggml_tensor * llama_mul_mat_hadamard(ggml_context * ctx0, ggml_tensor * x, const ggml_tensor & rot);
 
-// extended arches hyper-connection fusions. Composed from ordinary ggml ops so they stay correct
+// qwen4exp hyper-connection fusions. Composed from ordinary ggml ops so they stay correct
 // on every backend; a backend may later fuse the sequence. Both are off unless
 // cparams.fused_dsv4_hc_pre / _post is set, so the common path never reaches them.
 ggml_tensor * ggml_dsv4_hc_pre_gated(ggml_context * ctx0, ggml_tensor * x, ggml_tensor * gate, float scale);

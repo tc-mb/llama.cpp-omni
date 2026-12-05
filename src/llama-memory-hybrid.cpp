@@ -273,5 +273,8 @@ const llama_kv_cache_context * llama_memory_hybrid_context::get_attn() const {
 }
 
 const llama_memory_recurrent_context * llama_memory_hybrid_context::get_recr() const {
+    if (!ctx_recr) {
+        LLAMA_LOG_ERROR("%s: no recurrent context, status = %d\n", __func__, (int) status);
+    }
     return static_cast<const llama_memory_recurrent_context *>(ctx_recr.get());
 }

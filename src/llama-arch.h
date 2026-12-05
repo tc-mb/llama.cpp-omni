@@ -142,6 +142,7 @@ enum llm_arch {
     LLM_ARCH_KIMI_LINEAR,
     LLM_ARCH_TALKIE,
     LLM_ARCH_DFLASH,
+    LLM_ARCH_QWEN4EXP,
     LLM_ARCH_UNKNOWN,
 };
 
@@ -288,6 +289,9 @@ enum llm_kv {
     LLM_KV_WKV_HEAD_SIZE,
 
     LLM_KV_HYPER_CONNECTION_LOW_RANK,
+    LLM_KV_HYPER_CONNECTION_COUNT,
+    LLM_KV_ATTENTION_COMPRESS_RATIOS,
+    LLM_KV_ATTENTION_RECURRENT_LAYERS,
     LLM_KV_PLE_LAYERS,
     LLM_KV_PLE_NGRAM_SIZE,
     LLM_KV_PLE_HEADS_PER_NGRAM,
@@ -583,9 +587,33 @@ enum llm_tensor {
     LLM_TENSOR_DSPARK_MARKOV_W1,
     LLM_TENSOR_DSPARK_MARKOV_W2,
     LLM_TENSOR_DSPARK_CONF_PROJ,
-    LLM_TENSOR_INDEXER_Q_PROJ, // sparse attention
-    LLM_TENSOR_INDEXER_K_PROJ, // sparse attention
-    LLM_TENSOR_INDEXER_Q_NORM, // sparse attention
+    LLM_TENSOR_HC_HEAD_NORM,   // qwen4exp
+    LLM_TENSOR_HC_HEAD_DOWN,   // qwen4exp
+    LLM_TENSOR_HC_HEAD_UP,     // qwen4exp
+    LLM_TENSOR_HC_ATTN_NORM,   // qwen4exp
+    LLM_TENSOR_HC_ATTN_DOWN,   // qwen4exp
+    LLM_TENSOR_HC_ATTN_UP,     // qwen4exp
+    LLM_TENSOR_HC_ATTN_INJECT, // qwen4exp
+    LLM_TENSOR_HC_FFN_NORM,    // qwen4exp
+    LLM_TENSOR_HC_FFN_DOWN,    // qwen4exp
+    LLM_TENSOR_HC_FFN_UP,      // qwen4exp
+    LLM_TENSOR_HC_FFN_INJECT,  // qwen4exp
+    LLM_TENSOR_PLE_KEY,        // qwen4exp
+    LLM_TENSOR_PLE_VALUE,      // qwen4exp
+    LLM_TENSOR_PLE_NORM_KEY,   // qwen4exp
+    LLM_TENSOR_PLE_NORM_QUERY, // qwen4exp
+    LLM_TENSOR_PLE_NORM_CONV,  // qwen4exp
+    LLM_TENSOR_PLE_CONV1D,     // qwen4exp
+    LLM_TENSOR_INDEXER_Q_PROJ, // qwen4exp QSA
+    LLM_TENSOR_INDEXER_K_PROJ, // qwen4exp QSA
+    LLM_TENSOR_INDEXER_Q_NORM, // qwen4exp QSA
+    LLM_TENSOR_ATTN_QKV_GATE,  // qwen4exp: q/k/v and the gate in one tensor
+    LLM_TENSOR_SSM_BETA_ALPHA_CAT, // qwen4exp: GDN beta and alpha in one tensor
+    LLM_TENSOR_HC_ATTN_DOWN_INJECT, // qwen4exp: hc down and inject in one tensor
+    LLM_TENSOR_HC_FFN_DOWN_INJECT,  // qwen4exp
+    LLM_TENSOR_NEXTN_HC_HEAD_NORM,  // qwen4exp MTP
+    LLM_TENSOR_NEXTN_HC_HEAD_DOWN,  // qwen4exp MTP
+    LLM_TENSOR_NEXTN_HC_HEAD_UP,    // qwen4exp MTP
 };
 
 enum llm_tensor_layer {

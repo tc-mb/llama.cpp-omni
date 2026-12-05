@@ -8,7 +8,7 @@
 #define LLAMA_MAX_SEQ 256
 
 struct llama_cparams {
-    // extended arches: optional operator fusions, off unless a backend opts in
+    // qwen4exp: optional operator fusions, off unless a backend opts in
     bool fused_dsv4_hc_pre  = false;
     bool fused_dsv4_hc_post = false;
     bool fused_top_k_mask    = false;
@@ -38,12 +38,12 @@ struct llama_cparams {
     bool embeddings;
     bool embeddings_pre_norm;        // also extract the hidden state before the final output norm
     bool embeddings_pre_norm_masked;
-    // extended arches: MTP hidden-state extraction variants, off unless the caller asks
+    // qwen4exp: MTP hidden-state extraction variants, off unless the caller asks
     bool embeddings_nextn        = false;
     bool embeddings_nextn_masked = false; // extract for only rows where batch.logits != 0
     bool causal_attn;
     bool offload_kqv;
-    // extended arches: replay the recurrent state on rollback; off in this tree
+    // qwen4exp: replay the recurrent state on rollback; off in this tree
     bool rs_replay = false;
     bool flash_attn;
     bool auto_fa;
