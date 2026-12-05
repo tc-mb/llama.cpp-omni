@@ -78,17 +78,17 @@ void llama_model_qwen4exp::load_arch_hparams(llama_model_loader & ml) {
         }
         hparams.indexer_kpool = r;
     }
-    // This tree does not implement the sparse-attention kernels (ggml_lightning_indexer and
-    // ggml_top_k_mask are abort stubs here), so the QSA path cannot run. Fall back to dense
-    // attention: mathematically this is the same model, just O(n^2) in the context instead of
-    // selecting the top blocks. Set LCO_QWEN4_QSA=1 once those kernels exist.
+    // This tree implements the sparse-attention kernels (ggml_lightning_indexer on the CPU
+    // backend, with other backends falling back), so the QSA path runs by default. Set
+    // LCO_QWEN4_QSA=0 to fall back to dense attention: mathematically the same model, just
+    // O(n^2) in the context instead of selecting the top blocks.
     {
         static const bool qsa_enabled = [] {
             const char * e = std::getenv("LCO_QWEN4_QSA");
-            return e && *e && *e != '0';
+            return !(e && *e && *e == '0');
         }();
         if (!qsa_enabled && hparams.indexer_kpool > 0) {
-            LLAMA_LOG_WARN("%s: sparse indexer disabled in this build, running dense attention\n", __func__);
+            LLAMA_LOG_WARN("%s: sparse indexer disabled by LCO_QWEN4_QSA=0, running dense attention\n", __func__);
             hparams.indexer_kpool = 0;
             std::fill(hparams.dsv4_compress_ratios.begin(), hparams.dsv4_compress_ratios.end(), 0);
         }
@@ -864,6 +864,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
         llm_graph_input_kpool *                 inp_kpool,
         ggml_tensor *                           cur,
         ggml_tensor *                           inp_pos,
+        ggml_tensor *                           kq_mask,
         int                                     il) {
     const llama_kv_cache_context * mctx_idx = mctx_hyb->get_idx();
 
@@ -929,6 +930,11 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
 
     // flash attention requires an f16 mask
     const ggml_type type_mask = cparams.flash_attn ? GGML_TYPE_F16 : GGML_TYPE_F32;
+    // the scatter runs in f32 and the single cast to type_mask happens at the end. Writing -inf and
+    // 0 straight into an f16 tensor goes through the fill/repeat/set_rows chain, and that chain does
+    // not reproduce upstream results in this tree. f32 carries the same values, so only the dtype of
+    // the intermediate differs.
+    const ggml_type type_work = GGML_TYPE_F32;
 
     // keep the cells of the live picked pools and the tail, -inf elsewhere
     // all retained cells are in the token's sequence, so the kq_mask is not needed
@@ -959,12 +965,12 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
     // seeding from sel_idx ties the scatter storage lifetime to this layer
     const int64_t n_kv = inp_kpool->n_kv;
 
-    ggml_tensor * mask_all = ggml_new_tensor_4d(ctx0, type_mask, n_kv + n_sel, 1, 1, 1);
+    ggml_tensor * mask_all = ggml_new_tensor_4d(ctx0, type_work, n_kv + n_sel, 1, 1, 1);
     mask_all = ggml_fill(ctx0, mask_all, -INFINITY);
     mask_all = ggml_repeat_4d(ctx0, mask_all, n_kv + n_sel, n_tokens, 1, 1);
     mask_all = ggml_reshape_3d(ctx0, mask_all, 1, n_kv + n_sel, n_tokens);
 
-    ggml_tensor * zeros = ggml_new_tensor_4d(ctx0, type_mask, n_sel, 1, 1, 1);
+    ggml_tensor * zeros = ggml_new_tensor_4d(ctx0, type_work, n_sel, 1, 1, 1);
     zeros = ggml_fill(ctx0, zeros, 0.0f);
     zeros = ggml_repeat_4d(ctx0, zeros, n_sel, n_tokens, 1, 1);
     zeros = ggml_reshape_3d(ctx0, zeros, 1, n_sel, n_tokens);
@@ -989,8 +995,17 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
 
     ggml_tensor * sel = ggml_set_rows(ctx0, mask_all, zeros, ggml_reshape_3d(ctx0, sel_idx, n_sel, n_tokens, 1));
 
-    sel = ggml_view_2d(ctx0, sel, n_kv, n_tokens, sel->nb[2], 0);
-    sel = ggml_cont(ctx0, sel);
+    // shape the selection like the kq mask, then add it: this applies the causal mask and keeps
+    // the kq_mask input live in the graph, so its buffer is allocated before set_input runs
+    GGML_ASSERT(kq_mask->ne[0] == n_kv && kq_mask->ne[1]*kq_mask->ne[2]*kq_mask->ne[3] == n_tokens);
+    const size_t row = sel->nb[2];
+    sel = ggml_view_4d(ctx0, sel, n_kv, kq_mask->ne[1], kq_mask->ne[2], kq_mask->ne[3],
+            row, row*kq_mask->ne[1], row*kq_mask->ne[1]*kq_mask->ne[2], 0);
+    ggml_tensor * kq_mask_w = kq_mask->type == type_work ? kq_mask : ggml_cast(ctx0, kq_mask, type_work);
+    sel = ggml_add(ctx0, sel, kq_mask_w);
+    if (sel->type != type_mask) {
+        sel = ggml_cast(ctx0, sel, type_mask);
+    }
     cb(sel, "indexer_sel", il);
 
     return sel;
@@ -1039,10 +1054,8 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
     ggml_tensor * k = mctx_cur->get_k(ctx0, il);
     ggml_tensor * v = mctx_cur->get_v(ctx0, il);
 
-    // the selection replaces the kq_mask: split it into the streams of the K view
-    const int64_t n_stream = k->ne[3];
-    GGML_ASSERT(sel->ne[0] == k->ne[2] && sel->ne[1] % n_stream == 0);
-    sel = ggml_reshape_4d(ctx0, sel, sel->ne[0], sel->ne[1]/n_stream, 1, n_stream);
+    // the selection already carries the causal mask and is shaped like kq_mask
+    GGML_ASSERT(sel->ne[0] == k->ne[2]);
     cb(sel, "kq_mask_qsa", il);
 
     // local signature: (q, k, v, kq_b, kq_mask, sinks, v_mla, kq_scale, il);
@@ -1071,7 +1084,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
     // indexer reads the same block input as q/k/v; no cache or no ratio means dense
     const bool qsa = inp_kpool != nullptr && hparams.dsv4_compress_ratios[il] > 0;
 
-    ggml_tensor * sel = qsa ? build_qsa_sel(mctx_hyb, inp_kpool, cur, inp_pos, il) : nullptr;
+    ggml_tensor * sel = qsa ? build_qsa_sel(mctx_hyb, inp_kpool, cur, inp_pos, inp->get_kq_mask(), il) : nullptr;
 
     // Qwen3Next uses a single Q projection that outputs query + gate
     ggml_tensor * Qcur_full = build_lora_mm(model.layers[il].wq, cur); // [ (n_embd_head * 2) * n_head, n_tokens ]

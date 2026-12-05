@@ -1223,10 +1223,8 @@ int32_t llama_relative_position_bucket(llama_pos x, llama_pos y, uint64_t n_buck
 // Shared by DeepSeek-V4 MLA and qwen4exp QSA.
 struct ggml_context;
 struct ggml_tensor;
-// qwen4exp QSA: declared here, implemented as abort stubs in llama-graph.cpp. The arch
-// graph only reaches them with the sparse indexer enabled, which this tree does not run.
-ggml_tensor * ggml_lightning_indexer(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k,
-        ggml_tensor * weights, ggml_tensor * mask);
+// qwen4exp QSA: ggml_lightning_indexer is a real ggml op (see ggml.h). The fused top-k-mask
+// op below is an optional backend fusion, an abort stub until a backend implements it.
 ggml_tensor * ggml_top_k_mask(ggml_context * ctx, ggml_tensor * mask, ggml_tensor * top_k,
         ggml_tensor * score, ggml_tensor * blocks, ggml_tensor * extra);
 
