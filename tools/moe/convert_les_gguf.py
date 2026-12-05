@@ -20,6 +20,33 @@ q8_0/tq1_0/tq2_0，产不出量化档。
 所以对**已经量化好**的 gguf（例如官方发布的 `mix_q3gud_im`），本脚本是把它转成
 LES 布局的唯一手段 —— 重新跑一遍量化会改变字节，那不是重排。
 
+不要使用 llama-quantize --les-experts
+------------------------------------
+`llama-quantize --les-experts` 能产出带 LES 元数据的文件，但产出的文件不可用：
+模型能加载、slot 缓存正常命中，推理输出却是重复的填充字符（实测 `@@@…`）。
+用同一源文件、同一量化档位、同样的 `--tensor-type` 参数，去掉 `--les-experts`
+直接量化得到的普通 gguf 输出正确，说明量化本身没有问题，问题在 LES 写出路径。
+
+此外该路径产出的元数据不完整：缺少 `les.moe.requires` 与 `les.moe.pipeline`，
+`general.file_type` 也停留在源文件的值，不反映实际量化结果。
+
+正确流程是先量化、再重排：
+
+  llama-quantize --allow-requantize --leave-output-tensor \
+      --tensor-type per_layer_token_embd=<type> \
+      --tensor-type ffn_gate_exps=<type> \
+      --tensor-type ffn_up_exps=<type> \
+      --tensor-type ffn_down_exps=<type> \
+      <src.gguf> <plain.gguf> <Q3_K|Q4_K|...>
+  convert_les_gguf.py pack --model <plain.gguf> --out <les.gguf>
+  convert_les_gguf.py verify --model <plain.gguf> --packed <les.gguf>
+
+三个 expert family 的类型必须显式固定。Q3_K_M 这类混合档位会按张量重要度给出
+不同结果：实测 ffn_down_exps 在 40 层里有 2 层落到 q5_K、38 层落到 q4_K。LES
+的载体是「一层一个 I8 region、一个 family 一段固定步长」，同 family 跨层类型
+不一致会让同一 family 分成多个组，破坏载体与 layout 的一一对应。固定为单一类型
+后每层一致，`pack` 才能通过 `verify`。
+
 用法
 ----
   convert_les_gguf.py pack   --model <in.gguf> --out <out.gguf>
