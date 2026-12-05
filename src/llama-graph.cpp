@@ -3288,24 +3288,16 @@ ggml_tensor * ggml_dsv4_hc_post(ggml_context * ctx0, ggml_tensor * block_out, gg
     return ggml_add(ctx0, residual, s);
 }
 
-// qwen4exp QSA stubs.
+// qwen4exp QSA: the fused top-k-mask op.
 //
-// These two ops belong to the sparse-attention path. The graph only builds them when the
-// model's indexer is enabled (memory context carries an indexer cache), and this tree runs
-// qwen4exp with the indexer off, so the dense attention path is used instead. Providing the
-// symbols lets the arch file link without pulling a ggml op (and its per-backend kernels)
-// that nothing here would execute.
-ggml_tensor * ggml_lightning_indexer(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k,
-        ggml_tensor * weights, ggml_tensor * mask) {
-    GGML_UNUSED(ctx); GGML_UNUSED(q); GGML_UNUSED(k); GGML_UNUSED(weights); GGML_UNUSED(mask);
-    GGML_ABORT("ggml_lightning_indexer is not implemented in this build; run qwen4exp with the sparse indexer disabled");
-}
-
+// This one is an optional fusion: the graph only builds it when cparams.fused_top_k_mask is
+// set, which no backend currently does, so the unfused path (ggml_top_k + ggml_set_rows) runs.
+// Providing the symbol lets the arch file link. ggml_lightning_indexer is a real ggml op.
 ggml_tensor * ggml_top_k_mask(ggml_context * ctx, ggml_tensor * mask, ggml_tensor * top_k,
         ggml_tensor * score, ggml_tensor * blocks, ggml_tensor * extra) {
     GGML_UNUSED(ctx); GGML_UNUSED(mask); GGML_UNUSED(top_k); GGML_UNUSED(score);
     GGML_UNUSED(blocks); GGML_UNUSED(extra);
-    GGML_ABORT("ggml_top_k_mask is not implemented in this build; run qwen4exp with the sparse indexer disabled");
+    GGML_ABORT("ggml_top_k_mask is a backend fusion that is not implemented; leave cparams.fused_top_k_mask unset");
 }
 
 ggml_tensor * llama_mul_mat_hadamard(ggml_context * ctx0, ggml_tensor * x, const ggml_tensor & rot) {

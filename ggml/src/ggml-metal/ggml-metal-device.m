@@ -1282,6 +1282,29 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
             return true;
         case GGML_OP_GATED_DELTA_NET:
             return has_simdgroup_reduction && op->src[2]->ne[0] % 32 == 0;
+        case GGML_OP_LIGHTNING_INDEXER:
+            {
+                // keep in step with OP_LIGHTNING_INDEXER_DK, which this translation unit
+                // does not include; the kernel hard-codes the same head width
+                if (op->src[0]->ne[0] != 128) {
+                    return false;
+                }
+
+                switch (op->src[1]->type) {
+                    case GGML_TYPE_F32:
+                    case GGML_TYPE_F16:
+                    case GGML_TYPE_Q4_0:
+                    case GGML_TYPE_Q4_1:
+                    case GGML_TYPE_Q5_0:
+                    case GGML_TYPE_Q5_1:
+                    case GGML_TYPE_Q8_0:
+                        return has_simdgroup_mm;
+                    case GGML_TYPE_BF16:
+                        return has_simdgroup_mm && has_bfloat;
+                    default:
+                        return false;
+                }
+            }
         case GGML_OP_SOLVE_TRI:
         case GGML_OP_MUL_MAT:
         case GGML_OP_MUL_MAT_ID:
