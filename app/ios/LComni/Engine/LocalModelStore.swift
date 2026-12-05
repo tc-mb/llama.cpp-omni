@@ -77,15 +77,35 @@ nonisolated public struct LocalModelStore: ModelStore {
 
     /// The files the engine loads. Throws `notInstalled` instead of returning empty URLs.
     public func files(for optionID: String) throws -> ModelFiles {
+        guard let dir = directory(for: optionID) else { throw EngineError.notInstalled }
+        guard let files = layout(in: dir) else { throw EngineError.notInstalled }
+        return files
+    }
+
+    /// The folder behind a model id. Resolved by scanning rather than by name: `info.json` may let a
+    /// folder declare a different id, and assuming `id == lastPathComponent` would then find nothing.
+    private func directory(for optionID: String) -> URL? {
         for dir in exactDirs where dir.lastPathComponent == optionID {
-            if let files = layout(in: dir) { return files }
+            return dir
+        }
+        for dir in exactDirs where entry(in: dir)?.id == optionID {
+            return dir
         }
         for root in roots {
-            if let files = layout(in: root.appendingPathComponent(optionID, isDirectory: true)) {
-                return files
+            let named = root.appendingPathComponent(optionID, isDirectory: true)
+            if fileManager.fileExists(atPath: named.path(percentEncoded: false)) {
+                return named
             }
         }
-        throw EngineError.notInstalled
+        let contents = roots.flatMap { (try? fileManager.contentsOfDirectory(
+            at: $0,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        )) ?? [] }
+        for dir in contents where entry(in: dir)?.id == optionID {
+            return dir
+        }
+        return nil
     }
 
     /// Accepts both our own layout (`model.gguf` / `mmproj.gguf`) and a folder copied straight out
@@ -135,8 +155,10 @@ nonisolated public struct LocalModelStore: ModelStore {
     }
 
     public func remove(optionID: String) async {
-        // Only the container is ever written to, so only it is ever deleted from.
-        let dir = root.appendingPathComponent(optionID, isDirectory: true)
+        // Only the container is ever written to, so only it is ever deleted from. The path comes from
+        // the same resolution the loader uses, so a folder that declares its id via `info.json` is
+        // deleted as a whole rather than left behind.
+        let dir = directory(for: optionID) ?? root.appendingPathComponent(optionID, isDirectory: true)
         try? fileManager.removeItem(at: dir)
         try? fileManager.removeItem(at: root.appendingPathComponent(".partial", isDirectory: true)
             .appendingPathComponent(optionID, isDirectory: true))
@@ -188,7 +210,12 @@ nonisolated public struct LocalModelStore: ModelStore {
         let infoData = try? Data(contentsOf: dir.appendingPathComponent("info.json"))
         let info = infoData.flatMap { try? JSONDecoder().decode(Info.self, from: $0) } ?? Info()
         return Entry(
-            id: dir.lastPathComponent,
+            // `info.json` may declare which model this folder holds. A folder copied in by hand, or
+            // unpacked under the name the Hub or a packer gave it, then still reports the catalog's
+            // id — so it merges with that entry instead of appearing beside it as a second copy of
+            // the same model. The folder name is only a fallback for a model the catalog never heard
+            // of, where it is all there is.
+            id: info.modelID?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? dir.lastPathComponent,
             hasProjector: files.hasVision,
             size: size(of: files.model),
             info: info
@@ -207,6 +234,13 @@ nonisolated public struct LocalModelStore: ModelStore {
             .compactMap(entry(in:))
             .sorted { $0.id < $1.id }
     }
+}
+
+private extension String {
+    /// `""` after trimming is the same as absent: an empty `modelID` in `info.json` must not become
+    /// a model whose id is the empty string. `nonisolated` because the module defaults every
+    /// declaration to the main actor, and this is read while scanning models off the main thread.
+    nonisolated var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
 /// Reports one failure and stops: used when a catalog entry has no download source.

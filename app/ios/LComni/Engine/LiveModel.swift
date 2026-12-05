@@ -383,8 +383,11 @@ enum EngineSelfTest {
         }
 
         if let base = SelfTestPrompt.downloadBase(arguments: arguments) {
-            ModelCatalog.endpoints = [base]
-            log("endpoint overridden to \(base)")
+            // The path shape differs per host, so the kind has to be inferred from the URL rather
+            // than assumed: a base pointed at a local `Range` server wants the Hub shape.
+            let kind: DownloadHost.Kind = base.contains("modelscope.cn") ? .modelScope : .official
+            ModelCatalog.hosts = [DownloadHost(base: base, kind: kind)]
+            log("endpoint overridden to \(base) kind=\(kind)")
         }
 
         var store = LocalModelStore()

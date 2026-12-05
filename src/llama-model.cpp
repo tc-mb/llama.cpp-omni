@@ -1305,9 +1305,9 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
         const gguf_context * gctx = ml.metadata;
         const int key_layout = gguf_find_key(gctx, "les.moe.layout");
         if (key_layout >= 0) {
-            if (arch != LLM_ARCH_MINICPM5_MOE) {
+            if (arch != LLM_ARCH_MINICPM5_MOE && arch != LLM_ARCH_QWEN4EXP) {
                 throw std::runtime_error(
-                    "an LES expert layout without a slot bank is currently supported only for minicpm5_moe");
+                    "an LES expert layout without a slot bank is currently supported only for minicpm5_moe and qwen4exp");
             }
             les_check_requires(gctx);
             pimpl->moe_packed = llama_moe_experts::from_layout(
@@ -1333,8 +1333,8 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
     }
 
     if (pimpl->moe_experts) {
-        if (arch != LLM_ARCH_QWEN35MOE && arch != LLM_ARCH_MINICPM5_MOE) {
-            throw std::runtime_error("MoE experts currently supports only qwen35moe and minicpm5_moe");
+        if (arch != LLM_ARCH_QWEN35MOE && arch != LLM_ARCH_MINICPM5_MOE && arch != LLM_ARCH_QWEN4EXP) {
+            throw std::runtime_error("MoE experts currently supports only qwen35moe, minicpm5_moe and qwen4exp");
         }
         if (pimpl->moe_experts->expert_count() != (int32_t) hparams.n_expert ||
             pimpl->moe_experts->expert_used_count() != (int32_t) hparams.n_expert_used) {

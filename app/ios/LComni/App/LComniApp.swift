@@ -56,6 +56,12 @@ struct LComniApp: App {
                         await EngineSelfTest.download(arguments: arguments)
                     } else if arguments.contains("-autosend") {
                         await EngineSelfTest.autoSend(model, arguments: arguments)
+                    } else if let id = SelfTestPrompt.removeModel(arguments: arguments) {
+                        // `-remove-model <option-id>`: delete an installed model from the container.
+                        // The same path the 模型 page's 移除 uses, so nothing is left half-deleted.
+                        await model.start()
+                        model.removeModel(id)
+                        try? await Task.sleep(for: .seconds(2))
                     } else if arguments.contains("-use-model") {
                         await EngineSelfTest.useModel(model, arguments: arguments)
                     } else if arguments.contains("-les-selftest") {

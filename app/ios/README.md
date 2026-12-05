@@ -277,18 +277,55 @@ The catalog is built into the app (`LComni/Engine/ModelCatalog.swift`):
 | `minicpm-v-4.7-1b-q8` | vision | `MiniCPM-V-4_7-1B-Q8_0.gguf` + `mmproj-model-f16.gguf` | 2.19 GB |
 | `qwen3-0.6b-q8` | text | `Qwen3-0.6B-Q8_0.gguf` | 0.64 GB |
 
-Downloads come from `huggingface.co`, falling back to `hf-mirror.com`. The official host is asked
-first on purpose: the mirror is a third party that would otherwise see every reader's address and
-which model they fetch, in an app whose claim is that content stays on the device. Each file is
-fetched with an HTTP `Range` request, so pausing keeps the partial file and resuming continues from
-its last byte; endpoints are switched on a network error. The file is then checked against the LFS
-SHA-256 published by the Hub before it is moved into place.
+There are three hosts, and the downloader does not guess which one to use — it asks all of them at
+once.
 
-The official host gets a 15s timeout instead of the mirror's 60s. Outside mainland China that
-changes nothing, because it answers; inside, `huggingface.co` does not fail, it stalls, and waiting a
-full minute before trying the fallback would make the mirror useless where it is the only option. One
-15s stall is paid per download (`switchedToMirror` then holds for the rest of that download's
-retries); nothing is remembered between downloads.
+Each host is probed with a one-byte `Range: bytes=0-0` request. The first to answer with the file's
+real size wins and the rest are cancelled before any of the file is transferred; the winner is then
+streamed, and if it dies mid-download the next host continues from the bytes already on disk.
+
+An earlier version ordered the hosts by `Locale.current.region` and fell back sequentially. That
+guess is wrong often enough to matter — a phone bought abroad, a VPN, an English interface on a
+Chinese connection — and every wrong guess cost a 15s stall. The probe answers the same question
+with evidence instead of a setting.
+
+Rejecting a wrong size is what makes this safe: an error page or a redirect body can answer quickly
+with 200, and without the check it would win the race and fail halfway through.
+
+ModelScope exists for readers in mainland China, where `huggingface.co` has no PoP and therefore
+stalls rather than fails. The Hub still leads the list as a tie-break, because when it works it is
+the one host that is not a third party — an app whose claim is that content stays on the device
+should not default to a proxy or to another platform's mirror.
+
+ModelScope keeps every model in one repo (`zerg13/LComni`), one folder per model, named after the
+**Hub repo's short name** — not `org/repo`. Every LCO repack is published under `LComni/` on the Hub,
+so dropping the organisation segment covers them; a model republished under a different folder name
+declares it through `modelScopePath` instead of relying on the rule.
+
+```
+LCO-MiniCPM-V-4.7-35B-A3B-gguf/mmproj-model-f16.gguf
+LCO-MiniCPM5-15B-A2.5B-gguf/MiniCPM5-15B-A2_5B-Q3_gud-LCO.gguf
+```
+
+Files are fetched through the API, **not** through `resolve/master`:
+
+```
+https://modelscope.cn/api/v1/models/zerg13/LComni/repo?Revision=master&FilePath=<folder>%2F<file>
+```
+
+`resolve/master` answers **404 for a file inside a subdirectory**, while working for a top-level one.
+It looks like it works because the redirect it issues carries a `Content-Range` header, so a probe sent
+without following redirects reports 206 and then the body 404s. The API form returns 206 with the
+correct `Content-Range` for both. The revision is `master`, not `main`: ModelScope keeps git's default
+branch name.
+
+Each file is fetched with an HTTP `Range` request, so pausing keeps the partial file and resuming
+continues from its last byte. The file is then checked against the LFS SHA-256 published by the Hub
+before it is moved into place.
+
+`-download-base <url>` replaces the whole list while debugging. The URL shape differs per host, so the
+kind is inferred from the string rather than assumed — a base pointed at a local `Range` server wants
+the Hub shape, one containing `modelscope.cn` wants the `/resolve/master/` shape.
 
 Entries that need more memory than the device has are filtered out of the picker
 (`memoryGB ≈ sizeGB × 1.35 + 0.9`, compared with 60% of physical memory).
