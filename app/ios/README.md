@@ -277,18 +277,44 @@ The catalog is built into the app (`LComni/Engine/ModelCatalog.swift`):
 | `minicpm-v-4.7-1b-q8` | vision | `MiniCPM-V-4_7-1B-Q8_0.gguf` + `mmproj-model-f16.gguf` | 2.19 GB |
 | `qwen3-0.6b-q8` | text | `Qwen3-0.6B-Q8_0.gguf` | 0.64 GB |
 
-Downloads come from `huggingface.co`, falling back to `hf-mirror.com`. The official host is asked
-first on purpose: the mirror is a third party that would otherwise see every reader's address and
-which model they fetch, in an app whose claim is that content stays on the device. Each file is
-fetched with an HTTP `Range` request, so pausing keeps the partial file and resuming continues from
-its last byte; endpoints are switched on a network error. The file is then checked against the LFS
-SHA-256 published by the Hub before it is moved into place.
+There are three hosts, and the downloader does not guess which one to use — it asks all of them at
+once.
 
-The official host gets a 15s timeout instead of the mirror's 60s. Outside mainland China that
-changes nothing, because it answers; inside, `huggingface.co` does not fail, it stalls, and waiting a
-full minute before trying the fallback would make the mirror useless where it is the only option. One
-15s stall is paid per download (`switchedToMirror` then holds for the rest of that download's
-retries); nothing is remembered between downloads.
+Each host is probed with a one-byte `Range: bytes=0-0` request. The first to answer with the file's
+real size wins and the rest are cancelled before any of the file is transferred; the winner is then
+streamed, and if it dies mid-download the next host continues from the bytes already on disk.
+
+An earlier version ordered the hosts by `Locale.current.region` and fell back sequentially. That
+guess is wrong often enough to matter — a phone bought abroad, a VPN, an English interface on a
+Chinese connection — and every wrong guess cost a 15s stall. The probe answers the same question
+with evidence instead of a setting.
+
+Rejecting a wrong size is what makes this safe: an error page or a redirect body can answer quickly
+with 200, and without the check it would win the race and fail halfway through.
+
+ModelScope exists for readers in mainland China, where `huggingface.co` has no PoP and therefore
+stalls rather than fails. The Hub still leads the list as a tie-break, because when it works it is
+the one host that is not a third party — an app whose claim is that content stays on the device
+should not default to a proxy or to another platform's mirror.
+
+ModelScope keeps every model in one repo (`zerg13/LComni`) under a folder that mirrors the Hub repo
+path, so `<repo>/resolve/master/<file>` needs no per-model table:
+
+```
+zerg13/LComni/openbmb/MiniCPM-V-4.7-1B-gguf/MiniCPM-V-4_7-1B-Q4_K_M.gguf
+zerg13/LComni/Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf
+zerg13/LComni/LComni/LCO-Qwen4-35B-A3B-Q3-gguf/LCO-Qwen4-35B-A3B-Q3_K.gguf
+```
+
+The revision is `master`, not `main`: ModelScope keeps git's default branch name.
+
+Each file is fetched with an HTTP `Range` request, so pausing keeps the partial file and resuming
+continues from its last byte. The file is then checked against the LFS SHA-256 published by the Hub
+before it is moved into place.
+
+`-download-base <url>` replaces the whole list while debugging. The URL shape differs per host, so the
+kind is inferred from the string rather than assumed — a base pointed at a local `Range` server wants
+the Hub shape, one containing `modelscope.cn` wants the `/resolve/master/` shape.
 
 Entries that need more memory than the device has are filtered out of the picker
 (`memoryGB ≈ sizeGB × 1.35 + 0.9`, compared with 60% of physical memory).

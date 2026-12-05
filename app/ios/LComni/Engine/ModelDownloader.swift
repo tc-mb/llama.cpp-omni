@@ -22,8 +22,6 @@ nonisolated final class ModelDownloader: DownloadHandle, @unchecked Sendable {
     private var received: Int64 = 0
     private var completed: Int64 = 0
     private var urlIndex = 0
-    /// Raised to the mirror once the official host has failed; see `fetch`.
-    private var switchedToMirror = false
     private var attempts = 0
     private var allowsCellular = true
     private var paused = false
@@ -163,15 +161,29 @@ nonisolated final class ModelDownloader: DownloadHandle, @unchecked Sendable {
 
         let urls = ModelCatalog.urls(for: model, file: file)
         guard !urls.isEmpty else { throw EngineError.network }
+        trace("sources for \(file.name): " + urls.map(\.absoluteString).joined(separator: " | "))
+
+        // Choose a host by asking all of them at once, rather than by believing a region setting.
+        //
+        // The sequential version ordered the hosts by `Locale.current.region` and paid a 15s stall
+        // whenever that guess was wrong — which it often is: a phone bought abroad, a VPN, an English
+        // interface on a Chinese network. Racing answers the question the guess was approximating,
+        // because the host that can actually deliver replies first.
+        //
+        // The probe asks for one byte, so a losing host transfers 1 byte before it is cancelled. It
+        // also rejects a host whose reported size disagrees with the catalog before any of the file
+        // is downloaded — a redirect page or an error body would otherwise win the race and then fail
+        // halfway through.
+        if urls.count > 1, let winner = await firstResponding(urls: urls, expected: file.bytes) {
+            withLock { urlIndex = winner }
+            trace("race winner: \(urls[winner].host ?? "?")")
+        }
 
         while existing < file.bytes {
             let index: Int = withLock { min(urlIndex, urls.count - 1) }
-            // Shorter patience on the official host than on the mirror. The two are not
-            // interchangeable: huggingface.co has no PoP inside mainland China, so there it does not
-            // fail — it stalls, and a 60s wait on every attempt would make the mirror unreachable in
-            // the only place it exists for. Timing out at 15s turns "slow" into "use the fallback",
-            // while a mirror that is merely slow still gets the full minute.
-            var request = URLRequest(url: urls[index], timeoutInterval: index == 0 && !switchedToMirror ? 15 : 60)
+            // Uniform patience now that the host has been chosen by the race: a slow-but-working
+            // host is worth waiting for, and the stalled one never became the choice.
+            var request = URLRequest(url: urls[index], timeoutInterval: 60)
             if existing > 0 {
                 request.setValue("bytes=\(existing)-", forHTTPHeaderField: "Range")
             }
@@ -184,9 +196,8 @@ nonisolated final class ModelDownloader: DownloadHandle, @unchecked Sendable {
             } catch {
                 trace("fetch error: \(error)")
                 let canRetry: Bool = withLock {
-                    if index == 0, !switchedToMirror { switchedToMirror = true }
                     attempts += 1
-                    guard attempts <= ModelCatalog.endpoints.count * 2 else { return false }
+                    guard attempts <= urls.count * 2 else { return false }
                     urlIndex = (urlIndex + 1) % urls.count
                     return true
                 }
@@ -198,6 +209,40 @@ nonisolated final class ModelDownloader: DownloadHandle, @unchecked Sendable {
     }
 
     /// Streams the body into the partial file and returns the new byte count.
+    /// Index of the first host that answers with the expected file size, or nil if none did.
+    ///
+    /// Every probe is a one-byte `Range` request. The first correct answer wins and the rest are
+    /// cancelled, which is what keeps a stalling host from costing its timeout: it is never the one
+    /// that is waited for.
+    private func firstResponding(urls: [URL], expected: Int64) async -> Int? {
+        let session = self.session
+        return await withTaskGroup(of: Int?.self) { group in
+            for (index, url) in urls.enumerated() {
+                group.addTask {
+                    var request = URLRequest(url: url, timeoutInterval: 15)
+                    request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+                    guard let (_, response) = try? await session.data(for: request),
+                          let http = response as? HTTPURLResponse,
+                          http.statusCode == 200 || http.statusCode == 206 else { return nil }
+                    // A host that cannot state the size cannot be trusted to serve the file, and one
+                    // that states a different size is serving something else.
+                    let total: Int64? = http.value(forHTTPHeaderField: "Content-Range")
+                        .flatMap { $0.split(separator: "/").last.flatMap { Int64($0) } }
+                        ?? http.value(forHTTPHeaderField: "Content-Length").flatMap { Int64($0) }
+                    guard let total, total == expected else { return nil }
+                    return index
+                }
+            }
+            for await winner in group {
+                if let winner {
+                    group.cancelAll()
+                    return winner
+                }
+            }
+            return nil
+        }
+    }
+
     private func stream(_ request: URLRequest, into partial: URL, startingAt existing: Int64, expected: Int64) async throws -> Int64 {
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { throw EngineError.network }

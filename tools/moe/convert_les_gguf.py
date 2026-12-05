@@ -20,6 +20,33 @@ q8_0/tq1_0/tq2_0，产不出量化档。
 所以对**已经量化好**的 gguf（例如官方发布的 `mix_q3gud_im`），本脚本是把它转成
 LES 布局的唯一手段 —— 重新跑一遍量化会改变字节，那不是重排。
 
+不要使用 llama-quantize --les-experts
+------------------------------------
+`llama-quantize --les-experts` 能产出带 LES 元数据的文件，但产出的文件不可用：
+模型能加载、slot 缓存正常命中，推理输出却是重复的填充字符（实测 `@@@…`）。
+用同一源文件、同一量化档位、同样的 `--tensor-type` 参数，去掉 `--les-experts`
+直接量化得到的普通 gguf 输出正确，说明量化本身没有问题，问题在 LES 写出路径。
+
+此外该路径产出的元数据不完整：缺少 `les.moe.requires` 与 `les.moe.pipeline`，
+`general.file_type` 也停留在源文件的值，不反映实际量化结果。
+
+正确流程是先量化、再重排：
+
+  llama-quantize --allow-requantize --leave-output-tensor \
+      --tensor-type per_layer_token_embd=<type> \
+      --tensor-type ffn_gate_exps=<type> \
+      --tensor-type ffn_up_exps=<type> \
+      --tensor-type ffn_down_exps=<type> \
+      <src.gguf> <plain.gguf> <Q3_K|Q4_K|...>
+  convert_les_gguf.py pack --model <plain.gguf> --out <les.gguf>
+  convert_les_gguf.py verify --model <plain.gguf> --packed <les.gguf>
+
+三个 expert family 的类型必须显式固定。Q3_K_M 这类混合档位会按张量重要度给出
+不同结果：实测 ffn_down_exps 在 40 层里有 2 层落到 q5_K、38 层落到 q4_K。LES
+的载体是「一层一个 I8 region、一个 family 一段固定步长」，同 family 跨层类型
+不一致会让同一 family 分成多个组，破坏载体与 layout 的一一对应。固定为单一类型
+后每层一致，`pack` 才能通过 `verify`。
+
 用法
 ----
   convert_les_gguf.py pack   --model <in.gguf> --out <out.gguf>
@@ -64,6 +91,14 @@ CARRIER_NAME = "blk.{layer}.moe_exps_packed.weight"
 
 # 本工具产出的文件需要引擎实现的能力。
 REQUIRES = ["moe.expert_major_packed_v1"]
+
+# LCO 发布规范：只标"谁产出了这个文件"，不碰模型的 authorship 字段。
+PIPELINE_LABEL = "LES1.0"
+
+# 上游量化工具会把标定数据路径之类的调试信息写进 KV，推理时没有读者，且可能泄露内网结构。
+SCRUB_PREFIXES = (
+    "quantize.",  # quantize.imatrix.{dataset,file,chunks_count,entries_count}
+)
 
 
 class PackError(SystemExit):
@@ -444,10 +479,20 @@ def pack(args: argparse.Namespace) -> int:
     from gguf import GGUFValueType
 
     n_kv = 0
+    scrubbed = []
+    upstream_repo_url = None
     for name, field in source.fields.items():
         if name == "general.architecture" or name.startswith("GGUF."):
             continue
         if name == "general.alignment" or name.startswith("les.moe."):
+            continue
+        # 调试期留下的量化标定路径，整族剥掉
+        if any(name.startswith(p) for p in SCRUB_PREFIXES):
+            scrubbed.append(name)
+            continue
+        # 上游的 repo_url 指向"转换后的 GGUF 仓库"，先存下来，改写成 general.source.repo_url
+        if name == "general.repo_url":
+            upstream_repo_url = str(field.contents())
             continue
         vtype = field.types[0]
         subtype = field.types[-1] if vtype == GGUFValueType.ARRAY else None
@@ -463,8 +508,23 @@ def pack(args: argparse.Namespace) -> int:
         writer.add_key_value(name, field.contents(), vtype, sub_type=subtype)
         n_kv += 1
 
+    if scrubbed:
+        print(f"scrubbed {len(scrubbed)} KV: {', '.join(scrubbed)}")
+
+    # 上游转换者的出处保留在 source.repo_url，repo_url 让给 LCO 自己的仓库
+    if upstream_repo_url is not None:
+        writer.add_string("general.source.repo_url", upstream_repo_url)
+        n_kv += 1
+    if args.repo_url:
+        writer.add_string("general.repo_url", args.repo_url)
+        n_kv += 1
+    if args.quantized_by:
+        writer.add_string("general.quantized_by", args.quantized_by)
+        n_kv += 1
+
     writer.add_uint32("les.moe.version", LAYOUT_VERSION)
     writer.add_array("les.moe.requires", REQUIRES)
+    writer.add_string("les.moe.pipeline", PIPELINE_LABEL)
     writer.add_string("les.moe.layout", json.dumps(layout, separators=(",", ":")))
 
     # 常驻张量在前：加载期的预读上界 = 第一个专家区的偏移。
@@ -703,6 +763,13 @@ def main() -> int:
         help="bake the assistant turn's thinking mode into the chat template (default: off; "
              "llama.cpp defaults reasoning to on, which breaks this model). 'keep' copies the "
              "source template unchanged, for models that honour enable_thinking themselves")
+    p_pack.add_argument(
+        "--quantized-by", default=None,
+        help="write general.quantized_by (LCO releases use 'LComni'); omit to keep the source unset")
+    p_pack.add_argument(
+        "--repo-url", default=None,
+        help="write general.repo_url for the LCO repo; the source's own repo_url moves to "
+             "general.source.repo_url")
     p_pack.set_defaults(func=pack)
 
     p_attach = commands.add_parser(

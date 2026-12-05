@@ -186,8 +186,16 @@ struct lookahead_expert_prefetch {
         ready = true;
 
         int want = 0;
+        // On by default whenever experts stream. Off has to be asked for explicitly: a build that
+        // reads its experts from disk pays for that read on every miss, and the predictor is what
+        // turns those misses into overlapped reads. A default of "off" made every model take the
+        // slow path unless the caller happened to know the variable name — the opposite of what a
+        // streamed file is for.
+        //
+        // `LLAMA_MOE_LOOKAHEAD_PREFETCH=0` still turns it off, which is what tuning runs need.
         const char * on = std::getenv("LLAMA_MOE_LOOKAHEAD_PREFETCH");
-        if (on && on[0] != '\0' && on[0] != '0') {
+        const bool explicitly_off = on && on[0] == '0';
+        if (!explicitly_off) {
             want = 8;
             if (const char * d = std::getenv("LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH")) {
                 const int v = atoi(d);
@@ -201,7 +209,7 @@ struct lookahead_expert_prefetch {
                 moe_log("lookahead-prefetch: off, and LLAMA_MOE_FATE* is no longer read; "
                         "use LLAMA_MOE_LOOKAHEAD_PREFETCH[=_DEPTH]");
             } else {
-                moe_log("lookahead-prefetch: off (LLAMA_MOE_LOOKAHEAD_PREFETCH=%s)", on ? on : "unset");
+                moe_log("lookahead-prefetch: off (LLAMA_MOE_LOOKAHEAD_PREFETCH=%s)", on ? on : "0");
             }
         }
         {
