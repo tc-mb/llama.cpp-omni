@@ -57,6 +57,13 @@ if(ENABLE_COREML AND APPLE)
         ane/clip_ane.h
         ane/clip_ane.mm
         )
+    # A standalone harness that checks the C++ side against a reference dumped by the
+    # exporter: the patch packing and the CoreML call, which the model itself cannot
+    # cover. Built with the target, run by hand.
+    add_executable(ane_test ane/ane_test.cpp ane/clip_ane.mm)
+    target_include_directories(ane_test PRIVATE ane)
+    target_compile_options(ane_test PRIVATE -fobjc-arc)
+    target_link_libraries(ane_test PRIVATE ${COREML_FRAMEWORK} ${FOUNDATION_FRAMEWORK})
     target_compile_definitions(mtmd PRIVATE ENABLE_COREML)
     # ARC: the bridge holds Objective-C references inside a struct that the C side sees
     # only as a void pointer, so manual retain/release would be a leak waiting to happen.

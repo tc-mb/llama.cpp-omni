@@ -42,8 +42,14 @@ struct ane_ctx {
     int    n_patches;        // patch_h * patch_w the model was exported for
     int    n_tokens;         // output tokens
     int    embed_dim;        // output width
-    std::vector<float> strip;
-    std::vector<float> out;
+    /// Element type the model was exported with. The ANE wants half precision, and
+    /// CoreML does **not** convert for you: handing it a float32 array where it
+    /// declared float16 yields a prediction full of zeros rather than an error, which
+    /// is the kind of failure that looks like a broken model.
+    bool   half;
+    std::vector<float> front;   // scratch in float, whatever the model wants
+    std::vector<_Float16> half_strip;
+    std::vector<_Float16> half_out;
 };
 
 // Reads the shape of `pixels` and `output` out of the model description, so the
@@ -68,7 +74,12 @@ bool parse_shapes(ane_ctx * ctx) {
         return false;
     }
     ctx->n_patches = (int) (strip_cols / ctx->patch);
-    ctx->strip.assign((size_t) 3 * ctx->patch * strip_cols, 0.0f);
+    ctx->half = in_c.dataType == MLMultiArrayDataTypeFloat16;
+    const size_t strip_count = (size_t) 3 * ctx->patch * strip_cols;
+    ctx->front.assign(strip_count, 0.0f);
+    if (ctx->half) {
+        ctx->half_strip.assign(strip_count, (_Float16) 0);
+    }
 
     MLFeatureDescription * out = desc.outputDescriptionsByName[@"output"];
     if (out == nil || out.multiArrayConstraint.shape.count != 3) {
@@ -78,7 +89,13 @@ bool parse_shapes(ane_ctx * ctx) {
     NSArray<NSNumber *> * out_shape = out.multiArrayConstraint.shape;
     ctx->n_tokens  = out_shape[1].intValue;
     ctx->embed_dim = out_shape[2].intValue;
-    ctx->out.assign((size_t) ctx->n_tokens * ctx->embed_dim, 0.0f);
+    if (out.multiArrayConstraint.dataType != in_c.dataType) {
+        fprintf(stderr, "[ane] input and output disagree on precision; not supported\n");
+        return false;
+    }
+    if (ctx->half) {
+        ctx->half_out.assign((size_t) ctx->n_tokens * ctx->embed_dim, (_Float16) 0);
+    }
     return true;
 }
 
@@ -129,8 +146,9 @@ const void * clip_ane_loadModel(const char * model_path) {
         return nullptr;
     }
 
-    fprintf(stderr, "[ane] loaded %s: patch=%d patches=%d tokens=%d embed=%d\n",
-            model_path, ctx->patch, ctx->n_patches, ctx->n_tokens, ctx->embed_dim);
+    fprintf(stderr, "[ane] loaded %s: patch=%d patches=%d tokens=%d embed=%d %s\n",
+            model_path, ctx->patch, ctx->n_patches, ctx->n_tokens, ctx->embed_dim,
+            ctx->half ? "f16" : "f32");
     return ctx;
 }
 
@@ -149,8 +167,8 @@ static void pack_strip(ane_ctx * ctx, const float * buf, int nx, int ny) {
     const int patch_w = nx / patch;
     const int patch_h = ny / patch;
     const int strip_cols = ctx->n_patches * patch;
-    float * strip = ctx->strip.data();
-    memset(strip, 0, ctx->strip.size() * sizeof(float));
+    float * strip = ctx->front.data();
+    memset(strip, 0, ctx->front.size() * sizeof(float));
 
     int written = 0;
     for (int py = 0; py < patch_h; ++py) {
@@ -163,9 +181,10 @@ static void pack_strip(ane_ctx * ctx, const float * buf, int nx, int ny) {
                 const float * src_row = buf + ((size_t) (py * patch + pi) * nx + (size_t) px * patch) * 3;
                 for (int pj = 0; pj < patch; ++pj) {
                     const size_t dst = (size_t) pi * strip_cols + (size_t) patch_index * patch + pj;
-                    strip[dst]                  = src_row[pj * 3 + 0];
-                    strip[ctx->strip.size() / 3 + dst]     = src_row[pj * 3 + 1];
-                    strip[2 * (ctx->strip.size() / 3) + dst] = src_row[pj * 3 + 2];
+                    const size_t plane = ctx->front.size() / 3;
+                    strip[dst]               = src_row[pj * 3 + 0];
+                    strip[plane + dst]       = src_row[pj * 3 + 1];
+                    strip[2 * plane + dst]   = src_row[pj * 3 + 2];
                 }
             }
         }
@@ -191,10 +210,22 @@ int clip_ane_encode(const void * model, const float * buf, int nx, int ny, float
     pack_strip(ctx, buf, nx, ny);
 
     const long strip_cols = (long) ctx->n_patches * ctx->patch;
+    void * src = nullptr;
+    MLMultiArrayDataType dtype = MLMultiArrayDataTypeFloat32;
+    if (ctx->half) {
+        for (size_t i = 0; i < ctx->front.size(); ++i) {
+            ctx->half_strip[i] = (_Float16) ctx->front[i];
+        }
+        src = ctx->half_strip.data();
+        dtype = MLMultiArrayDataTypeFloat16;
+    } else {
+        src = ctx->front.data();
+    }
+
     NSError * err = nil;
-    MLMultiArray * in = [[MLMultiArray alloc] initWithDataPointer:ctx->strip.data()
+    MLMultiArray * in = [[MLMultiArray alloc] initWithDataPointer:src
                                                            shape:@[@1, @3, @(ctx->patch), @(strip_cols)]
-                                                        dataType:MLMultiArrayDataTypeFloat32
+                                                        dataType:dtype
                                                          strides:@[@(3 * ctx->patch * strip_cols),
                                                                    @(ctx->patch * strip_cols),
                                                                    @(strip_cols), @1]
@@ -219,11 +250,24 @@ int clip_ane_encode(const void * model, const float * buf, int nx, int ny, float
     }
 
     MLMultiArray * out = [result featureValueForName:@"output"].multiArrayValue;
-    if (out == nil || out.count != ctx->out.size()) {
-        fprintf(stderr, "[ane] unexpected output shape\n");
+    const size_t n_out = (size_t) ctx->n_tokens * ctx->embed_dim;
+    if (out == nil || (size_t) out.count != n_out) {
+        fprintf(stderr, "[ane] unexpected output: array=%p count=%ld expected=%zu\n",
+                (__bridge void *) out, out == nil ? -1L : (long) out.count, n_out);
         return -6;
     }
-    memcpy(vec, out.dataPointer, ctx->out.size() * sizeof(float));
+    if (ctx->half) {
+        const _Float16 * g = (const _Float16 *) out.dataPointer;
+        for (size_t i = 0; i < n_out; ++i) {
+            vec[i] = (float) g[i];
+        }
+    } else {
+        memcpy(vec, out.dataPointer, n_out * sizeof(float));
+    }
+    if (getenv("CLIP_ANE_DEBUG")) {
+        fprintf(stderr, "[ane] strip[0..2]=%.6f %.6f %.6f out[0..2]=%.6f %.6f %.6f\n",
+                ctx->front[0], ctx->front[1], ctx->front[2], vec[0], vec[1], vec[2]);
+    }
     return 0;
 }
 
