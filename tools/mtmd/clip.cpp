@@ -3462,10 +3462,24 @@ bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_ima
     // projection, so a successful call replaces the whole ggml graph.
     if (ctx->coreml_model) {
         const auto & img = imgs.entries[0];
-        if (clip_ane_encode(ctx->coreml_model, img->buf.data(), img->nx, img->ny, vec) == 0) {
-            return true;
+        // The encoder emits a fixed token count, while `vec` was sized by the ggml
+        // graph from this image's real grid. An image with fewer patches than the model
+        // was exported for would write past the end of `vec`, so the two have to agree
+        // exactly before the accelerator is used at all.
+        const int model_tokens = clip_ane_output_tokens(ctx->coreml_model);
+        const int expect_tokens = clip_n_output_tokens(ctx, img.get());
+        const int patches = (img->nx / ctx->model.hparams.patch_size) *
+                            (img->ny / ctx->model.hparams.patch_size);
+        if (patches == clip_ane_patch_capacity(ctx->coreml_model) && model_tokens == expect_tokens) {
+            if (clip_ane_encode(ctx->coreml_model, img->buf.data(), img->nx, img->ny, vec) == 0) {
+                return true;
+            }
+            LOG_WRN("%s: ANE encode failed, falling back to ggml\n", __func__);
+        } else {
+            LOG_WRN("%s: ANE encoder takes %d patches (%d tokens), image has %d (%d); using ggml\n",
+                    __func__, clip_ane_patch_capacity(ctx->coreml_model), model_tokens,
+                    patches, expect_tokens);
         }
-        LOG_WRN("%s: ANE encode failed, falling back to ggml\n", __func__);
     }
 #endif
 
