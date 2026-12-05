@@ -3,11 +3,15 @@
 #include "llama.h"
 
 #include <array>
+#include <bitset>
 #include <cassert>
 
 // bump if necessary
 #define LLAMA_MAX_LAYERS  512
 #define LLAMA_MAX_EXPERTS 512 // Qwen3 Next
+
+#define LLAMA_MAX_PLE_NGRAM 8  // extended arches
+#define LLAMA_MAX_PLE_HEADS 64 // extended arches
 
 enum llama_expert_gating_func_type {
     LLAMA_EXPERT_GATING_FUNC_TYPE_NONE           = 0,
@@ -227,6 +231,11 @@ struct llama_hparams {
     // DSA (deepseek sparse attention)
     uint32_t indexer_n_head    = 0;
     uint32_t indexer_head_size = 0;
+    // sparse attention: k-pool size for the sparse-attention block layout
+    uint32_t indexer_kpool             = 0;
+    bool     indexer_kpool_select_tail = true;
+    uint32_t indexer_kpool_row         = 3;
+    bool     indexer_kpool_by_order    = false;
     uint32_t indexer_top_k     = 0;
 
     // qwen3vl deepstack
@@ -376,7 +385,47 @@ struct llama_hparams {
     }
 
 
+    // extended arches: hyper-connections (0 = full rank, DeepSeek-V4)
+    uint32_t hc_low_rank = 0;
+    // number of hyper-connection copies; the residual stream is hc_count * n_embd wide
+    uint32_t dsv4_hc_mult = 1;
+
+    // extended arches: total layer count including any MTP blocks (n_layer is the main part)
+    uint32_t n_layer_all = 0;
+
+    // extended arches: per-layer compress ratio for the QSA indexer (0 = dense attention)
+    std::array<uint32_t, LLAMA_MAX_LAYERS> dsv4_compress_ratios = {};
+    // which layers are recurrent, indexed over n_layer_all
+    // the file stores recurrent layer ids as uint32, so read at that width
+    std::array<uint32_t, LLAMA_MAX_LAYERS> is_recr_impl = {};
+
+    // extended arches: per-layer n-gram embeddings (PLE)
+    uint32_t ple_ngram_size      = 0;
+    uint32_t ple_heads_per_ngram = 0;
+    uint32_t ple_conv_kernel     = 0;
+    uint32_t ple_n_heads         = 0;   // (ngram_size - 1) * heads_per_ngram
+    uint32_t ple_head_dim        = 0;
+    uint32_t ple_eos_token_id    = 0;
+    // the id the PLE hash stands in at image positions; 0 makes the loader fall back to EOS
+    uint32_t ple_image_token_id  = 0;
+    llama_token ple_embd_token   = LLAMA_TOKEN_NULL;
+    // the file lists PLE layer indices, so this is never a per-layer gguf array and can hold one bit per layer
+    std::bitset<LLAMA_MAX_LAYERS> is_ple_impl;
+    // the hash multipliers reach ~2e13 and have to stay 64-bit
+    std::array<uint64_t, LLAMA_MAX_PLE_NGRAM>  ple_layer_multipliers;
+    // head offsets and vocab sizes are token-space indices; the gather truncates them to int32 anyway
+    std::array<uint32_t, LLAMA_MAX_PLE_HEADS>  ple_head_offsets;
+    std::array<uint32_t, LLAMA_MAX_PLE_HEADS>  ple_head_vocab_sizes;
+
+    bool is_ple(uint32_t il) const;
+
+    // PLE conv history rows: (kernel - 1) * ngram_size; 0 without a PLE module
+    uint32_t ple_conv_state() const;
+
     bool use_mrope() const;
+
+    // upstream name for the same query
+    bool is_recr(uint32_t il) const { return is_recurrent(il); }
 };
 
 static_assert(std::is_trivially_copyable<llama_hparams>::value, "llama_hparams must be trivially copyable");

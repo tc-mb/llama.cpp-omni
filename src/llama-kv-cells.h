@@ -15,6 +15,10 @@ struct llama_kv_cell_ext {
     llama_pos x = 0;
     llama_pos y = 0;
 
+    // the token id stored in this cell, needed by PLE n-gram lookups (per-layer embeddings).
+    // 0 is a valid token, so callers treat a free cell's contents as "no predecessor".
+    llama_token tok = 0;
+
     // return true if the current 2D spatial position is greater than other
     bool is_2d_gt(llama_pos ox, llama_pos oy) const {
         return (y > oy) || (y == oy && x > ox);
@@ -360,6 +364,24 @@ public:
     }
 
     // note: call only if the cell is not empty
+    // positions held by one sequence, paired with the cell index, ordered by position.
+    //
+    // The storage here keeps pos -> count per sequence, so the (position, cell) view is
+    // rebuilt on demand. Callers bind it to a const reference, which extends the temporary,
+    // and they call this once per sequence when laying out the sparse-attention pools,
+    // not per token.
+    std::set<std::pair<llama_pos, uint32_t>> seq_pos_get(llama_seq_id seq_id) const {
+        GGML_ASSERT(seq_id >= 0 && seq_id < LLAMA_MAX_SEQ);
+
+        std::set<std::pair<llama_pos, uint32_t>> out;
+        for (uint32_t i = 0; i < pos.size(); ++i) {
+            if (seq_has(i, seq_id)) {
+                out.emplace(pos_get(i), i);
+            }
+        }
+        return out;
+    }
+
     llama_pos pos_get(uint32_t i) const {
         assert(i < pos.size());
         assert(pos[i] != -1);

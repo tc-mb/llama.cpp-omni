@@ -66,6 +66,12 @@ struct llama_ubatch {
 
     // the llama_ubatch pointers above point to this data if set. otherwise - point to external non-owning data
     std::shared_ptr<data_t> data;
+
+    // extended arches: a mixed ubatch picks token or embd per row. This tree never builds one,
+    // so `type` stays null and every row follows the ubatch's single mode.
+    const uint8_t * type = nullptr;
+
+    bool is_mixed() const { return type != nullptr; }
 };
 
 // a helper for sanitizing, fulfilling and splitting a batch

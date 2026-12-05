@@ -37,6 +37,23 @@ enum llm_graph_type {
     LLM_GRAPH_TYPE_DECODER_MTP,
 };
 
+// extended arches: optional operator fusions (hyper-connection pre/post, sparse mask).
+// Without a backend that implements one, the tensor is used through the ordinary graph.
+enum llm_fused_op {
+    LLM_FUSED_OP_FLASH_ATTN,
+    LLM_FUSED_OP_FLASH_ATTN_KV_ROWS,
+    LLM_FUSED_OP_DSV4_HC_PRE,
+    LLM_FUSED_OP_DSV4_HC_COMB,
+    LLM_FUSED_OP_DSV4_HC_POST,
+    LLM_FUSED_OP_TOP_K_MASK,
+};
+
+struct llm_graph_fused_node {
+    llm_fused_op op;
+    ggml_tensor * tensor;
+    int il;
+};
+
 enum llm_ffn_op_type {
     LLM_FFN_SILU,
     LLM_FFN_GELU,
@@ -120,13 +137,16 @@ public:
     ggml_tensor * tokens = nullptr; // I32 [n_batch]
     ggml_tensor * embd   = nullptr; // F32 [n_embd, n_batch]
 
-    const int64_t n_embd = 0;
+    const int64_t n_embd     = 0;
+    const int64_t n_embd_out = 0;
 };
 
 // similar to llm_graph_input_embd but with an additional hidden state input
 class llm_graph_input_embd_h : public llm_graph_input_i {
 public:
-    llm_graph_input_embd_h(int64_t n_embd) : n_embd(n_embd) {}
+    llm_graph_input_embd_h(int64_t n_embd) : n_embd(n_embd), n_embd_out(n_embd) {}
+    // MTP: the hidden state is hc times wider than the token embedding
+    llm_graph_input_embd_h(int64_t n_embd_in, int64_t n_embd_out) : n_embd(n_embd_in), n_embd_out(n_embd_out) {}
     virtual ~llm_graph_input_embd_h() = default;
 
     void set_input(const llama_ubatch * ubatch) override;
@@ -135,9 +155,10 @@ public:
 
     ggml_tensor * tokens = nullptr; // I32 [n_batch]
     ggml_tensor * embd   = nullptr; // F32 [n_embd, n_batch]
-    ggml_tensor * h      = nullptr; // F32 [n_embd, n_batch]
+    ggml_tensor * h      = nullptr; // F32 [n_embd_out, n_batch]
 
-    const int64_t n_embd = 0;
+    const int64_t n_embd     = 0;
+    const int64_t n_embd_out = 0;
 };
 
 class llm_graph_input_pos : public llm_graph_input_i {
@@ -702,6 +723,8 @@ struct llm_graph_params {
             moe_decode_phase == other.moe_decode_phase &&
             cross == other.cross;
     }
+    // extended arches build straight from the model's tensors
+    const llama_model * model = nullptr;
 };
 
 class llm_graph_result {
@@ -709,6 +732,14 @@ public:
     llm_graph_result(int64_t max_nodes);
 
     virtual ~llm_graph_result() = default;
+
+    // extended arches: record a fusion candidate; recording is all this tree needs
+    void add_fused_node(llm_graph_fused_node result) { fused_nodes.push_back(result); }
+
+    // extended arches: the hidden state the MTP block consumes
+    ggml_tensor * get_h_nextn() const { return t_h_nextn; }
+    void set_h_nextn(ggml_tensor * t) { t_h_nextn = t; }
+    ggml_tensor * t_h_nextn = nullptr;
 
     ggml_tensor * get_inp_tokens()  const { return t_inp_tokens; }
     ggml_tensor * get_logits()      const { return t_logits; }
@@ -769,6 +800,10 @@ public:
     int64_t max_nodes;
 
 private:
+    // extended arches: fusion candidates recorded by the arch graph; a backend without the fused
+    // op runs the tensors through the ordinary graph and ignores this list
+    std::vector<llm_graph_fused_node> fused_nodes;
+
     // keep a copy of the previous graph parameters
     // we will use this to determine whether the graph can be reused by comparing them with the new parameters
     // note: these are updated after constructing the new graph
@@ -853,6 +888,18 @@ struct llm_graph_context {
     virtual ~llm_graph_context() = default;
 
     void cb(ggml_tensor * cur, const char * name, int il) const;
+
+    // true when the last layer must be narrowed to the output rows before the nextn
+    // hidden state is captured. This tree only models the masked variant, so the nextn
+    // embeddings switch is not consulted.
+    // true when the nextn hidden state must be narrowed after it is captured
+    bool crop_after_nextn(const ggml_tensor * inp_out_ids) const {
+        return inp_out_ids != nullptr && cparams.embeddings_nextn && !cparams.embeddings_nextn_masked;
+    }
+
+    bool crop_before_nextn(const ggml_tensor * inp_out_ids) const {
+        return inp_out_ids != nullptr && cparams.embeddings_pre_norm_masked;
+    }
 
     //
     // common
@@ -959,6 +1006,13 @@ struct llm_graph_context {
     //
 
     ggml_tensor * build_inp_embd(ggml_tensor * tok_embd) const;
+    // extended arches: apply the model's RoPE (interleaved mrope for this arch) to one tensor,
+    // using the sections the file declares. Kept as a helper so the arch file does not
+    // repeat the ggml_rope_multi argument list at every call site.
+    ggml_tensor * build_rope(ggml_tensor * cur, ggml_tensor * pos, int il) const;
+    // same, with the indexer's own rotation settings (no mrope sections)
+    ggml_tensor * build_rope_indexer(ggml_tensor * cur, ggml_tensor * pos, int il) const;
+
     ggml_tensor * build_inp_pos() const;
     ggml_tensor * build_inp_attn_scale() const;
     ggml_tensor * build_inp_out_ids() const;
@@ -1160,3 +1214,27 @@ struct llm_graph_context {
 
 // TODO: better name
 int32_t llama_relative_position_bucket(llama_pos x, llama_pos y, uint64_t n_buckets, bool bidirectional);
+
+// Apply an orthonormal Walsh-Hadamard rotation to `x` along its head dimension.
+//
+// `rot` is the n x n rotation matrix built by ggml_gen_hadamard (res * res^T == I), so
+// this is a plain matmul with the head dimension as the inner axis. The result keeps x's
+// shape, which lets the caller splice it straight back into the attention path.
+// Shared by DeepSeek-V4 MLA and sparse attention.
+struct ggml_context;
+struct ggml_tensor;
+// sparse attention: declared here, implemented as abort stubs in llama-graph.cpp. The arch
+// graph only reaches them with the sparse indexer enabled, which this tree does not run.
+ggml_tensor * ggml_lightning_indexer(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k,
+        ggml_tensor * weights, ggml_tensor * mask);
+ggml_tensor * ggml_top_k_mask(ggml_context * ctx, ggml_tensor * mask, ggml_tensor * top_k,
+        ggml_tensor * score, ggml_tensor * blocks, ggml_tensor * extra);
+
+ggml_tensor * llama_mul_mat_hadamard(ggml_context * ctx0, ggml_tensor * x, const ggml_tensor & rot);
+
+// extended arches hyper-connection fusions. Composed from ordinary ggml ops so they stay correct
+// on every backend; a backend may later fuse the sequence. Both are off unless
+// cparams.fused_dsv4_hc_pre / _post is set, so the common path never reaches them.
+ggml_tensor * ggml_dsv4_hc_pre_gated(ggml_context * ctx0, ggml_tensor * x, ggml_tensor * gate, float scale);
+ggml_tensor * ggml_dsv4_hc_post(ggml_context * ctx0, ggml_tensor * block_out, ggml_tensor * residual,
+        ggml_tensor * w, ggml_tensor * unused);

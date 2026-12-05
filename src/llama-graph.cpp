@@ -124,9 +124,9 @@ void llm_graph_input_embd_h::set_input(const llama_ubatch * ubatch) {
     //       for now, we assume that the hidden state is always provided as an embedding
     //       ref: https://github.com/ggml-org/llama.cpp/pull/23643
     if (ubatch->embd) {
-        GGML_ASSERT(n_embd == h->ne[0]);
+        GGML_ASSERT(n_embd_out == h->ne[0]);
 
-        ggml_backend_tensor_set(h, ubatch->embd, 0, n_tokens*n_embd*ggml_element_size(h));
+        ggml_backend_tensor_set(h, ubatch->embd, 0, n_tokens*n_embd_out*ggml_element_size(h));
     }
 }
 
@@ -1909,6 +1909,31 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 }
 
 // input embeddings with optional lora
+ggml_tensor * llm_graph_context::build_rope(ggml_tensor * cur, ggml_tensor * pos, int il) const {
+    GGML_UNUSED(il);
+
+    // the same ggml_rope_multi argument list qwen35moe writes inline; sections come from the
+    // file so an interleaved-mrope model (per-layer embeddings) keeps its per-axis rotation split
+    int sections[GGML_MROPE_SECTIONS] = {};
+    std::copy(hparams.rope_sections.begin(),
+              hparams.rope_sections.begin() + std::min<size_t>(hparams.rope_sections.size(), GGML_MROPE_SECTIONS),
+              sections);
+
+    return ggml_rope_multi(ctx0, cur, pos, nullptr,
+            (int) n_rot, sections, (int) rope_type, (int) n_ctx_orig, freq_base, freq_scale,
+            ext_factor, attn_factor, beta_fast, beta_slow);
+}
+
+ggml_tensor * llm_graph_context::build_rope_indexer(ggml_tensor * cur, ggml_tensor * pos, int il) const {
+    GGML_UNUSED(il);
+
+    // the indexer keys are pooled before rotation, so the pooled key carries a single
+    // position. Use plain rope (no mrope sections) for it.
+    return ggml_rope_ext(ctx0, cur, pos, nullptr,
+            (int) n_rot, (int) rope_type, (int) n_ctx_orig, freq_base, freq_scale,
+            ext_factor, attn_factor, beta_fast, beta_slow);
+}
+
 ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd) const {
     const int64_t n_embd_inp = hparams.n_embd_inp();
     const int64_t n_embd     = hparams.n_embd;
@@ -3223,6 +3248,77 @@ void llm_graph_context::build_sampling() const {
         }
     }
     */
+}
+
+ggml_tensor * ggml_dsv4_hc_pre_gated(ggml_context * ctx0, ggml_tensor * x, ggml_tensor * gate, float scale) {
+    // mean over the hc streams of (x * sigmoid(gate)), done with plain ops
+    const int64_t n_embd = x->ne[0];
+    const int64_t hc     = x->ne[1];
+    const int64_t nt     = x->ne[2];
+
+    ggml_tensor * gated = ggml_mul(ctx0, x, ggml_sigmoid(ctx0, gate));
+    gated = ggml_reshape_3d(ctx0, gated, n_embd, hc, nt);
+
+    ggml_tensor * mixed = ggml_view_2d(ctx0, gated, n_embd, nt,
+            ggml_row_size(gated->type, n_embd) * hc, 0);
+    mixed = ggml_cont(ctx0, mixed);
+    for (int64_t c = 1; c < hc; ++c) {
+        ggml_tensor * s = ggml_view_2d(ctx0, gated, n_embd, nt,
+                ggml_row_size(gated->type, n_embd) * hc,
+                ggml_row_size(gated->type, n_embd) * c);
+        mixed = ggml_add(ctx0, mixed, s);
+    }
+    return ggml_scale(ctx0, mixed, scale);
+}
+
+ggml_tensor * ggml_dsv4_hc_post(ggml_context * ctx0, ggml_tensor * block_out, ggml_tensor * residual,
+        ggml_tensor * w, ggml_tensor * unused) {
+    GGML_UNUSED(unused);
+
+    // identity comb: every stream adds the same block output, scaled by its own weight
+    const int64_t n_embd = residual->ne[0];
+    const int64_t hc     = residual->ne[1];
+    const int64_t nt     = residual->ne[2];
+
+    ggml_tensor * b = ggml_reshape_3d(ctx0, block_out, n_embd, 1, nt);
+    ggml_tensor * s = ggml_mul(ctx0, b, ggml_reshape_3d(ctx0, w, 1, hc, nt));
+    return ggml_add(ctx0, residual, s);
+}
+
+// sparse attention stubs.
+//
+// These two ops belong to the sparse-attention path. The graph only builds them when the
+// model's indexer is enabled (memory context carries an indexer cache), and this tree runs
+// extended arches with the indexer off, so the dense attention path is used instead. Providing the
+// symbols lets the arch file link without pulling a ggml op (and its per-backend kernels)
+// that nothing here would execute.
+ggml_tensor * ggml_lightning_indexer(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k,
+        ggml_tensor * weights, ggml_tensor * mask) {
+    GGML_UNUSED(ctx); GGML_UNUSED(q); GGML_UNUSED(k); GGML_UNUSED(weights); GGML_UNUSED(mask);
+    GGML_ABORT("ggml_lightning_indexer is not implemented in this build; run with the sparse indexer disabled");
+}
+
+ggml_tensor * ggml_top_k_mask(ggml_context * ctx, ggml_tensor * mask, ggml_tensor * top_k,
+        ggml_tensor * score, ggml_tensor * blocks, ggml_tensor * extra) {
+    GGML_UNUSED(ctx); GGML_UNUSED(mask); GGML_UNUSED(top_k); GGML_UNUSED(score);
+    GGML_UNUSED(blocks); GGML_UNUSED(extra);
+    GGML_ABORT("ggml_top_k_mask is not implemented in this build; run with the sparse indexer disabled");
+}
+
+ggml_tensor * llama_mul_mat_hadamard(ggml_context * ctx0, ggml_tensor * x, const ggml_tensor & rot) {
+    // x is [head_dim, n_head, n_tokens]; rot is [head_dim, head_dim].
+    // Flatten the leading axes so one matmul covers every head, then reshape back.
+    const int64_t head_dim = x->ne[0];
+    const int64_t n_rows   = ggml_nelements(x) / head_dim;
+
+    GGML_ASSERT(rot.ne[0] == head_dim && rot.ne[1] == head_dim && "hadamard: head dim mismatch");
+
+    ggml_tensor * x_2d = ggml_reshape_2d(ctx0, x, head_dim, n_rows);
+
+    // rot is symmetric, so no transpose is needed; ggml_mul_mat contracts rot->ne[0]
+    ggml_tensor * res = ggml_mul_mat(ctx0, &const_cast<ggml_tensor &>(rot), x_2d);
+
+    return ggml_reshape_4d(ctx0, res, x->ne[0], x->ne[1], x->ne[2], x->ne[3]);
 }
 
 int32_t llama_relative_position_bucket(llama_pos x, llama_pos y, uint64_t n_buckets, bool bidirectional) {
