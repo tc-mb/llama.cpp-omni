@@ -1950,6 +1950,56 @@ void llama_kv_cache::state_read(llama_io_read_i & io, llama_seq_id seq_id, llama
     }
 }
 
+void llama_kv_cache::state_read_sinfo(
+        llama_io_read_i & io,
+           llama_seq_id   seq_id,
+  llama_state_seq_flags   flags,
+      slot_info_vec_t *   sinfos_out,
+const slot_info_vec_t *   sinfos_in) {
+    GGML_UNUSED(flags);      // every flag combination serializes the same layout here
+    GGML_UNUSED(sinfos_in);  // this cache owns the layout; the caller mirrors it
+
+    if (sinfos_out) {
+        sinfos_out->assign(n_stream, slot_info{});
+    }
+
+    GGML_ASSERT(seq_id == -1 || (seq_id >= 0 && (size_t) seq_id < seq_to_stream.size()));
+
+    uint32_t n_stream_cur;
+    io.read(&n_stream_cur, sizeof(n_stream_cur));
+    if (n_stream_cur != n_stream) {
+        throw std::runtime_error("n_stream mismatch");
+    }
+
+    for (uint32_t s = 0; s < n_stream; ++s) {
+        uint32_t cell_count;
+        io.read(&cell_count, sizeof(cell_count));
+
+        if (cell_count == 0) {
+            continue;
+        }
+
+        const uint32_t strm = seq_id == -1 ? s : seq_to_stream[seq_id];
+
+        slot_info sinfo;
+        bool res = state_read_meta(io, strm, cell_count, sinfo, seq_id);
+        res = res && state_read_data(io, strm, cell_count, sinfo);
+
+        if (sinfos_out) {
+            (*sinfos_out)[s] = sinfo;
+        }
+
+        if (!res) {
+            if (seq_id == -1) {
+                clear(true);
+            } else {
+                seq_rm(seq_id, -1, -1);
+            }
+            throw std::runtime_error("failed to restore kv cache");
+        }
+    }
+}
+
 void llama_kv_cache::state_write_meta(llama_io_write_i & io, const cell_ranges_t & cr, llama_seq_id seq_id) const {
     const auto & cells = v_cells[cr.strm];
 
@@ -2446,8 +2496,48 @@ const llama_ubatch & llama_kv_cache_context::get_ubatch() const {
     return ubatches[i_cur];
 }
 
-uint32_t llama_kv_cache_context::get_n_kv() const {
-    return n_kv;
+void llama_kv_cache_context::get_prev_tokens(
+        const llama_ubatch & ubatch,
+                 int32_t   n_prev,
+        std::vector<llama_token> & out) const {
+    GGML_ASSERT(n_prev >= 0);
+
+    const uint32_t n_tokens = ubatch.n_tokens;
+    out.assign((size_t) n_tokens * (size_t) n_prev, -1);
+
+    // positions the ubatch stores: apply() ran before the graph, so they are in the cache
+    for (uint32_t i = 0; i < n_tokens; ++i) {
+        const llama_pos p0 = ubatch.pos ? ubatch.pos[i] : (llama_pos) i;
+        if (p0 < n_prev) {
+            continue;  // sequence starts too early; leave -1
+        }
+
+        const llama_seq_id seq_id = ubatch.n_seq_id && ubatch.n_seq_id[i] > 0 ? ubatch.seq_id[i][0] : 0;
+        if (seq_id < 0 || (size_t) seq_id >= sinfos.size()) {
+            continue;
+        }
+
+        const auto & cells = kv->get_cells(seq_id);
+
+        for (int32_t k = 0; k < n_prev; ++k) {
+            const llama_pos want = p0 - n_prev + k;
+            if (want < 0) {
+                continue;
+            }
+
+            // the cell holding `want` for this sequence, if any
+            const uint32_t n = cells.size();
+            for (uint32_t c = 0; c < n; ++c) {
+                if (cells.pos_get(c) == want && cells.seq_has(c, seq_id)) {
+                    out[(size_t) i * n_prev + k] = cells.ext_get(c).tok;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+uint32_t llama_kv_cache_context::get_n_kv() const {    return n_kv;
 }
 
 ggml_type llama_kv_cache_context::type_k() const {

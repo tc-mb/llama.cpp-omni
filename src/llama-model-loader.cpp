@@ -356,10 +356,12 @@ namespace GGUFMeta {
             case GGUF_TYPE_UINT32:
             case GGUF_TYPE_INT32:   GGML_ASSERT((std::is_same<T,     int32_t>::value) ||
                                                 (std::is_same<T,    uint32_t>::value)); break;
+            // per-layer embeddings: the n-gram hash multipliers reach ~2.4e13 and are stored as uint64
+            case GGUF_TYPE_UINT64:  GGML_ASSERT((std::is_same<T,     uint64_t>::value)); break;
             case GGUF_TYPE_FLOAT32: GGML_ASSERT((std::is_same<T,       float>::value)); break;
             case GGUF_TYPE_STRING:  GGML_ASSERT((std::is_same<T, std::string>::value)); break;
             default:
-                throw std::runtime_error(format("%s is not a string/float32/uint32/int32 array", key.c_str()));
+                throw std::runtime_error(format("%s is not a string/float32/uint32/int32/uint64 array", key.c_str()));
         }
 
         if (arr_info.length > N_MAX) {
@@ -395,6 +397,13 @@ namespace GGUFMeta {
     template bool llama_model_loader::get_arr<std::vector<std::string>>(enum llm_kv kid, std::vector<std::string> & result, bool required);
     template bool llama_model_loader::get_arr<std::array<int32_t, 512>>(enum llm_kv kid, std::array<int32_t, 512> & result, bool required);
     template bool llama_model_loader::get_arr<std::vector<int32_t>>(enum llm_kv kid, std::vector<int32_t> & result, bool required);
+    template bool llama_model_loader::get_arr<std::vector<uint32_t>>(enum llm_kv kid, std::vector<uint32_t> & result, bool required);
+
+    // per-layer embeddings: the hash multipliers need 64 bits, and the per-layer flags are bool
+    template bool llama_model_loader::get_arr<std::array<uint64_t, LLAMA_MAX_PLE_NGRAM>>(enum llm_kv kid, std::array<uint64_t, LLAMA_MAX_PLE_NGRAM> & result, bool required);
+    template bool llama_model_loader::get_arr<std::array<uint64_t, LLAMA_MAX_PLE_HEADS>>(enum llm_kv kid, std::array<uint64_t, LLAMA_MAX_PLE_HEADS> & result, bool required);
+    template bool llama_model_loader::get_arr<std::array<uint32_t, LLAMA_MAX_PLE_HEADS>>(enum llm_kv kid, std::array<uint32_t, LLAMA_MAX_PLE_HEADS> & result, bool required);
+    template bool llama_model_loader::get_key_or_arr<std::array<uint32_t, LLAMA_MAX_LAYERS>>(enum llm_kv kid, std::array<uint32_t, LLAMA_MAX_LAYERS> & result, uint32_t n, bool required);
 
     template<typename T>
     bool llama_model_loader::get_key(const std::string & key, T & result, bool required) {
@@ -862,6 +871,31 @@ struct ggml_tensor * llama_model_loader::require_tensor_meta(const std::string &
     return tensor;
 }
 
+const struct ggml_tensor * llama_model_loader::check_tensor_dims_count(const std::string & name, const std::vector<int64_t> & ne, bool required) const {
+    const struct ggml_tensor * cur = get_tensor_meta(name.c_str());
+
+    if (cur == NULL) {
+        if (!required) {
+            return NULL;
+        }
+        throw std::runtime_error(format("%s: tensor '%s' not found", __func__, name.c_str()));
+    }
+
+    int64_t want = 1;
+    for (int64_t v : ne) {
+        want *= v;
+    }
+    if (ggml_nelements(cur) != want) {
+        throw std::runtime_error(
+                format("%s: tensor '%s' has wrong element count; expected %s, got %s",
+                    __func__, name.c_str(),
+                    llama_format_tensor_shape(ne).c_str(),
+                    llama_format_tensor_shape(cur).c_str()));
+    }
+
+    return cur;
+}
+
 const struct ggml_tensor * llama_model_loader::check_tensor_dims(const std::string & name, const std::vector<int64_t> & ne, bool required) const {
     const struct ggml_tensor * cur = get_tensor_meta(name.c_str());
 
@@ -1287,7 +1321,11 @@ struct ggml_tensor * llama_model_loader::create_tensor(
     }
 
     LLAMA_LOG_DEBUG("%s: loading tensor %s\n", __func__, tn.str().c_str());
-    const struct ggml_tensor * cur = check_tensor_dims(tn.str(), ne, !(flags & TENSOR_NOT_REQUIRED));
+    // extended arches: the per-layer norm gammas load flat and are reshaped to [n_embd, hc] in the
+    // graph, so an element count that matches is enough; the exact shape is not enforced
+    const struct ggml_tensor * cur = (flags & TENSOR_ALLOW_RESHAPE)
+        ? check_tensor_dims_count(tn.str(), ne, !(flags & TENSOR_NOT_REQUIRED))
+        : check_tensor_dims(tn.str(), ne, !(flags & TENSOR_NOT_REQUIRED));
 
     if (cur == NULL) {
         return NULL;
@@ -1295,7 +1333,25 @@ struct ggml_tensor * llama_model_loader::create_tensor(
 
     const bool duplicated = flags & TENSOR_DUPLICATED;
 
-    struct ggml_tensor * tensor = ggml_dup_tensor(ctx, cur);
+    // extended arches: a tensor whose element count matches but whose shape does not is created
+    // with the shape the arch asked for; the stored bytes are unchanged, so the graph sees
+    // [n_embd, hc] instead of a flat [n_embd*hc]
+    struct ggml_tensor t_meta_r = *cur;
+    if (flags & TENSOR_ALLOW_RESHAPE) {
+        for (size_t dim = 0; dim < GGML_MAX_DIMS; dim++) {
+            t_meta_r.ne[dim] = dim < ne.size() ? ne.begin()[dim] : 1;
+            if (dim == 0) {
+                t_meta_r.nb[dim] = ggml_type_size(t_meta_r.type);
+            } else if (dim == 1) {
+                t_meta_r.nb[dim] = ggml_row_size(t_meta_r.type, t_meta_r.ne[dim-1]);
+            } else {
+                t_meta_r.nb[dim] = t_meta_r.ne[dim-1]*t_meta_r.nb[dim-1];
+            }
+        }
+        GGML_ASSERT(ggml_nbytes(&t_meta_r) == ggml_nbytes(cur));
+    }
+
+    struct ggml_tensor * tensor = ggml_dup_tensor(ctx, &t_meta_r);
     ggml_set_name(tensor, ggml_get_name(cur));
 
     if (duplicated) {
