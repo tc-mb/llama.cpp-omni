@@ -42,8 +42,18 @@ IOS_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 : "${PYTHON:=python3}"
 
 EXPORTER="${ANE_TOOLS}/export_v47_ane.py"
+# The archive of every exported encoder, following the layout of the earlier models
+# (`ane_v46/coreml_minicpmv46_vit_all_f32.*` and so on). Kept outside the repository:
+# multi-gigabyte derived artefacts, not source.
+ANE_ARCHIVE="${ANE_ARCHIVE:-$HOME/code/project/ane/ane/ane_v47}"
+# Where the app looks for it inside the bundle.
 OUT_DIR="${IOS_DIR}/LComni/VisionANE"
-NAME="MiniCPMV47Vision"
+
+# Archive name follows the earlier models; the bundle copy is renamed to the fixed
+# name `LlamaEngine.coremlModelName` looks for, so the app does not care which
+# precision or grid was built.
+NAME="coreml_minicpmv47_vit_all_${PRECISION}"
+BUNDLE_NAME="MiniCPMV47Vision"
 
 [[ -f "${EXPORTER}" ]] || {
     echo "error: exporter not found at ${EXPORTER}" >&2
@@ -71,15 +81,25 @@ FLAGS=()
     --side "${SIDE}" \
     "${FLAGS[@]+"${FLAGS[@]}"}"
 
+# file the export next to the earlier ones, package and compiled form both
+mkdir -p "${ANE_ARCHIVE}"
+rm -rf "${ANE_ARCHIVE}/${NAME}.mlpackage" "${ANE_ARCHIVE}/${NAME}.mlmodelc"
+cp -R "${WORK}/${NAME}.mlpackage" "${ANE_ARCHIVE}/${NAME}.mlpackage"
+
 echo "==> compiling for the device"
 xcrun coremlcompiler compile "${WORK}/${NAME}.mlpackage" "${WORK}"
 
-mkdir -p "${OUT_DIR}"
-rm -rf "${OUT_DIR}/${NAME}.mlmodelc"
-cp -R "${WORK}/${NAME}.mlmodelc" "${OUT_DIR}/${NAME}.mlmodelc"
+cp -R "${WORK}/${NAME}.mlmodelc" "${ANE_ARCHIVE}/${NAME}.mlmodelc"
+echo "==> ${ANE_ARCHIVE}/${NAME}.mlmodelc"
 
-echo "==> ${OUT_DIR}/${NAME}.mlmodelc"
-du -sh "${OUT_DIR}/${NAME}.mlmodelc"
+# The bundle copy is renamed to what `LlamaEngine.coremlModelName` looks for, so the
+# app does not have to care which precision or grid was built.
+rm -rf "${OUT_DIR}/${BUNDLE_NAME}.mlmodelc"
+mkdir -p "${OUT_DIR}"
+cp -R "${WORK}/${NAME}.mlmodelc" "${OUT_DIR}/${BUNDLE_NAME}.mlmodelc"
+
+echo "==> ${OUT_DIR}/${BUNDLE_NAME}.mlmodelc"
+du -sh "${OUT_DIR}/${BUNDLE_NAME}.mlmodelc"
 echo
 echo "Rebuild the app so the new resource is picked up:"
 echo "  ./app/ios/scripts/run.sh --device"
