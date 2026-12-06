@@ -103,6 +103,32 @@ That is the same 54 ms the encoder ran at before positions were supplied, so kee
 patch grid costs nothing on the phone — while on the Mac the same change moved the in-model
 gather to 177 ms, which is why it was worth doing on the host.
 
+## End-to-end correctness
+
+Timings and checksums do not prove the picture is being read correctly, so the same question
+was put to both paths on the device, with a picture whose answer is unambiguous: three red
+circles on white, "how many red circles? answer with one number".
+
+| run | answer | notes |
+|---|---|---|
+| CoreML on the Neural Engine | **3** | `embed=1024 pos=1152 f16`, no fallback line |
+| ggml graph (`-no-coreml`) | **3** | no `[ane] loaded` line, so CoreML really was off |
+| CoreML, high detail (multi-slice) | **3** | see below |
+
+The high-detail run is the one that matters most, because it is the case the previous design
+could not handle at all:
+
+```
+slice 392x560  ->  grid 28x40 = 1120 patches   (over the 1024-slot strip: must crop)
+cropped to 32x32                                  keeps 28x32 = 896 patches
+positions computed from grid 28x40                not from a square 32x32
+3 slices encoded in 57-71 ms each, 0 "encode failed"
+```
+
+A 28x40 grid is exactly what a square-only encoder rejects, and answering "3" from it means
+the crop and the position gather are both right: cropped tokens are dropped by count, and the
+retained ones carry the positions of the grid they were cut from rather than a square grid's.
+
 ## Left to do
 
 - Device-side extraction (`AppleArchive` framework, or `compression_decode_buffer` for the
