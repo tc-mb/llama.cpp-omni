@@ -77,6 +77,18 @@ struct clip_hparams {
     std::array<uint8_t, 3> image_pad_color_rf = {0, 0, 0}; // padding color for refined image
     std::array<uint8_t, 3> image_pad_color_ov = {0, 0, 0}; // padding color for overview image
 
+    // Force every emitted tile onto a fixed `grid x grid` patch grid, letterboxing it: scale
+    // to fit while keeping the aspect ratio, then pad the rest with zeros. 0 leaves the grid
+    // to the model's own resize.
+    //
+    // Only set when a full-pipeline accelerator is in use, because that is the only case that
+    // needs it: a compiled model bakes one input shape, and a graph that reads its tensors
+    // statically cannot take an arbitrary grid. The price is content: a tile is resampled to
+    // fit and the leftover is padding, so detail near the shorter side is lost, and positions
+    // become those of the square grid rather than the tile's own aspect. That is the same
+    // trade the earlier LCO CoreML models made, and it is why this is opt-in.
+    int32_t fixed_slice_grid = 0;
+
     float image_mean[3];
     float image_std[3];
 

@@ -3013,9 +3013,24 @@ struct clip_init_result clip_init(const char * fname, struct clip_context_params
                 ctx_vision->coreml_model = clip_coreml_loadModel_units(
                     ctx_params.coreml_model_path, ctx_params.coreml_compute_units);
                 if (ctx_vision->coreml_model) {
+                    const int capacity = clip_coreml_patch_capacity(ctx_vision->coreml_model);
                     LOG_INF("%s: CoreML vision encoder: %d patches -> %d tokens\n", __func__,
-                            clip_coreml_patch_capacity(ctx_vision->coreml_model),
-                            clip_coreml_output_tokens(ctx_vision->coreml_model));
+                            capacity, clip_coreml_output_tokens(ctx_vision->coreml_model));
+
+                    // The encoder bakes one input shape, so every tile has to be brought onto
+                    // its grid or it will never be used: the preprocessor's own grids are all a
+                    // few patches off (an aspect-ratio tile comes out 37x28 or 30x34, not 32x32),
+                    // and a mismatch falls back to ggml for every real photo. Letterboxing each
+                    // tile onto the encoder's grid is what makes the accelerator fire at all.
+                    const int grid = (int) std::lround(std::sqrt((double) capacity));
+                    if (grid * grid == capacity) {
+                        ctx_vision->model.hparams.fixed_slice_grid = grid;
+                        LOG_INF("%s: tiles forced to %dx%d patches (%d px) for the encoder\n",
+                                __func__, grid, grid, grid * ctx_vision->model.hparams.patch_size);
+                    } else {
+                        LOG_WRN("%s: encoder grid %d is not square; tiles left as the model "
+                                "resizes them, so the encoder may not be used\n", __func__, capacity);
+                    }
                 } else {
                     LOG_WRN("%s: could not load the CoreML encoder at %s; using ggml\n",
                             __func__, ctx_params.coreml_model_path);

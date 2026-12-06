@@ -725,17 +725,35 @@ mtmd_image_preprocessor_llava_uhd::slice_instructions mtmd_image_preprocessor_ll
 std::vector<clip_image_u8_ptr> mtmd_image_preprocessor_llava_uhd::slice_image(const clip_image_u8 & img, const mtmd_image_preprocessor_llava_uhd::slice_instructions & inst, bool overview_first) {
     std::vector<clip_image_u8_ptr> output;
 
+    // With a fixed grid, every tile has to come out the same shape: a compiled model bakes its
+    // input. Letterboxing (fit, then pad with zeros) keeps the aspect ratio, unlike stretching,
+    // and costs only the padding margin. See `fixed_slice_grid`.
+    const int fixed_side = hparams.fixed_slice_grid > 0
+        ? hparams.fixed_slice_grid * hparams.patch_size
+        : 0;
+    auto normalize = [&](clip_image_u8_ptr & tile) {
+        if (fixed_side == 0 || (tile->nx == fixed_side && tile->ny == fixed_side)) {
+            return;
+        }
+        clip_image_u8_ptr fixed_tile(clip_image_u8_init());
+        img_tool::resize(*tile, *fixed_tile, {fixed_side, fixed_side},
+                         hparams.image_resize_algo_rf, PAD_CEIL, {0, 0, 0});
+        tile = std::move(fixed_tile);
+    };
+
     // resize to overview size
     clip_image_u8_ptr resized_img(clip_image_u8_init());
     img_tool::resize(img, *resized_img, inst.overview_size, hparams.image_resize_algo_ov,
                         hparams.image_pad_ov, hparams.image_pad_color_ov);
     if (overview_first) {
+        normalize(resized_img);
         output.push_back(std::move(resized_img));
     }
 
     if (inst.slices.empty()) {
         // no slices, just return the resized image
         if (!overview_first) {
+            normalize(resized_img);
             output.push_back(std::move(resized_img));
         }
         return output;
@@ -755,10 +773,12 @@ std::vector<clip_image_u8_ptr> mtmd_image_preprocessor_llava_uhd::slice_image(co
 
         clip_image_u8_ptr img_slice(clip_image_u8_init());
         img_tool::crop(*refined_img, *img_slice, x, y, w, h);
+        normalize(img_slice);
         output.push_back(std::move(img_slice));
     }
 
     if (!overview_first) {
+        normalize(resized_img);
         output.push_back(std::move(resized_img));
     }
 
