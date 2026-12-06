@@ -3484,10 +3484,35 @@ bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_ima
         // exactly before the accelerator is used at all.
         const int model_tokens = clip_coreml_output_tokens(ctx->coreml_model);
         const int expect_tokens = clip_n_output_tokens(ctx, img.get());
+        const int capacity = clip_coreml_patch_capacity(ctx->coreml_model);
         const int patches = (img->nx / ctx->model.hparams.patch_size) *
                             (img->ny / ctx->model.hparams.patch_size);
-        if (patches == clip_coreml_patch_capacity(ctx->coreml_model) && model_tokens == expect_tokens) {
-            if (clip_coreml_encode(ctx->coreml_model, img->buf.data(), img->nx, img->ny, vec) == 0) {
+        // The width matters as much as the count: the final merger writes one row per token,
+        // and writing `embed_dim` floats into a `vec` sized for a different width would run
+        // past its end.
+        const bool width_ok = clip_coreml_embed_dim(ctx->coreml_model) == clip_n_mmproj_embd(ctx);
+        if (patches == capacity && model_tokens == expect_tokens && width_ok) {
+            // Positions come from the grid the tile was cut from, which the preprocessor
+            // recorded before cropping it to the encoder's fixed strip.
+            const int src_w = img->src_nx > 0 ? img->src_nx : img->nx;
+            const int src_h = img->src_ny > 0 ? img->src_ny : img->ny;
+            const int grid_w = src_w / ctx->model.hparams.patch_size;
+            const int grid_h = src_h / ctx->model.hparams.patch_size;
+            const int side = (int) std::lround(std::sqrt((double) capacity));
+            const int nps = 70; // the table's rows per side, see the GGUF's position_embd
+            std::vector<int32_t> pos_idx(capacity, 0);
+            for (int y = 0; y < side; ++y) {
+                for (int x = 0; x < side; ++x) {
+                    if (x >= grid_w || y >= grid_h) {
+                        continue; // cropped away: never read, position value irrelevant
+                    }
+                    const int bh = grid_h > 0 ? (int) std::floor(70.0 * y / grid_h) : 0;
+                    const int bw = grid_w > 0 ? (int) std::floor(70.0 * x / grid_w) : 0;
+                    pos_idx[y * side + x] = bh * nps + bw;
+                }
+            }
+            if (clip_coreml_encode(ctx->coreml_model, img->buf.data(), img->nx, img->ny,
+                                   pos_idx.data(), vec) == 0) {
                 return true;
             }
             LOG_WRN("%s: CoreML encode failed, falling back to ggml\n", __func__);

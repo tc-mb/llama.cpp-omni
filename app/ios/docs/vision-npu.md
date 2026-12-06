@@ -2,72 +2,77 @@
 
 Status: **implemented** on `app/ios-npu` as the fixed-grid approach. Written 2026-12-06.
 
-## The chosen approach: one fixed grid, crop and pad at native scale
+## The chosen approach: fixed strip, real geometry kept, positions supplied
 
-A compiled model bakes one input shape, so the pipeline brings the tiles to *it* rather
-than asking the model to accept whatever the preprocessor produced. Every emitted tile is
-brought to 448x448 — 32x32 = 1024 patches, 64 output tokens, the shape the exporter bakes.
+The UHD tiling emits tiles of whatever aspect ratio the picture has — `504x392`, `392x560`,
+`448x448` — and that is the point of the path: squashing them to a square would resample
+away detail, and the position table is a property of the real grid anyway
+(`bucket = floor(70 * i / side)` per axis). So the tile is **not** made square.
 
-Overflow past 448 is **cropped**, the remainder is **padded with mid grey**, and nothing is
-resampled. An earlier version of this resized the whole tile to fit (letterbox) instead;
-that was wrong for two reasons:
+What is fixed is the strip: 1024 slots, which is what the compiled model bakes. Three things
+follow:
 
-- it shrank every pixel of the tile, keeping only 53-88% of the patch count, whereas
-  cropping keeps 74-94% **at the resolution the picture was captured at**;
-- it padded with black, which is -1.0 after the model's mean/std of 0.5, not the 0.0 that
-  "pad with zero" means. Mid grey, 127, is 0.0 to within 0.004.
+| | |
+|---|---|
+| **the strip** | always `[1, 3, 14, 14*1024]`, real patches packed from the start |
+| **cropping** | a tile with more than 32 patch columns or rows is cut to a 32x32 patch window, at native scale — no resampling. The tail past the window is what is lost, right and bottom, the same trade the earlier LCO models made |
+| **padding** | a tile with fewer is filled with mid grey, 127, which is 0.0 in the model's `[-1, 1]` space (mean and std are 0.5). Black would be -1.0 and read as a real dark edge |
+| **positions** | supplied per call, as int32 indices into the 70x70 table, computed from the grid the tile was cut from |
 
-| tile | patches | letterbox kept | crop kept |
-|---|---|---|---|
-| 518x392 | 1036 | 74.1% | **86.5%** |
-| 602x336 | 1032 | 52.7% | **74.4%** |
-| 420x476 | 1020 | 87.8% | **94.1%** |
-| 448x448 | 1024 | 100% | 100% |
-
-The clipping is on the right and bottom edges, which is the same loss the earlier LCO
-models took, and it is why the behaviour stays opt-in behind `fixed_slice_grid`.
+Because the strip is a 32x32 lattice and every tile the preprocessor produces is a multiple
+of 4 patches per side (it aligns to `patch_size * n_merge` = 56 px), the 2x2 window
+attention and both 2x2 pooling stages line up without any extra mask: cropping to whole
+patch columns and rows is enough. Retained tokens are then the leading
+`32/2 * min(rows,32)/2` of the output, in row-major order, which the caller takes by count.
 
 Implementation:
 
-- `clip_hparams::fixed_slice_grid` (`clip-model.h`), 0 = leave the grid to the model.
-- Set from the encoder's own patch capacity when it loads (`clip.cpp`), so the two can
-  never disagree: the grid is derived, not configured.
-- Applied in `slice_image` (`mtmd-image.cpp`), the one place both the overview and every
-  slice pass through.
+- `clip_coreml_encode` takes `const int32_t * pos_idx`; the model gained a `pos_idx` input
+  and gathers `pos_table.index_select(0, pos_idx)` at run time. An `index_select` on an
+  integer input *does* lower to CoreML — verified — unlike the symbolic-integer case that
+  made the reference impossible to convert at all. Cost is 4 KB per call rather than the
+  2.4 MB the gathered rows would need.
+- `clip_image_u8`/`clip_image_f32` gained `src_nx`/`src_ny`, the size before cropping, so
+  the positions follow the real grid rather than the cropped tensor.
+- `clip_hparams::fixed_slice_grid` (`clip-model.h`), 0 = leave the grid to the model, set
+  from the encoder's own patch capacity when it loads so the two cannot disagree.
+- `slice_image` (`mtmd-image.cpp`) does the crop and pad.
+- `clip.cpp` builds `pos_idx` and also checks the encoder's **width** against the
+  projector's: the 1B and 35B final mergers emit 1024 and 2048 respectively, and writing one
+  into a buffer sized for the other would run past its end. That check was missing before.
 
-Verified on the Mac by running the Catalyst app on 853x640 and 480x640 images:
+Verified:
 
-```
-clip_init: CoreML vision encoder: 1024 patches -> 64 tokens
-clip_init: tiles forced to 32x32 patches (448 px) for the encoder
-vision encode  2 105.2 ms
-```
+- CoreML matches PyTorch for both a square grid and a 36x28 grid (relative L2 2.5-2.8%,
+  which is the fp16 floor on the Neural Engine), and the two grids give *different* results —
+  so the positions are really being used rather than silently ignored.
+- Catalyst app on 853x640 and 480x640: no `using ggml` fallback, `embed=1024` matching the
+  1B model, encode 159 ms on the Mac's Neural Engine.
 
-No `using ggml` fallback line, which is the point: before this, every non-square image
-logged a patch-count mismatch and ran on the ggml graph instead.
+The exporter now reads the tower straight out of an `mmproj` GGUF (`--mmproj`) instead of a
+HuggingFace checkout: it is the same file the phone ships, so the encoder cannot be built
+from weights the runtime would not use, and it removes a 1-2 GB download. Config values come
+from the GGUF metadata rather than a config.json that could drift.
 
----
+## Why the strip is fixed while the geometry is not
 
-## Why a fixed grid is needed at all, and why the tile cannot be left non-square
+Before this, it only fired on a picture whose tile was exactly 448x448, so every real photo
+fell back to the ggml graph.
 
-It only fired on a picture whose tile was exactly 448x448, so every real photo fell back
-to the ggml graph.
+The encoder bakes a 32x32 strip because a compiled model needs one input shape. That part
+is not negotiable. What *is* negotiable is whether the tile has to match — it does not,
+because the only geometry the model reads out of the strip is the position gather, and that
+can be supplied.
 
-The encoder bakes a **square** 32x32 grid, and that is not just a tensor shape: the
-`vit_merger` does 2x2 window attention and then 2x2 pooling, and both are expressed as
-reshapes of a square grid, with positions gathered from a 70x70 table as
-`bucket = floor(70 * i / side)`. Feeding a real 37x28 tile through it is not a matter of
-padding the strip: 1036 patches do not fit in 1024 slots, and truncating them leaves an
-irregular region whose 2x2 windows straddle row boundaries — 37 is odd, so window two
-would pair the last token of a row with the first of the next. Positions would be wrong
-for the same reason.
+The one structural requirement is that each axis keeps an even number of patches, since the
+merger windows are 2x2 and the pooling after them is 2x2 again. The preprocessor already
+guarantees more than that: it aligns tiles to `patch_size * n_merge` = 56 px = 4 patches, so
+every tile is a multiple of 4 patches per side. Cropping to whole patch columns and rows
+therefore keeps the windows and the pooling aligned, with no mask needed.
 
-That is why the tile is cropped to a square rather than the strip being truncated: the
-model's geometry is square, so the input has to be too. Making the strip honest instead
-would need the positions, the merger mask and the two pooling index sets as model inputs
-— all possible (a runtime `index_select` does lower to CoreML, verified), but it costs
-four extra inputs plus a gather per encode, and the pooling count stops being a constant
-when the grid is odd. Not worth it while cropping keeps 74-94% of the content.
+The alternative — passing the merger mask and both pooling index sets as well — would allow
+odd grids, but it costs three more inputs and a 1024x1024 mask per call, and it buys nothing
+once the axis alignment above holds.
 
 The grids the preprocessor produces, for reference (`get_best_resize` sets the *long*
 side to 448 and derives the short one from the aspect ratio, then snaps to a patch
@@ -113,12 +118,17 @@ Mac (M-series, Catalyst), full tower, 1024 patches, 853x640 input:
 
 | path | time |
 |---|---|
-| CoreML on the Neural Engine | 105 ms |
+| CoreML on the Neural Engine | 159 ms |
 | ggml graph on the GPU | 54 ms |
 
 The GPU wins on a Mac, as expected. The point of the encoder is the phone, where the
 Neural Engine is comparatively much stronger and the GPU is wanted for the LLM: 54 ms
 there against 124 ms for ggml, at about the same draw (see `README.md`).
+
+The Mac figure went from 105 ms to 159 ms when the position gather moved into the model.
+That is the price of admitting arbitrary grids, and it has to be re-measured on a phone
+before drawing any conclusion from it: the Mac's Neural Engine is weak relative to its GPU,
+and the gather is a memory-bound op that a phone's wider memory path may absorb better.
 
 ## Left to do
 

@@ -417,6 +417,12 @@ struct clip_image_u8 {
     int nx;
     int ny;
 
+    // Size before any crop the preprocessor applied. 0 means "the same as nx/ny". The patch
+    // grid a tile was cut from decides its position embedding even when the tensor handed to
+    // the model is a fixed shape, so it has to survive the crop.
+    int src_nx = 0;
+    int src_ny = 0;
+
     std::vector<uint8_t> buf;
 };
 
@@ -427,6 +433,10 @@ struct clip_image_u8 {
 struct clip_image_f32 {
     int nx;
     int ny;
+
+    // See clip_image_u8::src_nx.
+    int src_nx = 0;
+    int src_ny = 0;
 
     std::vector<float> buf;
 };

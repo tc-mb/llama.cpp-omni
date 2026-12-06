@@ -10,6 +10,8 @@
 //
 
 void mtmd_image_preprocessor::img_u8_to_f32(const clip_image_u8 & src, clip_image_f32 & dst, const float mean[3], const float std[3]) {
+    dst.src_nx = src.src_nx;
+    dst.src_ny = src.src_ny;
     dst.nx = src.nx;
     dst.ny = src.ny;
     dst.buf.resize(src.buf.size());
@@ -726,12 +728,16 @@ mtmd_image_preprocessor_llava_uhd::slice_instructions mtmd_image_preprocessor_ll
 std::vector<clip_image_u8_ptr> mtmd_image_preprocessor_llava_uhd::slice_image(const clip_image_u8 & img, const mtmd_image_preprocessor_llava_uhd::slice_instructions & inst, bool overview_first) {
     std::vector<clip_image_u8_ptr> output;
 
-    // With a fixed grid every tile has to come out the same shape, because a compiled model
-    // bakes its input. Crop and pad at native scale rather than resizing: a resize would
-    // shrink the whole tile to fit, throwing away a quarter of the pixels, while cropping
-    // keeps the rest at the resolution it was captured at. Overflow past the fixed side is
-    // clipped (the tail of a wide tile), the remainder is filled with mid grey, which is
-    // zero after the model's mean/std of 0.5. See `fixed_slice_grid`.
+    // With a fixed grid the encoder bakes one input shape, so each tile is brought to it by
+    // cropping the overflow at native scale and padding the remainder with mid grey. Nothing
+    // is resampled: the tile keeps the pixels it was cut at, and only the tail past
+    // `fixed_side` on the right and bottom is dropped, the same trade the earlier LCO models
+    // made. Grey 127 is 0.0 in the model's [-1, 1] space (mean and std are both 0.5), so the
+    // margin contributes nothing; black would be -1.0 and read as a real dark edge.
+    //
+    // Cropping is done on the patch window, not by squashing the picture: the tiles the
+    // preprocessor produces are arbitrary aspect ratios (`504x392`, `392x560`, ...) and
+    // keeping that is the point of the UHD path.
     const int fixed_side = hparams.fixed_slice_grid > 0
         ? hparams.fixed_slice_grid * hparams.patch_size
         : 0;
@@ -742,7 +748,10 @@ std::vector<clip_image_u8_ptr> mtmd_image_preprocessor_llava_uhd::slice_image(co
         clip_image_u8_ptr out(clip_image_u8_init());
         out->nx = fixed_side;
         out->ny = fixed_side;
-        // mid grey is 0.0 in the model's [-1, 1] space, so padding contributes nothing
+        // the model needs this to pick position rows: they follow the grid the tile was cut
+        // from, not the cropped tensor it is handed
+        out->src_nx = tile->src_nx > 0 ? tile->src_nx : tile->nx;
+        out->src_ny = tile->src_ny > 0 ? tile->src_ny : tile->ny;
         out->buf.assign((size_t) 3 * fixed_side * fixed_side, 127);
         const int copy_w = std::min(tile->nx, fixed_side);
         const int copy_h = std::min(tile->ny, fixed_side);
@@ -751,6 +760,8 @@ std::vector<clip_image_u8_ptr> mtmd_image_preprocessor_llava_uhd::slice_image(co
                         &tile->buf[3 * (size_t) y * tile->nx],
                         3 * (size_t) copy_w);
         }
+        LOG_DBG("%s: tile %dx%d -> %dx%d (%dx%d kept)\n", __func__,
+                tile->nx, tile->ny, fixed_side, fixed_side, copy_w, copy_h);
         tile = std::move(out);
     };
 
@@ -803,19 +814,23 @@ mtmd_image_preprocessor_llava_uhd::slice_instructions mtmd_image_preprocessor_mi
     // path would slice as soon as one side exceeds the scale resolution
     const int   slice_size = hparams.image_size;
     const float ratio      = (float) original_size.width * original_size.height / (slice_size * slice_size);
-    if (ratio <= 1.0f) {
-        // match tools/omni/vision.cpp: already oversized on one axis -> keep native pixels
-        const bool has_slices = original_size.width > slice_size || original_size.height > slice_size;
-        mtmd_image_preprocessor_llava_uhd::slice_instructions inst;
-        inst.overview_size = get_best_resize(original_size, slice_size, get_slice_align(), allow_overview_upscale(has_slices));
-        inst.refined_size  = clip_image_size{0, 0};
-        inst.grid_size     = clip_image_size{0, 0};
-        LOG_DBG("%s: original size: %dx%d (has_slices=%d) -> overview size: %dx%d, no slices\n",
-                __func__, original_size.width, original_size.height, (int) has_slices,
-                inst.overview_size.width, inst.overview_size.height);
-        return inst;
-    }
-    return mtmd_image_preprocessor_llava_uhd::get_slice_instructions(original_size);
+    auto inst = [&]() {
+        if (ratio <= 1.0f) {
+            // match tools/omni/vision.cpp: already oversized on one axis -> keep native pixels
+            const bool has_slices = original_size.width > slice_size || original_size.height > slice_size;
+            mtmd_image_preprocessor_llava_uhd::slice_instructions out;
+            out.overview_size = get_best_resize(original_size, slice_size, get_slice_align(), allow_overview_upscale(has_slices));
+            out.refined_size  = clip_image_size{0, 0};
+            out.grid_size     = clip_image_size{0, 0};
+            LOG_DBG("%s: original size: %dx%d (has_slices=%d) -> overview size: %dx%d, no slices\n",
+                    __func__, original_size.width, original_size.height, (int) has_slices,
+                    out.overview_size.width, out.overview_size.height);
+            return out;
+        }
+        return mtmd_image_preprocessor_llava_uhd::get_slice_instructions(original_size);
+    }();
+
+    return inst;
 }
 
 clip_image_size mtmd_image_preprocessor_llava_uhd::get_best_resize(const clip_image_size & original_size, int scale_resolution, int patch_size, bool allow_upscale) {

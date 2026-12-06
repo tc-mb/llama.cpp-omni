@@ -75,12 +75,24 @@ void clip_coreml_closeModel(const void * model);
 /// The grid is fixed at `patch_h * patch_w` patches. An image with fewer patches is
 /// zero-padded at the end of the strip; a larger one is truncated. Returns 0 on
 /// success.
-int clip_coreml_encode(const void * model, const float * buf, int nx, int ny, float * vec);
+/// Encodes one tile.
+///
+/// `pos_idx` holds `clip_coreml_patch_capacity` entries: the row of the 70x70 position table
+/// each strip slot takes. Positions are `bucket = floor(70 * i / side)` per axis, so they
+/// follow the patch grid the tile was cut from. Passing them rather than baking one grid is
+/// what lets the encoder accept the UHD path's arbitrary aspect ratios; the strip itself is
+/// always the fixed 32x32 the model was built for.
+int clip_coreml_encode(const void * model, const float * buf, int nx, int ny,
+                       const int32_t * pos_idx, float * vec);
 
 /// Number of patches the loaded model was exported for, and the token count it emits.
 /// Lets the caller decide whether the image fits before paying for a padded run.
 int clip_coreml_patch_capacity(const void * model);
 int clip_coreml_output_tokens(const void * model);
+
+/// Width of the embedding the model emits. Must match the projector's, or the caller's
+/// output buffer is the wrong size.
+int clip_coreml_embed_dim(const void * model);
 
 #if __cplusplus
 }

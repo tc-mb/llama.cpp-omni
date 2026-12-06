@@ -73,7 +73,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 IOS_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 
 : "${COREML_TOOLS:=$HOME/code/project/ane/tools/convert}"
-: "${MODEL_DIR:=$HOME/model/MiniCPM/MiniCPM-V-4.7-35B-A3B-hf}"
+: "${MODEL_DIR:=$HOME/model/MiniCPM/MiniCPM-V-4.7-1B-gguf/mmproj-model-f16.gguf}"
 : "${PRECISION:=f16}"
 : "${SIDE:=32}"
 : "${PYTHON:=python3}"
@@ -100,9 +100,10 @@ BUNDLE_NAME="MiniCPMV47Vision"
 
 # The index.json is the cheapest way to tell "weights present" from "a config-only
 # directory that was downloaded halfway".
-[[ -f "${MODEL_DIR}/model.safetensors.index.json" ]] || {
-    echo "error: ${MODEL_DIR} has no model.safetensors.index.json" >&2
-    echo "       the vision tensors live in shards 00002 and 00016 of that model" >&2
+
+[[ -f "${MODEL_DIR}" ]] || {
+    echo "error: ${MODEL_DIR} does not exist" >&2
+    echo "       point MODEL_DIR at an mmproj GGUF (the vision tower itself)" >&2
     exit 1
 }
 
@@ -113,7 +114,7 @@ echo "==> exporting ${PRECISION}, grid ${SIDE}x${SIDE}"
 FLAGS=()
 [[ "${PRECISION}" == "f32" ]] && FLAGS+=(--f32)
 "${PYTHON}" "${EXPORTER}" \
-    --model "${MODEL_DIR}" \
+    --mmproj "${MODEL_DIR}" \
     --out "${WORK}/${NAME}.mlpackage" \
     --side "${SIDE}" \
     "${FLAGS[@]+"${FLAGS[@]}"}"

@@ -209,7 +209,8 @@ static void pack_strip(ane_ctx * ctx, const float * buf, int nx, int ny) {
     }
 }
 
-int clip_coreml_encode(const void * model, const float * buf, int nx, int ny, float * vec) {
+int clip_coreml_encode(const void * model, const float * buf, int nx, int ny,
+                       const int32_t * pos_idx, float * vec) {
     auto * ctx = (ane_ctx *) model;
     if (ctx == nullptr || buf == nullptr || vec == nullptr) {
         return -1;
@@ -254,8 +255,22 @@ int clip_coreml_encode(const void * model, const float * buf, int nx, int ny, fl
         return -3;
     }
 
+    // Position rows: one int per strip slot, supplied by the caller because they follow the
+    // grid the tile came from rather than the fixed strip it was packed into.
+    MLMultiArray * pos = [[MLMultiArray alloc] initWithDataPointer:(void *) pos_idx
+                                                             shape:@[@(ctx->n_patches)]
+                                                          dataType:MLMultiArrayDataTypeInt32
+                                                           strides:@[@1]
+                                                       deallocator:nil
+                                                             error:&err];
+    if (pos == nil) {
+        fprintf(stderr, "[ane] pos_idx array: %s\n", err.localizedDescription.UTF8String);
+        return -7;
+    }
+
     MLDictionaryFeatureProvider * input =
-        [[MLDictionaryFeatureProvider alloc] initWithDictionary:@{@"pixels": in} error:&err];
+        [[MLDictionaryFeatureProvider alloc] initWithDictionary:@{@"pixels": in, @"pos_idx": pos}
+                                                          error:&err];
     if (input == nil) {
         fprintf(stderr, "[ane] feature provider: %s\n", err.localizedDescription.UTF8String);
         return -4;
@@ -292,6 +307,11 @@ int clip_coreml_encode(const void * model, const float * buf, int nx, int ny, fl
 int clip_coreml_patch_capacity(const void * model) {
     auto * ctx = (ane_ctx *) model;
     return ctx == nullptr ? 0 : ctx->n_patches;
+}
+
+int clip_coreml_embed_dim(const void * model) {
+    auto * ctx = (const ane_ctx *) model;
+    return ctx == nullptr ? 0 : ctx->embed_dim;
 }
 
 int clip_coreml_output_tokens(const void * model) {
