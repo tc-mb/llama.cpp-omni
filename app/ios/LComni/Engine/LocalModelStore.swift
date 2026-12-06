@@ -160,8 +160,31 @@ nonisolated public struct LocalModelStore: ModelStore {
         // deleted as a whole rather than left behind.
         let dir = directory(for: optionID) ?? root.appendingPathComponent(optionID, isDirectory: true)
         try? fileManager.removeItem(at: dir)
-        try? fileManager.removeItem(at: root.appendingPathComponent(".partial", isDirectory: true)
-            .appendingPathComponent(optionID, isDirectory: true))
+        try? fileManager.removeItem(at: partialDir(optionID))
+    }
+
+    /// Bytes waiting in `.partial/<id>/`. Zero when nothing was downloaded, or when the folder only
+    /// holds an empty placeholder file.
+    public func partial(optionID: String) async -> Int64 {
+        let dir = partialDir(optionID)
+        let contents = (try? fileManager.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.fileSizeKey],
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        return contents.reduce(Int64(0)) { total, url in
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            return total + Int64(size)
+        }
+    }
+
+    public func discardPartial(optionID: String) async {
+        try? fileManager.removeItem(at: partialDir(optionID))
+    }
+
+    private func partialDir(_ optionID: String) -> URL {
+        root.appendingPathComponent(".partial", isDirectory: true)
+            .appendingPathComponent(optionID, isDirectory: true)
     }
 
     // MARK: Scanning

@@ -137,4 +137,15 @@ public protocol ModelStore: Sendable {
     func installed() async -> [String]
     func download(optionID: String, allowsCellular: Bool) async -> any DownloadHandle
     func remove(optionID: String) async
+    /// Bytes of an unfinished download, 0 when there is none. A download that was interrupted keeps
+    /// its partial file, so the rows can offer to resume it or to throw it away — without this the
+    /// only way to reclaim that space was to start the download again and cancel it.
+    func partial(optionID: String) async -> Int64
+    /// Deletes the unfinished download and keeps anything installed.
+    func discardPartial(optionID: String) async
+}
+
+public extension ModelStore {
+    func partial(optionID: String) async -> Int64 { 0 }
+    func discardPartial(optionID: String) async {}
 }

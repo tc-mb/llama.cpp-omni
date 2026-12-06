@@ -126,6 +126,10 @@ public final class AppModel {
     public private(set) var device: DeviceProfile?
     public private(set) var catalog: [ModelOption] = []
     public private(set) var installed: Set<String> = []
+    /// Bytes already on disk for models that were never finished, per model id. Surfaced so a row
+    /// can offer to resume or to reclaim the space, instead of hiding a multi-gigabyte file that
+    /// nothing in the UI mentioned.
+    public private(set) var partials: [String: Int64] = [:]
     public private(set) var download: DownloadState?
 
     /// The app's one current model. It belongs to the app, not to a conversation.
@@ -229,6 +233,7 @@ public final class AppModel {
         isResponding = profile.isResponding
         catalog = await modelStore.catalog(device: profile)
         installed = Set(await modelStore.installed())
+        await refreshPartials()
         if currentOptionID == nil || option(currentOptionID) == nil {
             currentOptionID = (catalog.first { installed.contains($0.id) } ?? catalog.first { $0.isRecommended } ?? catalog.first)?.id
         }
@@ -973,11 +978,52 @@ public final class AppModel {
     }
 
     public func removeModel(_ id: String) {
-        guard id != currentOptionID, let model = option(id) else { return }
+        guard let removed = option(id) else { return }
+        // Somewhere to go before the bytes disappear. nil means this was the last model, which is a
+        // state the app already handles: `backendState` becomes `.noModel` and the banner says so.
+        let fallback = catalog.first { installed.contains($0.id) && $0.id != id }?.id
+
+        if id == currentOptionID {
+            // A generation reading this file has to stop first, and so does a load that is still in
+            // flight — `loadModel` cancels whatever was loading and unloads the engine before it
+            // starts the next one, so pointing at the fallback is enough.
+            if reply != nil { stopReply() }
+            currentOptionID = fallback
+            loadedOptionID = nil
+            persist()
+            if fallback == nil {
+                loadTask?.cancel()
+                loadTask = nil
+                loadingOptionID = nil
+                let engine = localEngine
+                Task { await engine.unload() }
+            } else {
+                loadModel()
+            }
+        }
+
         installed.remove(id)
+        partials[id] = nil
         let store = modelStore
         Task { await store.remove(optionID: id) }
-        show(.modelRemoved(name: model.name))
+        show(.modelRemoved(name: removed.name))
+    }
+
+    /// Reads the unfinished download sizes. One directory listing per model, no file is opened.
+    public func refreshPartials() async {
+        var found: [String: Int64] = [:]
+        for entry in catalog {
+            let bytes = await modelStore.partial(optionID: entry.id)
+            if bytes > 0 { found[entry.id] = bytes }
+        }
+        partials = found
+    }
+
+    /// Throws away a half-finished download and keeps an installed copy, if there is one.
+    public func discardPartial(_ id: String) {
+        partials[id] = nil
+        let store = modelStore
+        Task { await store.discardPartial(optionID: id) }
     }
 
     public func startDownload(_ id: String) {
@@ -993,6 +1039,8 @@ public final class AppModel {
                 self?.download?.status = update.status
                 if update.status == .finished { self?.finishDownload(id) }
             }
+            // A download that stopped short left bytes behind; a finished one left none.
+            await self?.refreshPartials()
         }
     }
 
@@ -1009,11 +1057,14 @@ public final class AppModel {
     }
 
     public func cancelDownload() {
+        let cancelled = download?.optionID
         guard let handle = downloadHandle else { return }
         Task { await handle.cancel() }
         download = nil
         downloadHandle = nil
         if onboarding == .download { onboarding = .model }
+        // `cancel` deletes the partial folder, so the row goes back to a plain "download".
+        if let cancelled { partials[cancelled] = nil }
     }
 
     private func finishDownload(_ id: String) {
