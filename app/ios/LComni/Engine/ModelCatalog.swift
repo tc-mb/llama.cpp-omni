@@ -211,7 +211,11 @@ nonisolated enum ModelCatalog {
             modelFile: .init(
                 name: "MiniCPM5-15B-A2_5B-Q3_gud-LCO.gguf",
                 bytes: 6_819_610_624,
-                sha256: "c47bec6e93292727e45392cf140285f704affbf3666f381b196bd93bcf6d2255"
+                // The LFS object id of the current upload, identical on the Hub and on ModelScope.
+                // It was `c47bec6e…` before the file was re-uploaded, and that stale value made every
+                // download of this model fail verification after 6.8 GB: the bytes were right, the
+                // expected hash was not. Checked against `api/models/…/tree/main` when changing it.
+                sha256: "eaf2ebe86871055a18785b2dc2ab57879db6da36bf6d01bf0a5742aef5870e17"
             ),
             mmprojFile: nil,
             kind: .text,

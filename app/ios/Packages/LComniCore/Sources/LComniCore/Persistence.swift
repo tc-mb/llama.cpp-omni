@@ -2,13 +2,37 @@ import Foundation
 import Synchronization
 
 public enum AppPaths {
-    /// Application Support rather than Documents: Documents operations can reset the backup exclusion.
+    /// Application Support rather than Documents: a folder in Documents can lose its exclusion mark
+    /// when the user rearranges files through the Files app.
     public static var root: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("LComni", isDirectory: true)
     }
 
     public static var attachments: URL { root.appendingPathComponent("Attachments", isDirectory: true) }
+
+    public static var models: URL { root.appendingPathComponent("Models", isDirectory: true) }
+
+    /// Keeps a file or folder out of the device backup.
+    ///
+    /// The mark is a resource value, and it applies to the item *and everything inside it* — a new
+    /// file written under an excluded folder is excluded too, which is why setting it once on
+    /// `Models` covers every model and the `.partial` scratch space without touching each download.
+    public static func excludeFromBackup(_ url: URL) {
+        setBackupExclusion(true, for: url)
+    }
+
+    /// Clears a mark left by an earlier build, which excluded the whole container.
+    public static func includeInBackup(_ url: URL) {
+        setBackupExclusion(false, for: url)
+    }
+
+    private static func setBackupExclusion(_ excluded: Bool, for url: URL) {
+        var url = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = excluded
+        try? url.setResourceValues(values)
+    }
 }
 
 public struct Snapshot: Codable, Sendable {
@@ -42,11 +66,14 @@ public struct JSONFilePersistence: Persistence {
     public init(directory: URL = AppPaths.root) {
         self.directory = directory
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        // Conversations must not reach the system backup behind the user's back.
-        var url = directory
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? url.setResourceValues(values)
+        // The conversations are the one thing worth restoring onto a new phone, so the container is
+        // no longer excluded whole. Earlier builds excluded it, and that mark survives an upgrade —
+        // it has to be cleared on purpose or the chats would stay out of the backup forever.
+        AppPaths.includeInBackup(directory)
+        // The weights are re-downloadable and run to tens of gigabytes, which is more than an iCloud
+        // quota. The engine and camera logs are marked where they are written, because they do not
+        // exist yet at this point — a resource value cannot be set on a missing file.
+        AppPaths.excludeFromBackup(directory.appendingPathComponent("Models"))
     }
 
     public func load() -> Snapshot? {

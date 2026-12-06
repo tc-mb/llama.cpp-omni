@@ -120,6 +120,9 @@ nonisolated enum CameraLog {
         } else {
             try? data.write(to: url)
         }
+        // Written after the folder was marked at launch, so the exclusion has to be re-applied to
+        // the new file: debug output should not ride along in a device backup.
+        AppPaths.excludeFromBackup(url)
         #endif
     }
 

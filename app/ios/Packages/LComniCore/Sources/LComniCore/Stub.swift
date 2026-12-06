@@ -155,6 +155,11 @@ public actor StubModelStore: ModelStore {
         store()
     }
 
+    /// The stub has no files on disk, so nothing is ever half-downloaded.
+    public func partial(optionID: String) -> Int64 { 0 }
+
+    public func discardPartial(optionID: String) {}
+
     private func finish(_ optionID: String) {
         saved.insert(optionID)
         store()

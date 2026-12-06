@@ -26,6 +26,15 @@ nonisolated final class ModelDownloader: DownloadHandle, @unchecked Sendable {
     private var allowsCellular = true
     private var paused = false
     private var cancelled = false
+    /// A failure that the user may retry. Kept separate from `done`, which means "this handle is
+    /// spent": a failed download used to be `done`, so the retry the banner offers was accepted and
+    /// then refused by `resume`'s `!done` guard, and the button did nothing at all.
+    private var failed = false
+    /// Consecutive verification failures for this handle. The first one leaves the bytes alone:
+    /// re-verifying is seconds, and a stale hash in the catalog must not cost another 6.8 GB
+    /// download. The second one drops them, so genuinely corrupt bytes are refetched instead of
+    /// being verified forever.
+    private var badFiles = 0
     private var done = false
     private var lastReport = Date.distantPast
 
@@ -76,8 +85,9 @@ nonisolated final class ModelDownloader: DownloadHandle, @unchecked Sendable {
 
     func resume(allowsCellular: Bool) async {
         let shouldStart: Bool = withLock {
-            guard !done, paused else { return false }
+            guard !done, paused || failed else { return false }
             paused = false
+            failed = false
             self.allowsCellular = allowsCellular
             attempts = 0
             return true
@@ -136,10 +146,29 @@ nonisolated final class ModelDownloader: DownloadHandle, @unchecked Sendable {
             try install()
         } catch is CancellationError {
             // Pause and cancel both land here; the caller already reported the state it wants.
+        } catch let bad as BadFile {
+            trace("download bad file: \(bad.reason)")
+            let repeatOffence: Bool = withLock {
+                failed = true
+                work = nil
+                badFiles += 1
+                guard badFiles > 1 else { return false }
+                badFiles = 0
+                return true
+            }
+            if repeatOffence {
+                // Verified twice and still wrong: the bytes on disk are the problem, not the hash.
+                try? FileManager.default.removeItem(at: partialDir)
+                trace("dropped the partial file; the next attempt downloads")
+            }
+            report(.badFile, force: true)
         } catch {
             trace("download failed: \(error)")
+            withLock {
+                failed = true
+                work = nil
+            }
             report(.failed, force: true)
-            finish()
         }
     }
 
@@ -152,8 +181,11 @@ nonisolated final class ModelDownloader: DownloadHandle, @unchecked Sendable {
         }
 
         var existing = partialSize(for: file)
-        if existing >= file.bytes {
-            // A partial at or past the full size can only be a leftover: start that file over.
+        if existing > file.bytes {
+            // Longer than the model can only be a leftover from a different build. A file of exactly
+            // the right length is left alone: the common case for "downloaded, then killed before it
+            // could be installed" is a complete file, and deleting it there is what made a finished
+            // download start over from zero. Verification decides what happens to it.
             try? FileManager.default.removeItem(at: partial)
             FileManager.default.createFile(atPath: partial.path(percentEncoded: false), contents: nil)
             existing = 0
@@ -221,13 +253,17 @@ nonisolated final class ModelDownloader: DownloadHandle, @unchecked Sendable {
                 group.addTask {
                     var request = URLRequest(url: url, timeoutInterval: 15)
                     request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
-                    guard let (_, response) = try? await session.data(for: request),
+                    // Headers only. `data(for:)` returns once it has read the *whole* body, and a host
+                    // that ignores `Range` answers a one-byte request with every byte of the model —
+                    // measured at 543 MB resident for a 256 MB file, before a byte was refused. This
+                    // returns as soon as the headers arrive, never iterates the body, and the task is
+                    // torn down when the sequence goes out of scope (or when `cancelAll` runs).
+                    guard let (_, response) = try? await session.bytes(for: request),
                           let http = response as? HTTPURLResponse,
                           http.statusCode == 200 || http.statusCode == 206 else { return nil }
                     // A host that cannot state the size cannot be trusted to serve the file, and one
                     // that states a different size is serving something else.
-                    let total: Int64? = http.value(forHTTPHeaderField: "Content-Range")
-                        .flatMap { $0.split(separator: "/").last.flatMap { Int64($0) } }
+                    let total = Self.contentRange(http)?.total
                         ?? http.value(forHTTPHeaderField: "Content-Length").flatMap { Int64($0) }
                     guard let total, total == expected else { return nil }
                     return index
@@ -252,7 +288,14 @@ nonisolated final class ModelDownloader: DownloadHandle, @unchecked Sendable {
             // The host ignored the range request, so the body starts at byte zero.
             try? FileManager.default.removeItem(at: partial)
             offset = 0
-        } else if http.statusCode != 200, http.statusCode != 206 {
+        } else if http.statusCode == 206 {
+            // The bytes are appended at `offset`, so a range that does not start there would splice
+            // two different parts of the file together and only surface as a checksum failure after
+            // the whole download. A different total means the host is serving something else.
+            guard let range = Self.contentRange(http), range.start == existing, range.total == expected else {
+                throw EngineError.network
+            }
+        } else if http.statusCode != 200 {
             throw EngineError.network
         }
 
@@ -284,6 +327,18 @@ nonisolated final class ModelDownloader: DownloadHandle, @unchecked Sendable {
         report(.running, force: true)
         _ = expected
         return offset
+    }
+
+    /// `Content-Range: bytes <start>-<end>/<total>`, which both the probe and the body read.
+    private static func contentRange(_ http: HTTPURLResponse) -> (start: Int64, total: Int64)? {
+        guard let raw = http.value(forHTTPHeaderField: "Content-Range"),
+              raw.hasPrefix("bytes "),
+              let span = raw.split(separator: " ").last else { return nil }
+        let parts = span.split(separator: "/")
+        guard parts.count == 2,
+              let total = Int64(parts[1]),
+              let start = Int64(parts[0].split(separator: "-").first ?? "") else { return nil }
+        return (start, total)
     }
 
     // MARK: Verification
@@ -335,12 +390,23 @@ nonisolated final class ModelDownloader: DownloadHandle, @unchecked Sendable {
     }
 
     /// Streams the file through SHA-256; 640 MB takes about a second on Apple silicon.
+    ///
+    /// The reads run inside an explicit autorelease pool. `FileHandle.read` returns an autoreleased
+    /// `Data`, and without a pool of its own every chunk stays alive until the surrounding task ends:
+    /// hashing then grows the process by the size of the file, byte for byte. Measured on a 1 GB
+    /// file, this loop peaked at 1034 MB; with the pool around it, 9 MB. For a 6.8 GB model that is
+    /// the difference between installing it and being killed by iOS the moment it finishes.
     private func hash(of url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hasher = SHA256()
-        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
-            hasher.update(data: chunk)
+        while true {
+            let finished = try autoreleasepool { () -> Bool in
+                guard let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty else { return true }
+                hasher.update(data: chunk)
+                return false
+            }
+            if finished { break }
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
