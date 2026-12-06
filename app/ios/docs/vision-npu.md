@@ -41,9 +41,10 @@ Implementation:
   | `index_select` in the model | 122 ms | 177 ms | accelerator rejected |
 
   Uploading the rows costs nothing measurable (105.3 against 105.0), so the extra 2.4 MB per
-  call is cheaper than the gather. The cache holds two grids — every tile of one image shares
-  one, so two covers an image change — rather than a growing map, since each entry is about
-  4.7 MB.
+  call is cheaper than the gather. The cache is bounded by **bytes rather than by count**
+  (16 MB, about eight typical grids, since one is 1024 x 1152 floats = 4.7 MB): the budget is
+  what actually matters and it scales with the model, and a miss costs one gather plus a
+  memcpy per patch, far below an encode.
 - `clip_image_u8`/`clip_image_f32` gained `src_nx`/`src_ny`, the size before cropping, so
   the positions follow the real grid rather than the cropped tensor.
 - `clip_hparams::fixed_slice_grid` (`clip-model.h`), 0 = leave the grid to the model, set

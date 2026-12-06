@@ -3475,11 +3475,15 @@ bool clip_image_encode(struct clip_ctx * ctx, const int n_threads, clip_image_f3
 //
 // Returns nullptr if the projector has no position table, in which case the caller falls back.
 static const float * coreml_position_rows(clip_ctx * ctx, int capacity, int grid_w, int grid_h) {
-    // Two entries, not a growing map: every tile of one image shares a grid, so a second
-    // entry is only there because the previous image may have had a different one. Each set
-    // of rows is n_patches * dim floats, about 4.7 MB at 1024 and 1152, so an unbounded cache
-    // would quietly hold tens of megabytes.
+    // Bounded by bytes, not by count: one set of rows is n_patches * dim floats, so the budget
+    // is what actually matters and it scales with the model. 16 MB holds eight typical grids
+    // (1024 x 1152 floats is 4.7 MB) which covers the handful of aspect ratios a session sees
+    // before it starts evicting; the cost of a miss is one gather over a 70x70 table plus a
+    // memcpy per patch, far below an encode.
+    constexpr size_t kBudgetBytes = 16u * 1024u * 1024u;
     static thread_local std::deque<std::pair<int, std::vector<float>>> cache;
+    static thread_local size_t cache_bytes = 0;
+
     if (ctx->model.position_embeddings == nullptr || grid_w <= 0 || grid_h <= 0) {
         return nullptr;
     }
@@ -3514,8 +3518,11 @@ static const float * coreml_position_rows(clip_ctx * ctx, int capacity, int grid
                         (size_t) dim * sizeof(float));
         }
     }
+    const size_t entry_bytes = rows.size() * sizeof(float);
     cache.emplace_back(key, std::move(rows));
-    if (cache.size() > 2) {
+    cache_bytes += entry_bytes;
+    while (cache.size() > 1 && cache_bytes > kBudgetBytes) {
+        cache_bytes -= cache.front().second.size() * sizeof(float);
         cache.pop_front();
     }
     return cache.back().second.data();
