@@ -77,13 +77,18 @@ void clip_coreml_closeModel(const void * model);
 /// success.
 /// Encodes one tile.
 ///
-/// `pos_idx` holds `clip_coreml_patch_capacity` entries: the row of the 70x70 position table
-/// each strip slot takes. Positions are `bucket = floor(70 * i / side)` per axis, so they
-/// follow the patch grid the tile was cut from. Passing them rather than baking one grid is
-/// what lets the encoder accept the UHD path's arbitrary aspect ratios; the strip itself is
-/// always the fixed 32x32 the model was built for.
+/// `pos` holds `clip_coreml_patch_capacity * clip_coreml_pos_dim` floats: the gathered
+/// position rows for this tile, one per strip slot. Positions are
+/// `bucket = floor(70 * i / side)` per axis, so they follow the patch grid the tile was cut
+/// from rather than the fixed strip it was packed into.
+///
+/// They are computed on the host and passed in, rather than gathered inside the model. Both
+/// give the same answer, but an `index_select` in the graph stops CoreML from scheduling the
+/// model on the Neural Engine: measured on the full tower, 105 ms on the accelerator with
+/// the rows supplied against 177 ms when the model gathered them — worse than the 122 ms the
+/// same graph takes on the CPU alone. The upload costs nothing measurable.
 int clip_coreml_encode(const void * model, const float * buf, int nx, int ny,
-                       const int32_t * pos_idx, float * vec);
+                       const float * pos, float * vec);
 
 /// Number of patches the loaded model was exported for, and the token count it emits.
 /// Lets the caller decide whether the image fits before paying for a padded run.
@@ -93,6 +98,9 @@ int clip_coreml_output_tokens(const void * model);
 /// Width of the embedding the model emits. Must match the projector's, or the caller's
 /// output buffer is the wrong size.
 int clip_coreml_embed_dim(const void * model);
+
+/// Width of the position rows the model expects: the ViT width, which is not .
+int clip_coreml_pos_dim(const void * model);
 
 #if __cplusplus
 }

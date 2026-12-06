@@ -17,6 +17,9 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstring>
+#include <deque>
+#include <unordered_map>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -3460,6 +3463,65 @@ bool clip_image_encode(struct clip_ctx * ctx, const int n_threads, clip_image_f3
     return clip_image_batch_encode(ctx, n_threads, &imgs, vec);
 }
 
+#if defined(ENABLE_COREML)
+// Gathered position rows for one grid, cached.
+//
+// The rows are `bucket = floor(70 * i / side)` along each axis, so they depend only on the
+// tile's patch grid and there are only a handful of grids in practice. Gathering them on the
+// host and caching the result keeps the gather out of the CoreML graph, where it costs the
+// Neural Engine: an `index_select` in the model made the full tower slower on the accelerator
+// (177 ms) than on the CPU (122 ms), while supplying the rows measures 105 ms, the same as
+// folding a single grid in as a constant.
+//
+// Returns nullptr if the projector has no position table, in which case the caller falls back.
+static const float * coreml_position_rows(clip_ctx * ctx, int capacity, int grid_w, int grid_h) {
+    // Two entries, not a growing map: every tile of one image shares a grid, so a second
+    // entry is only there because the previous image may have had a different one. Each set
+    // of rows is n_patches * dim floats, about 4.7 MB at 1024 and 1152, so an unbounded cache
+    // would quietly hold tens of megabytes.
+    static thread_local std::deque<std::pair<int, std::vector<float>>> cache;
+    if (ctx->model.position_embeddings == nullptr || grid_w <= 0 || grid_h <= 0) {
+        return nullptr;
+    }
+    const int key = (grid_w << 8) | grid_h;
+    for (const auto & entry : cache) {
+        if (entry.first == key) {
+            return entry.second.data();
+        }
+    }
+
+    const int nps = (int) std::lround(std::sqrt((double) ctx->model.position_embeddings->ne[1]));
+    const int dim = (int) ctx->model.position_embeddings->ne[0];
+    if (nps * nps != (int) ctx->model.position_embeddings->ne[1]) {
+        return nullptr;
+    }
+    // the table lives in ggml; pull it once and index it on the host
+    std::vector<float> table((size_t) dim * nps * nps);
+    ggml_backend_tensor_get(ctx->model.position_embeddings, table.data(), 0,
+                            ggml_nbytes(ctx->model.position_embeddings));
+
+    const int side = (int) std::lround(std::sqrt((double) capacity));
+    std::vector<float> rows((size_t) capacity * dim, 0.0f);
+    for (int y = 0; y < side; ++y) {
+        for (int x = 0; x < side; ++x) {
+            if (x >= grid_w || y >= grid_h) {
+                continue; // cropped away, never read
+            }
+            const int bh = (int) std::floor((double) nps * y / grid_h);
+            const int bw = (int) std::floor((double) nps * x / grid_w);
+            std::memcpy(&rows[(size_t) (y * side + x) * dim],
+                        &table[(size_t) (bh * nps + bw) * dim],
+                        (size_t) dim * sizeof(float));
+        }
+    }
+    cache.emplace_back(key, std::move(rows));
+    if (cache.size() > 2) {
+        cache.pop_front();
+    }
+    return cache.back().second.data();
+}
+#endif
+
 bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_image_f32_batch * imgs_c_ptr, float * vec) {
     const clip_image_f32_batch & imgs = *imgs_c_ptr;
     int batch_size = imgs.entries.size();
@@ -3492,27 +3554,15 @@ bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_ima
         // past its end.
         const bool width_ok = clip_coreml_embed_dim(ctx->coreml_model) == clip_n_mmproj_embd(ctx);
         if (patches == capacity && model_tokens == expect_tokens && width_ok) {
-            // Positions come from the grid the tile was cut from, which the preprocessor
+            // Positions follow the grid the tile was cut from, which the preprocessor
             // recorded before cropping it to the encoder's fixed strip.
             const int src_w = img->src_nx > 0 ? img->src_nx : img->nx;
             const int src_h = img->src_ny > 0 ? img->src_ny : img->ny;
             const int grid_w = src_w / ctx->model.hparams.patch_size;
             const int grid_h = src_h / ctx->model.hparams.patch_size;
-            const int side = (int) std::lround(std::sqrt((double) capacity));
-            const int nps = 70; // the table's rows per side, see the GGUF's position_embd
-            std::vector<int32_t> pos_idx(capacity, 0);
-            for (int y = 0; y < side; ++y) {
-                for (int x = 0; x < side; ++x) {
-                    if (x >= grid_w || y >= grid_h) {
-                        continue; // cropped away: never read, position value irrelevant
-                    }
-                    const int bh = grid_h > 0 ? (int) std::floor(70.0 * y / grid_h) : 0;
-                    const int bw = grid_w > 0 ? (int) std::floor(70.0 * x / grid_w) : 0;
-                    pos_idx[y * side + x] = bh * nps + bw;
-                }
-            }
-            if (clip_coreml_encode(ctx->coreml_model, img->buf.data(), img->nx, img->ny,
-                                   pos_idx.data(), vec) == 0) {
+            const float * pos = coreml_position_rows(ctx, capacity, grid_w, grid_h);
+            if (pos && clip_coreml_encode(ctx->coreml_model, img->buf.data(), img->nx, img->ny,
+                                          pos, vec) == 0) {
                 return true;
             }
             LOG_WRN("%s: CoreML encode failed, falling back to ggml\n", __func__);

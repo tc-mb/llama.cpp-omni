@@ -27,19 +27,35 @@ patch columns and rows is enough. Retained tokens are then the leading
 
 Implementation:
 
-- `clip_coreml_encode` takes `const int32_t * pos_idx`; the model gained a `pos_idx` input
-  and gathers `pos_table.index_select(0, pos_idx)` at run time. An `index_select` on an
-  integer input *does* lower to CoreML — verified — unlike the symbolic-integer case that
-  made the reference impossible to convert at all. Cost is 4 KB per call rather than the
-  2.4 MB the gathered rows would need.
+- `clip_coreml_encode` takes `const float * pos`: the gathered rows, one per strip slot.
+  They are gathered **on the host** and cached per grid, not inside the model.
+
+  The in-model version works numerically but is not shippable. An `index_select` on an
+  integer input does lower to CoreML, yet it stops the compiler from scheduling the model on
+  the Neural Engine, and the full tower ends up slower there than on the CPU alone:
+
+  | position delivery | CPU_ONLY | CPU_and_NE | |
+  |---|---|---|---|
+  | baked constant (one grid) | 121 ms | **105 ms** | accelerator used |
+  | host gathers, passed in | 122 ms | **105 ms** | accelerator used |
+  | `index_select` in the model | 122 ms | 177 ms | accelerator rejected |
+
+  Uploading the rows costs nothing measurable (105.3 against 105.0), so the extra 2.4 MB per
+  call is cheaper than the gather. The cache holds two grids — every tile of one image shares
+  one, so two covers an image change — rather than a growing map, since each entry is about
+  4.7 MB.
 - `clip_image_u8`/`clip_image_f32` gained `src_nx`/`src_ny`, the size before cropping, so
   the positions follow the real grid rather than the cropped tensor.
 - `clip_hparams::fixed_slice_grid` (`clip-model.h`), 0 = leave the grid to the model, set
   from the encoder's own patch capacity when it loads so the two cannot disagree.
 - `slice_image` (`mtmd-image.cpp`) does the crop and pad.
-- `clip.cpp` builds `pos_idx` and also checks the encoder's **width** against the
+- `clip.cpp` gathers the rows and also checks the encoder's **width** against the
   projector's: the 1B and 35B final mergers emit 1024 and 2048 respectively, and writing one
   into a buffer sized for the other would run past its end. That check was missing before.
+- The bridge takes the position width from the model's own `pos` input rather than reusing
+  the output width. They differ — positions are as wide as the ViT (1152), the output as wide
+  as the LLM embedding (1024 or 2048) — and mixing them up made every encode fail and fall
+  back to ggml, silently.
 
 Verified:
 

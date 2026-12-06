@@ -42,6 +42,7 @@ struct ane_ctx {
     int    n_patches;        // patch_h * patch_w the model was exported for
     int    n_tokens;         // output tokens
     int    embed_dim;        // output width
+    int    pos_dim = 0;      // width of the position input (the ViT width, not embed_dim)
     /// Element type the model was exported with. The Neural Engine wants half precision, and
     /// CoreML does **not** convert for you: handing it a float32 array where it
     /// declared float16 yields a prediction full of zeros rather than an error, which
@@ -79,6 +80,13 @@ bool parse_shapes(ane_ctx * ctx) {
     ctx->front.assign(strip_count, 0.0f);
     if (ctx->half) {
         ctx->half_strip.assign(strip_count, (_Float16) 0);
+    }
+
+    if (MLFeatureDescription * pdesc = desc.inputDescriptionsByName[@"pos"]) {
+        NSArray<NSNumber *> * pshape = pdesc.multiArrayConstraint.shape;
+        if (pshape.count == 3) {
+            ctx->pos_dim = pshape[2].intValue;
+        }
     }
 
     MLFeatureDescription * out = desc.outputDescriptionsByName[@"output"];
@@ -164,8 +172,8 @@ const void * clip_coreml_loadModel_units(const char * model_path, int units) {
         return nullptr;
     }
 
-    fprintf(stderr, "[ane] loaded %s: patch=%d patches=%d tokens=%d embed=%d %s\n",
-            model_path, ctx->patch, ctx->n_patches, ctx->n_tokens, ctx->embed_dim,
+    fprintf(stderr, "[ane] loaded %s: patch=%d patches=%d tokens=%d embed=%d pos=%d %s\n",
+            model_path, ctx->patch, ctx->n_patches, ctx->n_tokens, ctx->embed_dim, ctx->pos_dim,
             ctx->half ? "f16" : "f32");
     return ctx;
 }
@@ -210,7 +218,7 @@ static void pack_strip(ane_ctx * ctx, const float * buf, int nx, int ny) {
 }
 
 int clip_coreml_encode(const void * model, const float * buf, int nx, int ny,
-                       const int32_t * pos_idx, float * vec) {
+                       const float * pos, float * vec) {
     auto * ctx = (ane_ctx *) model;
     if (ctx == nullptr || buf == nullptr || vec == nullptr) {
         return -1;
@@ -255,21 +263,23 @@ int clip_coreml_encode(const void * model, const float * buf, int nx, int ny,
         return -3;
     }
 
-    // Position rows: one int per strip slot, supplied by the caller because they follow the
-    // grid the tile came from rather than the fixed strip it was packed into.
-    MLMultiArray * pos = [[MLMultiArray alloc] initWithDataPointer:(void *) pos_idx
-                                                             shape:@[@(ctx->n_patches)]
-                                                          dataType:MLMultiArrayDataTypeInt32
-                                                           strides:@[@1]
-                                                       deallocator:nil
-                                                             error:&err];
-    if (pos == nil) {
-        fprintf(stderr, "[ane] pos_idx array: %s\n", err.localizedDescription.UTF8String);
+    // Position rows, gathered on the host: they follow the grid the tile came from rather
+    // than the fixed strip it was packed into, and doing the gather here keeps the graph
+    // schedulable on the accelerator (see clip_coreml.h).
+    MLMultiArray * pos_arr = [[MLMultiArray alloc] initWithDataPointer:(void *) pos
+                                                                shape:@[@1, @(ctx->n_patches), @(ctx->pos_dim)]
+                                                             dataType:MLMultiArrayDataTypeFloat32
+                                                              strides:@[@((long) ctx->n_patches * ctx->pos_dim),
+                                                                        @(ctx->pos_dim), @1]
+                                                          deallocator:nil
+                                                                error:&err];
+    if (pos_arr == nil) {
+        fprintf(stderr, "[ane] pos array: %s\n", err.localizedDescription.UTF8String);
         return -7;
     }
 
     MLDictionaryFeatureProvider * input =
-        [[MLDictionaryFeatureProvider alloc] initWithDictionary:@{@"pixels": in, @"pos_idx": pos}
+        [[MLDictionaryFeatureProvider alloc] initWithDictionary:@{@"pixels": in, @"pos": pos_arr}
                                                           error:&err];
     if (input == nil) {
         fprintf(stderr, "[ane] feature provider: %s\n", err.localizedDescription.UTF8String);
@@ -307,6 +317,11 @@ int clip_coreml_encode(const void * model, const float * buf, int nx, int ny,
 int clip_coreml_patch_capacity(const void * model) {
     auto * ctx = (ane_ctx *) model;
     return ctx == nullptr ? 0 : ctx->n_patches;
+}
+
+int clip_coreml_pos_dim(const void * model) {
+    auto * ctx = (const ane_ctx *) model;
+    return ctx == nullptr ? 0 : ctx->pos_dim;
 }
 
 int clip_coreml_embed_dim(const void * model) {

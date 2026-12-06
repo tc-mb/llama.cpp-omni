@@ -115,6 +115,7 @@ FLAGS=()
 [[ "${PRECISION}" == "f32" ]] && FLAGS+=(--f32)
 "${PYTHON}" "${EXPORTER}" \
     --mmproj "${MODEL_DIR}" \
+    --pos-mode input \
     --out "${WORK}/${NAME}.mlpackage" \
     --side "${SIDE}" \
     "${FLAGS[@]+"${FLAGS[@]}"}"
