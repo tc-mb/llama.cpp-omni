@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <vector>
 
 //
@@ -725,9 +726,12 @@ mtmd_image_preprocessor_llava_uhd::slice_instructions mtmd_image_preprocessor_ll
 std::vector<clip_image_u8_ptr> mtmd_image_preprocessor_llava_uhd::slice_image(const clip_image_u8 & img, const mtmd_image_preprocessor_llava_uhd::slice_instructions & inst, bool overview_first) {
     std::vector<clip_image_u8_ptr> output;
 
-    // With a fixed grid, every tile has to come out the same shape: a compiled model bakes its
-    // input. Letterboxing (fit, then pad with zeros) keeps the aspect ratio, unlike stretching,
-    // and costs only the padding margin. See `fixed_slice_grid`.
+    // With a fixed grid every tile has to come out the same shape, because a compiled model
+    // bakes its input. Crop and pad at native scale rather than resizing: a resize would
+    // shrink the whole tile to fit, throwing away a quarter of the pixels, while cropping
+    // keeps the rest at the resolution it was captured at. Overflow past the fixed side is
+    // clipped (the tail of a wide tile), the remainder is filled with mid grey, which is
+    // zero after the model's mean/std of 0.5. See `fixed_slice_grid`.
     const int fixed_side = hparams.fixed_slice_grid > 0
         ? hparams.fixed_slice_grid * hparams.patch_size
         : 0;
@@ -735,10 +739,19 @@ std::vector<clip_image_u8_ptr> mtmd_image_preprocessor_llava_uhd::slice_image(co
         if (fixed_side == 0 || (tile->nx == fixed_side && tile->ny == fixed_side)) {
             return;
         }
-        clip_image_u8_ptr fixed_tile(clip_image_u8_init());
-        img_tool::resize(*tile, *fixed_tile, {fixed_side, fixed_side},
-                         hparams.image_resize_algo_rf, PAD_CEIL, {0, 0, 0});
-        tile = std::move(fixed_tile);
+        clip_image_u8_ptr out(clip_image_u8_init());
+        out->nx = fixed_side;
+        out->ny = fixed_side;
+        // mid grey is 0.0 in the model's [-1, 1] space, so padding contributes nothing
+        out->buf.assign((size_t) 3 * fixed_side * fixed_side, 127);
+        const int copy_w = std::min(tile->nx, fixed_side);
+        const int copy_h = std::min(tile->ny, fixed_side);
+        for (int y = 0; y < copy_h; ++y) {
+            std::memcpy(&out->buf[3 * (size_t) y * fixed_side],
+                        &tile->buf[3 * (size_t) y * tile->nx],
+                        3 * (size_t) copy_w);
+        }
+        tile = std::move(out);
     };
 
     // resize to overview size
