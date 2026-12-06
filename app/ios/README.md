@@ -584,8 +584,10 @@ import notice that lives in `en.lproj/Localizable.stringsdict`.
   (`Place`, `PlaceMark`, the address/token fields, 运行位置), the iCloud backup path
   (`BackupService`, 备份 and 联网记录) and the offline switch that gated them are deleted rather
   than hidden behind a flag: none of it was ever connected, and a dead seam is a thing to
-  maintain. `PrivacyStatement` now has exactly one case, `onDevice`. Conversations are still
-  excluded from the *system* backup, so they never reach iCloud behind the user's back.
+  maintain. `PrivacyStatement` now has exactly one case, `onDevice`. There is no custom backup code
+  either: the conversations and their attachments are left to the *system* backup, and the model
+  folder is marked as excluded, so a restore brings the chats back without dragging tens of
+  gigabytes of weights through iCloud. See `AppPaths.excludeFromBackup`.
 - **思考模式 is off.** The engine can open a real `<think>` block (`GenerateRequest.thinking`)
   and streams it as `.reasoning`, and the thread can draw a collapsible trace, but the shipped
   MiniCPM-V GGUFs close the think block in their own template, so the model never emits

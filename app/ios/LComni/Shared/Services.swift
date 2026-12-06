@@ -11,7 +11,8 @@ enum Files {
     /// needs 1344, so anything past 1600 is memory spent on pixels nothing will see.
     static let maxImageEdge: CGFloat = 1600
 
-    /// Copies into the app's own folder, which the system backup skips.
+    /// Copies into the app's own folder, beside the conversations. Attachments are part of a chat, so
+    /// they travel with it in the backup; only the model weights are excluded.
     static func store(data: Data, name: String, kind: Attachment.Kind) throws -> Attachment {
         try FileManager.default.createDirectory(at: AppPaths.attachments, withIntermediateDirectories: true)
         let stored = "\(UUID().uuidString)-\(name)"
