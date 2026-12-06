@@ -87,9 +87,21 @@ Done end to end, not just on the local file:
 
 So the bytes survive the round trip through the hub unchanged.
 
-**Not yet verified: extraction on a device.** `aa` is a macOS command; on iOS the app needs
-the `AppleArchive` framework to decode the same stream. The archive format is the same, but
-that decode path has not been run yet.
+4. **Device-side decode**, through the `AppleArchive` framework rather than `aa`: 8 entries in
+   0.7 s, `diff -r` against the original identical. This was the only step that could have
+   failed silently between macOS and iOS, so it is worth having run.
+
+**Device timings, 853x640 and 480x640**, one tile (the burn test times a single chunk):
+
+```
+overview + slices all on the encoder, no "encode failed" line
+landscape  54.2 / 54.4 / 54.4 / 54.2 / 54.3 ms   mean 56.6 (first round 65.8 is warm-up)
+portrait   54.8 / 54.7 / 54.1 / 54.5 ms           mean 59.2 (77.9 warm-up)
+```
+
+That is the same 54 ms the encoder ran at before positions were supplied, so keeping the real
+patch grid costs nothing on the phone — while on the Mac the same change moved the in-model
+gather to 177 ms, which is why it was worth doing on the host.
 
 ## Left to do
 
