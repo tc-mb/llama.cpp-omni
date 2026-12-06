@@ -98,6 +98,16 @@ struct mtmd_context_params {
     // callback function passed over to mtmd proper
     ggml_backend_sched_eval_callback cb_eval;
     void * cb_eval_user_data;
+
+    // Path to a compiled CoreML vision encoder for the Apple Neural Engine
+    // (.mlmodelc, or a .mlpackage that is compiled on first use). Null disables the
+    // accelerator; a model that fails to load also falls back to the ggml graph, so
+    // this is never a hard dependency. Ignored by builds without ENABLE_COREML.
+    const char * coreml_model_path;
+    // Which compute units that encoder may use: 0 = Neural Engine, 1 = GPU, 2 = let
+    // CoreML decide. The Neural Engine leaves the GPU free for the LLM but is measurably
+    // less accurate than the GPU here; see `clip_coreml_units` in clip_coreml.h.
+    int coreml_compute_units;
 };
 
 MTMD_API const char * mtmd_default_marker(void);

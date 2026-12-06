@@ -9,6 +9,54 @@ import llama
 /// One model at a time. `load` frees the previous one first, `generate` clears the KV cache and
 /// rebuilds the prompt from the request history, so no state leaks between turns.
 actor LlamaEngine: Engine, ContextSizedEngine {
+    /// Heap copy of the CoreML model path. `mtmd_context_params.coreml_model_path` is a
+    /// `const char *` the context keeps, so a Swift `String`'s temporary buffer would
+    /// dangle the moment the function that produced it returned.
+    private var coremlPath: UnsafeMutablePointer<CChar>?
+
+    /// Name of the compiled CoreML encoder shipped in the bundle. Absent or unloadable,
+    /// the vision tower simply runs on the ggml graph.
+    static let coremlModelName = "MiniCPMV47Vision"
+
+    /// Which compute units the encoder may use; values are `clip_coreml_units` in
+    /// `tools/mtmd/clip_coreml/clip_coreml.h`: 0 = Neural Engine, 1 = GPU, 2 = let CoreML
+    /// place each op.
+    ///
+    /// The Neural Engine is the reason this encoder exists — it leaves the GPU to the LLM
+    /// — but it is the less accurate of the two on the same weights. CoreML fuses each
+    /// projection with the activation after it into one kernel that accumulates in fp16,
+    /// which measured 3.7% relative error against 0.28% on the GPU. That is not tunable
+    /// from the graph: rewriting the activation, chunking the projection, expressing it
+    /// as a 1x1 convolution and inserting barriers between them all reproduce it exactly.
+    ///
+    /// Use the GPU when a frame is encoded once and accuracy matters more than keeping
+    /// the GPU free; use the Neural Engine when frames are encoded continuously while the
+    /// LLM is generating. Which of those wins on a phone is a measurement, so the choice
+    /// is a launch argument, next to `-vision-burn`:
+    ///
+    ///   -vision-ne     the default; `-vision-ane` is accepted as the old spelling
+    ///   -vision-gpu
+    ///   -vision-auto
+    static func visionComputeUnits(arguments: [String] = ProcessInfo.processInfo.arguments) -> Int32 {
+        if arguments.contains("-vision-gpu") { return 1 }
+        if arguments.contains("-vision-auto") { return 2 }
+        return 0
+    }
+
+    /// Where the compiled encoder lives, if this build shipped one.
+    ///
+    /// `url(forResource:withExtension:)` is not reliable for a `.mlmodelc`: it is a
+    /// directory bundle, and the lookup sometimes only resolves real files. Falling back
+    /// to the resource path keeps the accelerator working instead of silently vanishing.
+    static func coremlModelURL() -> URL? {
+        if let url = Bundle.main.url(forResource: coremlModelName, withExtension: "mlmodelc") {
+            return url
+        }
+        guard let root = Bundle.main.resourceURL else { return nil }
+        let candidate = root.appendingPathComponent("\(coremlModelName).mlmodelc", isDirectory: true)
+        return FileManager.default.fileExists(atPath: candidate.path(percentEncoded: false)) ? candidate : nil
+    }
+
     private let store: LocalModelStore
     private var contextLength: UInt32
     private let threads: Int32
@@ -360,6 +408,20 @@ actor LlamaEngine: Engine, ContextSizedEngine {
             vparams.n_threads = threads
             vparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO
             vparams.warmup = true
+            // The CoreML encoder covers the whole visual tower, so it only makes sense with
+            // the projector it was exported for. `clip.cpp` checks the projection type
+            // itself; the bundle lookup decides whether one is shipped at all.
+            // `-no-coreml`: leave the encoder off so the tower runs on the ggml graph. That is
+            // the baseline the CoreML path is measured against, and the only way to price the
+            // two on the same device with the same image.
+            if let url = Self.coremlModelURL(),
+               !ProcessInfo.processInfo.arguments.contains("-no-coreml") {
+                coremlPath = strdup(url.path(percentEncoded: false))
+                vparams.coreml_model_path = UnsafePointer(coremlPath)
+                let units = Self.visionComputeUnits()
+                vparams.coreml_compute_units = units
+                diagnostics("vision CoreML model: \(url.lastPathComponent), compute units \(units)")
+            }
             if let vision = mtmd_init_from_file(mmprojPath, model, vparams) {
                 self.vision = vision
             } else {
@@ -395,6 +457,71 @@ actor LlamaEngine: Engine, ContextSizedEngine {
             let task = Task { await self.run(request, into: continuation) }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    /// `-vision-burn N`: time `mtmd_encode_chunk` alone, with no LLM decode in the loop.
+    ///
+    /// The vision tower and the text model share one GPU, so a mixed run cannot say which of the two
+    /// costs what. Encoding one image repeatedly isolates the ViT: no prefill, no decode, no KV
+    /// writes — just the ViT graph, which is exactly the part the CoreML path would replace.
+    func visionEncodeRounds(image: URL, rounds: Int, highDetail: Bool) async throws -> [Double] {
+        guard let vision else {
+            diagnostics("vision burn: no mtmd context (mmproj not loaded)")
+            throw EngineError.unavailable
+        }
+        mtmd_set_image_max_slice_nums(vision, highDetail ? 9 : 1)
+        // A preceding prefill releases the tower to give the memory back to the expert window, so
+        // the weights have to come back before the ViT can be timed.
+        if !mtmd_vision_loaded(vision) {
+            diagnostics("vision burn: reloading the vision tower")
+            guard mtmd_vision_reload(vision) else {
+                diagnostics("vision burn: mtmd_vision_reload failed")
+                throw EngineError.unavailable
+            }
+        }
+        guard let bitmap = mtmd_helper_bitmap_init_from_file(vision, image.path(percentEncoded: false)) else {
+            diagnostics("vision burn: bitmap failed for \(image.lastPathComponent)")
+            throw EngineError.unreadableImage
+        }
+        defer { mtmd_bitmap_free(bitmap) }
+
+        let chunks = mtmd_input_chunks_init()
+        defer { mtmd_input_chunks_free(chunks) }
+        // `mtmd_tokenize` splits the text on the context's media marker, so the marker in the prompt
+        // has to be exactly that string. It also keeps the `const char *` past the call, so the
+        // buffer has to stay alive across `mtmd_tokenize` — a bare Swift `String` would dangle and
+        // the split would see an empty text (parts.size()==0 overflows to (size_t)-1 upstream).
+        let marker = mtmd_default_marker().map { String(cString: $0) } ?? "<__media__>"
+        var bmp: OpaquePointer? = bitmap
+        let rc: Int32 = marker.withCString { cText in
+            var input = mtmd_input_text(text: cText, add_special: true, parse_special: true)
+            return withUnsafeMutablePointer(to: &bmp) { ptr in
+                mtmd_tokenize(vision, chunks, &input, ptr, 1)
+            }
+        }
+        guard rc == 0 else {
+            diagnostics("vision burn: mtmd_tokenize rc=\(rc) marker=\(marker)")
+            throw EngineError.unavailable
+        }
+
+        guard let imageChunk = (0..<mtmd_input_chunks_size(chunks)).lazy
+            .map({ mtmd_input_chunks_get(chunks, $0) })
+            .first(where: { $0 != nil && mtmd_input_chunk_get_type($0) == MTMD_INPUT_CHUNK_TYPE_IMAGE })
+        else { throw EngineError.unreadableImage }
+
+        let nTokens = mtmd_input_chunk_get_n_tokens(imageChunk)
+        diagnostics("vision burn: \(rounds) rounds, image tokens=\(nTokens)")
+
+        var samples: [Double] = []
+        for round in 1...rounds {
+            let start = ContinuousClock.now
+            let e = mtmd_encode_chunk(vision, imageChunk)
+            let ms = Double((ContinuousClock.now - start).components.attoseconds) / 1e15
+            guard e == 0 else { throw EngineError.unavailable }
+            samples.append(ms)
+            diagnostics(String(format: "vision encode %2d %.1f ms", round, ms))
+        }
+        return samples
     }
 
     // MARK: Generation

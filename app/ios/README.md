@@ -767,6 +767,99 @@ Two separate settings, because wanting English answers and a Chinese interface i
   follows whatever the interface is in. The instruction is written in Chinese regardless: the model
   follows a Chinese instruction in any language, and that leaves one wording to maintain.
 
+## The vision tower on the Neural Engine
+
+The vision encoder can run through CoreML on the Neural Engine instead of on the GPU.
+It is optional at every level — no model file, a model for a different projector, or a
+CoreML failure all fall back to the ggml graph, which is always correct.
+
+`scripts/build-vision-coreml.sh` builds `LComni/VisionCoreML/MiniCPMV47Vision.mlmodelc`
+from the HF weights. The folder is gitignored: it is about 1 GB and derived.
+
+**What is inside the model.** The whole visual tower — patch embedding, the 27 SigLIP
+layers, the window-attention merger and the final projection — so one CoreML call
+replaces the entire ggml vision graph.
+
+```
+in   pixels [1, 3, 14, 14*1024]   the patch strip, scaled to [-1, 1]
+out  output [1, 64, 2048]         image embeddings, ready for the LLM
+```
+
+Only the pixel input crosses the boundary. Position ids, window indices and the 4→1
+merging are all inside the model, which is why the caller needs to know nothing about
+the architecture — and why a new backbone means a new model file, not a new code path.
+
+**Where the split is.** `clip_coreml/clip_coreml.mm` packs pixels into the strip and
+calls CoreML; `clip.cpp` hooks it at the top of `clip_image_batch_encode`, exactly where
+the QNN/Hexagon path hooks in. Both accelerators share that shape: return non-zero and
+the ggml graph runs instead.
+
+**Fixed grid.** `patch_h * patch_w` is baked into the model, so a picture with fewer
+patches is zero-padded and a larger one truncated. That is the price of a fixed input
+shape, and it is the same trade the earlier LCO CoreML models made.
+
+**Float16, and how to tell whether the Neural Engine is really being used.** fp32 never
+reaches it: CoreML leaves a float32 graph on the CPU rather than convert it, so
+`CPU_AND_NE` and `CPU_ONLY` time identically (121 ms vs 122 ms). Any fp32 export is a CPU
+encoder, whatever it is called. With fp16 the same graph runs in 105 ms — faster than
+the CPU, which is the evidence that it is on the accelerator.
+
+That comparison is the only reliable check on macOS. `MLComputePlan` is not: it reports
+"unknown" for about 60% of a program's ops and CPU for most of the rest, including for
+graphs that demonstrably run on the Neural Engine.
+
+**On a device.** An iPhone 18 Pro Max encodes the full tower in 54 ms/frame on the
+Neural Engine, against 124 ms for the ggml graph on its GPU, at roughly the same power
+draw (34 vs 36.5 %/hr including the display) — so about 2.4x less energy per image, and
+the GPU stays free for the LLM. For a single image the energy is tiny either way (about
+0.34 J, a third of one decoded token); the difference only matters when frames are
+encoded back to back.
+
+**Accuracy.** The Neural Engine path is the less accurate one, 3.7% relative L2 error
+against 0.28% on the GPU, while quantising the input to 8 bits — which the phone does
+anyway — moves the embedding by only 0.65%. The cause is specific: CoreML fuses each
+projection with the activation after it into one kernel that accumulates in fp16. The
+projection alone and the activation alone are both as accurate as the GPU; the pair is
+26x worse, and stays that way if the activation is rewritten, the projection is chunked
+or written as a 1x1 convolution, or a barrier is inserted between them.
+
+`mtmd_context_params.coreml_compute_units` picks the path (`clip_coreml_units` in
+`clip_coreml.h`). In the app it is a launch argument:
+
+| Argument | Units | Meaning |
+|---|---|---|
+| `-vision-ne` (default) | Neural Engine + CPU | least GPU contention, least accurate |
+| `-vision-gpu` | GPU + CPU | most accurate; currently crashes on device, see below |
+| `-vision-auto` | all | CoreML places each op (it picks the Neural Engine here) |
+
+**Known issue.** `-vision-gpu` returns a SIGSEGV on the second prediction on a device.
+The first succeeds (237 ms), so the model and shape are fine; the likely cause is the
+bridge's zero-copy `MLMultiArray`, whose buffer a GPU-executed model does not read
+synchronously. To price the GPU path meanwhile, run the ggml graph with `-no-coreml`.
+
+**Why the reference implementation cannot be exported directly.** It reorders tokens
+into window-major order with `index_select`, using indices computed from the patch grid
+at run time; coremltools needs compile-time indices and fails lowering the dependent
+integer arithmetic.
+
+The window attention is the other half of it. `vit_merger` is 2x2 window attention,
+which the reference runs as one short sequence per window. Run that way it is 256
+batches of 16 heads of 4x4 matrices, and CoreML cannot schedule it: on a 7-layer slice
+it cost 642 ms against 80 ms for the same maths expressed as one masked full-length
+sequence, with identical CPU time. Expressed as a block-diagonal mask the two are
+bit-identical on the real weights, and the whole tower drops from 995 ms to 105 ms.
+`export_v47_ane.py` in the CoreML workspace does both and verifies against
+`transformers` before saving.
+
+**Verify it is actually in use.** The first vision encode logs
+
+```
+clip_init: CoreML vision encoder: 1024 patches -> 64 tokens
+```
+
+and every encode after that goes through CoreML. Without a model the line is absent and
+the ggml graph runs.
+
 ## Reading images
 
 **高清细节** (设置 → 生成与性能) is the only thing that controls image resolution, and it is a slice

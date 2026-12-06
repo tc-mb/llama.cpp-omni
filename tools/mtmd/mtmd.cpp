@@ -152,6 +152,8 @@ mtmd_context_params mtmd_context_params_default() {
         /* image_max_slice_nums */ -1,
         /* cb_eval           */ nullptr,
         /* cb_eval_user_data */ nullptr,
+        /* coreml_model_path */ nullptr,
+        /* coreml_compute_units */ 0,
     };
     return params;
 }
@@ -302,6 +304,10 @@ struct mtmd_context {
             /* cb_eval           */ ms_load_params.cb_eval,
             /* cb_eval_user_data */ ms_load_params.cb_eval_user_data,
             /* no_alloc          */ ms_load_no_alloc,
+            /* qnn_model_path    */ nullptr,
+            /* qnn_skel_dir      */ nullptr,
+            /* coreml_model_path */ ms_load_params.coreml_model_path,
+            /* coreml_compute_units */ ms_load_params.coreml_compute_units,
         };
 
         auto res = clip_init(ms_load_fname.c_str(), ctx_clip_params);

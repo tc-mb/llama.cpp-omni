@@ -139,6 +139,10 @@ build_cmake_args() {
         -DGGML_OPENMP=OFF
         -DGGML_NATIVE=OFF
         -DGGML_RPC=OFF
+        # The Apple Neural Engine is reachable only through CoreML, so the vision
+        # encoder is compiled in for every iOS slice. It stays optional at run time:
+        # without a .mlmodelc the encoder falls back to the ggml graph.
+        -DENABLE_COREML=ON
     )
 }
 
@@ -156,6 +160,7 @@ write_headers() {
     cp "${REPO_ROOT}/ggml/include/gguf.h"            "${out}/"
     cp "${REPO_ROOT}/tools/mtmd/mtmd.h"              "${out}/"
     cp "${REPO_ROOT}/tools/mtmd/mtmd-helper.h"       "${out}/"
+    cp "${REPO_ROOT}/tools/mtmd/clip_coreml/clip_coreml.h" "${out}/"
 
     cat > "${out}/module.modulemap" <<'MODMAP'
 module llama {
