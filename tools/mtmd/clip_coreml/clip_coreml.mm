@@ -1,10 +1,10 @@
 //
-// clip_ane.mm
+// clip_coreml.mm
 //
-// CoreML/ANE vision encoder bridge for MiniCPM-V 4.7.
+// CoreML vision encoder bridge for MiniCPM-V 4.7.
 //
 // The model it loads is produced by
-// `ane/tools/convert/export_v47_ane.py` (in the LCO ANE workspace) and has one
+// `ane/tools/convert/export_v47_ane.py` (in the LCO CoreML workspace) and has one
 // input, `pixels`, of shape [1, 3, patch, patch * n_patches], and one output,
 // `output`, of shape [1, n_tokens, llm_embed_dim].
 //
@@ -15,8 +15,8 @@
 // exporter and the runtime.
 //
 // ON THE PATCH STRIP
-//   The strip is what the earlier LCO ANE models used, and it exists because ANE
-//   wants a fixed input shape. Patch `p` occupies columns `[p*patch, (p+1)*patch)` of
+//   The strip is what the earlier LCO CoreML models used, and it exists because the
+//   Neural Engine wants a fixed input shape. Patch `p` occupies columns `[p*patch, (p+1)*patch)` of
 //   a single `patch`-tall row, with row index inside the patch. A stride-`patch`
 //   convolution over that strip then yields one embedding per patch, in order. The
 //   grid is baked into the model, so `patch_h * patch_w` is a compile-time constant
@@ -26,7 +26,7 @@
 #import <CoreML/CoreML.h>
 #import <Foundation/Foundation.h>
 
-#include "clip_ane.h"
+#include "clip_coreml.h"
 
 #include <cstdio>
 #include <cstring>
@@ -42,7 +42,7 @@ struct ane_ctx {
     int    n_patches;        // patch_h * patch_w the model was exported for
     int    n_tokens;         // output tokens
     int    embed_dim;        // output width
-    /// Element type the model was exported with. The ANE wants half precision, and
+    /// Element type the model was exported with. The Neural Engine wants half precision, and
     /// CoreML does **not** convert for you: handing it a float32 array where it
     /// declared float16 yields a prediction full of zeros rather than an error, which
     /// is the kind of failure that looks like a broken model.
@@ -102,20 +102,20 @@ bool parse_shapes(ane_ctx * ctx) {
 MLModelConfiguration * make_config(int units) {
     MLModelConfiguration * cfg = [[MLModelConfiguration alloc] init];
     switch (units) {
-        case CLIP_ANE_UNITS_GPU:
+        case CLIP_COREML_UNITS_GPU:
             cfg.computeUnits = MLComputeUnitsCPUAndGPU;
             break;
-        case CLIP_ANE_UNITS_ALL:
+        case CLIP_COREML_UNITS_ALL:
             cfg.computeUnits = MLComputeUnitsAll;
             break;
         default:
-            // ANE only, on purpose. MLComputeUnitsAll lets CoreML split the graph
-            // across ANE/GPU/CPU, and the GPU share is the one thing this is meant to
-            // avoid: the LLM is already holding Metal, and a fallback there costs
+            // Neural Engine only, on purpose. MLComputeUnitsAll lets CoreML split the
+            // graph across the Neural Engine, GPU and CPU, and the GPU share is the one
+            // thing this is meant to avoid: the LLM is already holding Metal, and a fallback there costs
             // exactly the contention the accelerator was meant to remove.
             //
             // Worth knowing when choosing: this path is measurably less accurate than
-            // the GPU one (see clip_ane_units). Use CLIP_ANE_UNITS_GPU when a frame is
+            // the GPU one (see clip_coreml_units). Use CLIP_COREML_UNITS_GPU when a frame is
             // encoded once and accuracy matters more than leaving the GPU free.
             cfg.computeUnits = MLComputeUnitsCPUAndNeuralEngine;
             break;
@@ -125,11 +125,11 @@ MLModelConfiguration * make_config(int units) {
 
 } // namespace
 
-const void * clip_ane_loadModel(const char * model_path) {
-    return clip_ane_loadModel_units(model_path, CLIP_ANE_UNITS_ANE);
+const void * clip_coreml_loadModel(const char * model_path) {
+    return clip_coreml_loadModel_units(model_path, CLIP_COREML_UNITS_NE);
 }
 
-const void * clip_ane_loadModel_units(const char * model_path, int units) {
+const void * clip_coreml_loadModel_units(const char * model_path, int units) {
     if (model_path == nullptr || model_path[0] == '\0') {
         return nullptr;
     }
@@ -170,7 +170,7 @@ const void * clip_ane_loadModel_units(const char * model_path, int units) {
     return ctx;
 }
 
-void clip_ane_closeModel(const void * model) {
+void clip_coreml_closeModel(const void * model) {
     delete (ane_ctx *) model;
 }
 
@@ -209,7 +209,7 @@ static void pack_strip(ane_ctx * ctx, const float * buf, int nx, int ny) {
     }
 }
 
-int clip_ane_encode(const void * model, const float * buf, int nx, int ny, float * vec) {
+int clip_coreml_encode(const void * model, const float * buf, int nx, int ny, float * vec) {
     auto * ctx = (ane_ctx *) model;
     if (ctx == nullptr || buf == nullptr || vec == nullptr) {
         return -1;
@@ -282,19 +282,19 @@ int clip_ane_encode(const void * model, const float * buf, int nx, int ny, float
     } else {
         memcpy(vec, out.dataPointer, n_out * sizeof(float));
     }
-    if (getenv("CLIP_ANE_DEBUG")) {
+    if (getenv("CLIP_COREML_DEBUG")) {
         fprintf(stderr, "[ane] strip[0..2]=%.6f %.6f %.6f out[0..2]=%.6f %.6f %.6f\n",
                 ctx->front[0], ctx->front[1], ctx->front[2], vec[0], vec[1], vec[2]);
     }
     return 0;
 }
 
-int clip_ane_patch_capacity(const void * model) {
+int clip_coreml_patch_capacity(const void * model) {
     auto * ctx = (ane_ctx *) model;
     return ctx == nullptr ? 0 : ctx->n_patches;
 }
 
-int clip_ane_output_tokens(const void * model) {
+int clip_coreml_output_tokens(const void * model) {
     auto * ctx = (ane_ctx *) model;
     return ctx == nullptr ? 0 : ctx->n_tokens;
 }

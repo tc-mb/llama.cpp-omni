@@ -104,9 +104,9 @@ struct mtmd_context_params {
     // accelerator; a model that fails to load also falls back to the ggml graph, so
     // this is never a hard dependency. Ignored by builds without ENABLE_COREML.
     const char * coreml_model_path;
-    // Which compute units that encoder may use: 0 = ANE, 1 = GPU, 2 = let CoreML
-    // decide. The ANE leaves the GPU free for the LLM but is measurably less accurate
-    // than the GPU on this encoder; see `clip_ane_units` in tools/mtmd/ane/clip_ane.h.
+    // Which compute units that encoder may use: 0 = Neural Engine, 1 = GPU, 2 = let
+    // CoreML decide. The Neural Engine leaves the GPU free for the LLM but is measurably
+    // less accurate than the GPU here; see `clip_coreml_units` in clip_coreml.h.
     int coreml_compute_units;
 };
 

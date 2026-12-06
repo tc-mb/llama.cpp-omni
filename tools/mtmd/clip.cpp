@@ -2,7 +2,7 @@
 #include "clip-impl.h"
 #include "clip_qnn/clip_qnn.h"
 #if defined(ENABLE_COREML)
-#include "ane/clip_ane.h"
+#include "clip_coreml/clip_coreml.h"
 #endif
 #include "clip-model.h"
 #include "clip-graph.h"
@@ -169,7 +169,7 @@ struct clip_ctx {
     // QNN context binary, when one was supplied and ENABLE_QNN is on
     const void * qnn_model = nullptr;
 
-    /// CoreML/ANE vision encoder, when one was supplied. Null means the ggml graph
+    /// CoreML vision encoder, when one was supplied. Null means the ggml graph
     /// runs, which is always correct — just slower.
     const void * coreml_model = nullptr;
 
@@ -235,7 +235,7 @@ struct clip_ctx {
     ~clip_ctx() {
 #if defined(ENABLE_COREML)
         if (coreml_model) {
-            clip_ane_closeModel(coreml_model);
+            clip_coreml_closeModel(coreml_model);
             coreml_model = nullptr;
         }
 #endif
@@ -3010,12 +3010,12 @@ struct clip_init_result clip_init(const char * fname, struct clip_context_params
             // from the wrong network, so the projection type is checked here.
             if (ctx_params.coreml_model_path && ctx_params.coreml_model_path[0] != '\0' &&
                     ctx_vision->model.proj_type == PROJECTOR_TYPE_MINICPMV4_7) {
-                ctx_vision->coreml_model = clip_ane_loadModel_units(
+                ctx_vision->coreml_model = clip_coreml_loadModel_units(
                     ctx_params.coreml_model_path, ctx_params.coreml_compute_units);
                 if (ctx_vision->coreml_model) {
-                    LOG_INF("%s: ANE vision encoder: %d patches -> %d tokens\n", __func__,
-                            clip_ane_patch_capacity(ctx_vision->coreml_model),
-                            clip_ane_output_tokens(ctx_vision->coreml_model));
+                    LOG_INF("%s: CoreML vision encoder: %d patches -> %d tokens\n", __func__,
+                            clip_coreml_patch_capacity(ctx_vision->coreml_model),
+                            clip_coreml_output_tokens(ctx_vision->coreml_model));
                 } else {
                     LOG_WRN("%s: could not load the CoreML encoder at %s; using ggml\n",
                             __func__, ctx_params.coreml_model_path);
@@ -3467,18 +3467,18 @@ bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_ima
         // graph from this image's real grid. An image with fewer patches than the model
         // was exported for would write past the end of `vec`, so the two have to agree
         // exactly before the accelerator is used at all.
-        const int model_tokens = clip_ane_output_tokens(ctx->coreml_model);
+        const int model_tokens = clip_coreml_output_tokens(ctx->coreml_model);
         const int expect_tokens = clip_n_output_tokens(ctx, img.get());
         const int patches = (img->nx / ctx->model.hparams.patch_size) *
                             (img->ny / ctx->model.hparams.patch_size);
-        if (patches == clip_ane_patch_capacity(ctx->coreml_model) && model_tokens == expect_tokens) {
-            if (clip_ane_encode(ctx->coreml_model, img->buf.data(), img->nx, img->ny, vec) == 0) {
+        if (patches == clip_coreml_patch_capacity(ctx->coreml_model) && model_tokens == expect_tokens) {
+            if (clip_coreml_encode(ctx->coreml_model, img->buf.data(), img->nx, img->ny, vec) == 0) {
                 return true;
             }
-            LOG_WRN("%s: ANE encode failed, falling back to ggml\n", __func__);
+            LOG_WRN("%s: CoreML encode failed, falling back to ggml\n", __func__);
         } else {
-            LOG_WRN("%s: ANE encoder takes %d patches (%d tokens), image has %d (%d); using ggml\n",
-                    __func__, clip_ane_patch_capacity(ctx->coreml_model), model_tokens,
+            LOG_WRN("%s: CoreML encoder takes %d patches (%d tokens), image has %d (%d); using ggml\n",
+                    __func__, clip_coreml_patch_capacity(ctx->coreml_model), model_tokens,
                     patches, expect_tokens);
         }
     }

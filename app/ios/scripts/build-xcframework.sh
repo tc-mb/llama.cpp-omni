@@ -160,7 +160,7 @@ write_headers() {
     cp "${REPO_ROOT}/ggml/include/gguf.h"            "${out}/"
     cp "${REPO_ROOT}/tools/mtmd/mtmd.h"              "${out}/"
     cp "${REPO_ROOT}/tools/mtmd/mtmd-helper.h"       "${out}/"
-    cp "${REPO_ROOT}/tools/mtmd/ane/clip_ane.h"      "${out}/"
+    cp "${REPO_ROOT}/tools/mtmd/clip_coreml/clip_coreml.h" "${out}/"
 
     cat > "${out}/module.modulemap" <<'MODMAP'
 module llama {

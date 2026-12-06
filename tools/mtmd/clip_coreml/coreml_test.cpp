@@ -1,15 +1,15 @@
-// Verifies `clip_ane` against a reference produced by the exporter.
+// Verifies `clip_coreml` against a reference produced by the exporter.
 //
 // The pieces under test are the ones that only exist on the C++ side: the patch strip
 // packing and the CoreML call itself. Everything the model does internally is already
 // covered by comparing the exported model against `transformers`.
 //
-//   ane_test <model.mlpackage> <reference.bin> <nx> <ny>
+//   coreml_test <model.mlpackage> <reference.bin> <nx> <ny>
 //
 // The reference file holds the expected output as raw float32 (n_tokens * embed_dim),
 // written by `export_v47_ane.py --dump-reference`.
 
-#include "clip_ane.h"
+#include "clip_coreml.h"
 
 #include <cmath>
 #include <cstdio>
@@ -27,12 +27,12 @@ int main(int argc, char ** argv) {
     const int nx = atoi(argv[3]);
     const int ny = atoi(argv[4]);
 
-    const void * model = clip_ane_loadModel(model_path);
+    const void * model = clip_coreml_loadModel(model_path);
     if (model == nullptr) {
         fprintf(stderr, "FAIL load\n");
         return 1;
     }
-    printf("patches=%d tokens=%d\n", clip_ane_patch_capacity(model), clip_ane_output_tokens(model));
+    printf("patches=%d tokens=%d\n", clip_coreml_patch_capacity(model), clip_coreml_output_tokens(model));
 
     // A deterministic image in [-1, 1], interleaved RGB — the same contract the caller
     // uses. Any layout mistake in `pack_strip` shows up as a large diff, because the
@@ -47,15 +47,15 @@ int main(int argc, char ** argv) {
         }
     }
 
-    const int n_tokens  = clip_ane_output_tokens(model);
+    const int n_tokens  = clip_coreml_output_tokens(model);
     std::vector<float> out((size_t) n_tokens * 2048, 0.0f);
 
-    if (clip_ane_encode(model, img.data(), nx, ny, out.data()) != 0) {
+    if (clip_coreml_encode(model, img.data(), nx, ny, out.data()) != 0) {
         fprintf(stderr, "FAIL encode\n");
-        clip_ane_closeModel(model);
+        clip_coreml_closeModel(model);
         return 1;
     }
-    clip_ane_closeModel(model);
+    clip_coreml_closeModel(model);
 
     FILE * f = fopen(ref_path, "rb");
     if (f == nullptr) {

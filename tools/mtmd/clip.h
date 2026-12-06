@@ -49,7 +49,8 @@ struct clip_context_params {
     // Compiled CoreML vision encoder for the Apple Neural Engine. Null, or a build
     // without ENABLE_COREML, leaves the encoder on the ggml graph.
     const char * coreml_model_path;
-    // Which compute units that encoder may use; see `clip_ane_units`. 0 is the ANE.
+    // Which compute units that encoder may use; see `clip_coreml_units`. 0 is the
+    // Neural Engine.
     int coreml_compute_units;
 };
 

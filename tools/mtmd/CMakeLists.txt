@@ -47,27 +47,27 @@ add_library(mtmd
             clip_qnn/clip_qnn.h
             )
 
-# CoreML/ANE vision encoder. Objective-C++, Apple platforms only — CoreML is what
-# talks to the Neural Engine. Off by default so a desktop build does not pay for it;
+# CoreML vision encoder. Objective-C++, Apple platforms only — CoreML is what talks to
+# the Neural Engine. Off by default so a desktop build does not pay for it;
 # the iOS xcframework build turns it on explicitly.
-option(ENABLE_COREML "Enable CoreML/ANE vision encoder" OFF)
+option(ENABLE_COREML "Enable the CoreML vision encoder" OFF)
 
 if(ENABLE_COREML AND APPLE)
     target_sources(mtmd PRIVATE
-        ane/clip_ane.h
-        ane/clip_ane.mm
+        clip_coreml/clip_coreml.h
+        clip_coreml/clip_coreml.mm
         )
     # A standalone harness that checks the C++ side against a reference dumped by the
     # exporter: the patch packing and the CoreML call, which the model itself cannot
     # cover. Built with the target, run by hand.
-    add_executable(ane_test ane/ane_test.cpp ane/clip_ane.mm)
-    target_include_directories(ane_test PRIVATE ane)
-    target_compile_options(ane_test PRIVATE -fobjc-arc)
-    target_link_libraries(ane_test PRIVATE ${COREML_FRAMEWORK} ${FOUNDATION_FRAMEWORK})
+    add_executable(coreml_test clip_coreml/coreml_test.cpp clip_coreml/clip_coreml.mm)
+    target_include_directories(coreml_test PRIVATE clip_coreml)
+    target_compile_options(coreml_test PRIVATE -fobjc-arc)
+    target_link_libraries(coreml_test PRIVATE ${COREML_FRAMEWORK} ${FOUNDATION_FRAMEWORK})
     target_compile_definitions(mtmd PRIVATE ENABLE_COREML)
     # ARC: the bridge holds Objective-C references inside a struct that the C side sees
     # only as a void pointer, so manual retain/release would be a leak waiting to happen.
-    set_source_files_properties(ane/clip_ane.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+    set_source_files_properties(clip_coreml/clip_coreml.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
     find_library(COREML_FRAMEWORK CoreML REQUIRED)
     find_library(FOUNDATION_FRAMEWORK Foundation REQUIRED)
     target_link_libraries(mtmd PRIVATE ${COREML_FRAMEWORK} ${FOUNDATION_FRAMEWORK})

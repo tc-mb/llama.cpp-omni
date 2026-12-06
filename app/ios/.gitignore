@@ -10,5 +10,5 @@ xcuserdata/
 *.xcuserstate
 
 # Compiled CoreML vision encoder (about 1 GB). Generated from the HF weights by
-# scripts/build-vision-ane.sh; the app falls back to the ggml graph without it.
-LComni/VisionANE/
+# scripts/build-vision-coreml.sh; the app falls back to the ggml graph without it.
+LComni/VisionCoreML/
