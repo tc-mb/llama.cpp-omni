@@ -46,6 +46,10 @@ nonisolated public struct LocalModelStore: ModelStore {
         self.roots = [root] + extraRoots
         self.exactDirs = exactDirs
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        // Weights never go into the device backup: a single model can be 27 GB, and a restore would
+        // try to pull all of it back over iCloud. Marked here rather than once at launch because this
+        // is where the folder is created, including right after the user removes every model.
+        AppPaths.excludeFromBackup(root)
     }
 
     private var root: URL { roots[0] }

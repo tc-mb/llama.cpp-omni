@@ -192,6 +192,9 @@ actor LlamaEngine: Engine, ContextSizedEngine {
         try? FileManager.default.createDirectory(at: AppPaths.root, withIntermediateDirectories: true)
         let url = AppPaths.root.appendingPathComponent("engine.log")
         guard let file = fopen(url.path(percentEncoded: false), "w") else { return }
+        // Debug output has no business in a device backup, and the file only exists after this
+        // point, so the mark has to go on here rather than with the folder at launch.
+        AppPaths.excludeFromBackup(url)
         mirroredLog = file
         llama_log_set({ _, text, _ in
             guard let text else { return }
