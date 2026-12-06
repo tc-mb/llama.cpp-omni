@@ -67,6 +67,11 @@ enum EngineSelfTest {
 
     /// `-engine-selftest`: load the first (or named) installed model and generate one answer.
     static func run(arguments: [String]) async {
+        // A benchmark outlives the display's idle timer: a Vision burn runs for minutes and a
+        // Power Profiler recording needs the device awake for the whole run. Letting the screen
+        // lock here does not slow the test down, it suspends the app and silently loses the
+        // samples.
+        await MainActor.run { UIApplication.shared.isIdleTimerDisabled = true }
         let store = store(arguments: arguments)
         let installed = await store.installed()
         log("models: \(installed)")

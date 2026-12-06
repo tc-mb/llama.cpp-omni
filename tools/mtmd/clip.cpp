@@ -3010,7 +3010,8 @@ struct clip_init_result clip_init(const char * fname, struct clip_context_params
             // from the wrong network, so the projection type is checked here.
             if (ctx_params.coreml_model_path && ctx_params.coreml_model_path[0] != '\0' &&
                     ctx_vision->model.proj_type == PROJECTOR_TYPE_MINICPMV4_7) {
-                ctx_vision->coreml_model = clip_ane_loadModel(ctx_params.coreml_model_path);
+                ctx_vision->coreml_model = clip_ane_loadModel_units(
+                    ctx_params.coreml_model_path, ctx_params.coreml_compute_units);
                 if (ctx_vision->coreml_model) {
                     LOG_INF("%s: ANE vision encoder: %d patches -> %d tokens\n", __func__,
                             clip_ane_patch_capacity(ctx_vision->coreml_model),

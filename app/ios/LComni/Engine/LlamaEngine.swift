@@ -18,6 +18,30 @@ actor LlamaEngine: Engine, ContextSizedEngine {
     /// the vision tower simply runs on the ggml graph.
     static let coremlModelName = "MiniCPMV47Vision"
 
+    /// Which compute units the encoder may use; values are `clip_ane_units` in
+    /// `tools/mtmd/ane/clip_ane.h`: 0 = ANE, 1 = GPU, 2 = let CoreML place each op.
+    ///
+    /// The ANE is the reason this encoder exists — it leaves the GPU to the LLM — but it
+    /// is the less accurate of the two on the same weights. CoreML fuses each projection
+    /// with the activation after it into one kernel that accumulates in fp16, which
+    /// measured 3.7% relative error against 0.28% on the GPU. That is not tunable from
+    /// the graph: rewriting the activation, chunking the projection, expressing it as a
+    /// 1x1 convolution and inserting barriers between them all reproduce it exactly.
+    ///
+    /// Use the GPU when a frame is encoded once and accuracy matters more than keeping
+    /// the GPU free; use the ANE when frames are encoded continuously while the LLM is
+    /// generating. Which of those wins on a phone is a measurement, so the choice is a
+    /// launch argument, next to `-vision-burn`:
+    ///
+    ///   -vision-ane    the default
+    ///   -vision-gpu
+    ///   -vision-auto
+    static func visionComputeUnits(arguments: [String] = ProcessInfo.processInfo.arguments) -> Int32 {
+        if arguments.contains("-vision-gpu") { return 1 }
+        if arguments.contains("-vision-auto") { return 2 }
+        return 0
+    }
+
     /// Where the compiled encoder lives, if this build shipped one.
     ///
     /// `url(forResource:withExtension:)` is not reliable for a `.mlmodelc`: it is a
@@ -383,10 +407,16 @@ actor LlamaEngine: Engine, ContextSizedEngine {
             // The ANE encoder covers the whole visual tower, so it only makes sense with
             // the projector it was exported for. `clip.cpp` checks the projection type
             // itself; the bundle lookup decides whether one is shipped at all.
-            if let url = Self.coremlModelURL() {
+            // `-no-coreml`: leave the encoder off so the tower runs on the ggml graph. That is
+            // the baseline the ANE path is measured against, and the only way to price the
+            // two on the same device with the same image.
+            if let url = Self.coremlModelURL(),
+               !ProcessInfo.processInfo.arguments.contains("-no-coreml") {
                 coremlPath = strdup(url.path(percentEncoded: false))
                 vparams.coreml_model_path = UnsafePointer(coremlPath)
-                diagnostics("vision ANE model: \(url.lastPathComponent)")
+                let units = Self.visionComputeUnits()
+                vparams.coreml_compute_units = units
+                diagnostics("vision ANE model: \(url.lastPathComponent), compute units \(units)")
             }
             if let vision = mtmd_init_from_file(mmprojPath, model, vparams) {
                 self.vision = vision

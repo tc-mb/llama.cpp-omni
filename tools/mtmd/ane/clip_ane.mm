@@ -99,19 +99,37 @@ bool parse_shapes(ane_ctx * ctx) {
     return true;
 }
 
-MLModelConfiguration * make_config() {
+MLModelConfiguration * make_config(int units) {
     MLModelConfiguration * cfg = [[MLModelConfiguration alloc] init];
-    // ANE only, on purpose. MLComputeUnitsAll lets CoreML split the graph across
-    // ANE/GPU/CPU, and the GPU share is the one thing this is meant to avoid: the LLM
-    // is already holding Metal, and a fallback there costs exactly the contention the
-    // accelerator was meant to remove.
-    cfg.computeUnits = MLComputeUnitsCPUAndNeuralEngine;
+    switch (units) {
+        case CLIP_ANE_UNITS_GPU:
+            cfg.computeUnits = MLComputeUnitsCPUAndGPU;
+            break;
+        case CLIP_ANE_UNITS_ALL:
+            cfg.computeUnits = MLComputeUnitsAll;
+            break;
+        default:
+            // ANE only, on purpose. MLComputeUnitsAll lets CoreML split the graph
+            // across ANE/GPU/CPU, and the GPU share is the one thing this is meant to
+            // avoid: the LLM is already holding Metal, and a fallback there costs
+            // exactly the contention the accelerator was meant to remove.
+            //
+            // Worth knowing when choosing: this path is measurably less accurate than
+            // the GPU one (see clip_ane_units). Use CLIP_ANE_UNITS_GPU when a frame is
+            // encoded once and accuracy matters more than leaving the GPU free.
+            cfg.computeUnits = MLComputeUnitsCPUAndNeuralEngine;
+            break;
+    }
     return cfg;
 }
 
 } // namespace
 
 const void * clip_ane_loadModel(const char * model_path) {
+    return clip_ane_loadModel_units(model_path, CLIP_ANE_UNITS_ANE);
+}
+
+const void * clip_ane_loadModel_units(const char * model_path, int units) {
     if (model_path == nullptr || model_path[0] == '\0') {
         return nullptr;
     }
@@ -130,9 +148,9 @@ const void * clip_ane_loadModel(const char * model_path) {
             fprintf(stderr, "[ane] compile failed: %s\n", err.localizedDescription.UTF8String);
             return nullptr;
         }
-        model = [MLModel modelWithContentsOfURL:compiled configuration:make_config() error:&err];
+        model = [MLModel modelWithContentsOfURL:compiled configuration:make_config(units) error:&err];
     } else {
-        model = [MLModel modelWithContentsOfURL:url configuration:make_config() error:&err];
+        model = [MLModel modelWithContentsOfURL:url configuration:make_config(units) error:&err];
     }
     if (model == nil) {
         fprintf(stderr, "[ane] load failed: %s\n", err.localizedDescription.UTF8String);

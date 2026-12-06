@@ -16,12 +16,53 @@
 extern "C" {
 #endif
 
+/// Which compute units the encoder may use.
+///
+/// The choice trades accuracy against contention, and on the Mac it is not close on
+/// either axis. Measured on the exported V4.7 tower, against the same weights in fp32:
+///
+///   ANE   ~105 ms   relative L2 error 3.7%   cos 0.99907
+///   GPU    ~42 ms   relative L2 error 0.28%  cos 0.99999
+///
+/// The ANE number is not a tuning problem: CoreML fuses a projection with the
+/// activation that follows it into a single kernel whose epilogue accumulates in fp16,
+/// and that is 26x less accurate than the same projection without an activation. It
+/// does not change if the activation is rewritten, the projection is chunked or
+/// expressed as a 1x1 convolution, or a barrier is placed between them.
+///
+/// What the ANE buys is a free GPU. That matters when frames are encoded back to back
+/// while the LLM is generating, and not at all for a single image before decoding.
+///
+/// Measured on an iPhone 18 Pro Max, full tower, 1024 patches, sustained:
+///
+///   ANE                 54 ms/frame, ~34 %/hr battery, idle 1.8
+///   ggml graph on Metal 124 ms/frame, ~36 %/hr battery, idle 1.8
+///
+/// Power draw is close, but energy per image is not: the ANE finishes in 43% of the
+/// time at the same draw, so roughly 2.4x less energy per frame, and it does not take
+/// the GPU away from the LLM.
+///
+/// KNOWN ISSUE with CLIP_ANE_UNITS_GPU: on a device it returns a SIGSEGV on the second
+/// prediction. The first one succeeds (~237 ms, versus 134 ms for the ggml graph), so
+/// the model and the shape are fine; the likely cause is the bridge's zero-copy
+/// MLMultiArray, whose buffer a GPU-executed model does not read synchronously. Use
+/// CLIP_ANE_UNITS_ANE, or fix the bridge before relying on GPU. To price the GPU path
+/// today, run the ggml graph instead: pass `-no-coreml` in the app.
+typedef enum clip_ane_units {
+    CLIP_ANE_UNITS_ANE = 0, // CPU + Neural Engine: least contention, least accurate
+    CLIP_ANE_UNITS_GPU = 1, // CPU + GPU: most accurate
+    CLIP_ANE_UNITS_ALL = 2, // let CoreML place each op (it picks the ANE here)
+} clip_ane_units;
+
 /// Loads a compiled CoreML model.
 ///
 /// Accepts a `.mlmodelc` directory, or a `.mlpackage` which is compiled into the
 /// caches directory on first use (compilation takes tens of seconds, so prefer
 /// shipping the compiled form).
 const void * clip_ane_loadModel(const char * model_path);
+
+/// Same, with an explicit choice of compute units.
+const void * clip_ane_loadModel_units(const char * model_path, int units);
 
 void clip_ane_closeModel(const void * model);
 

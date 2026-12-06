@@ -8,24 +8,61 @@
 # ggml vision graph entirely. Without this file the app still works; it just runs
 # that graph on Metal, which is several times slower and shares the GPU with the LLM.
 #
-# Inputs:  1 × 3 × 14 × 14336 float32 (the patch strip, scaled to [-1, 1])
-# Outputs: 1 × 64 × 2048 float32 (image embeddings, ready for the LLM)
+# Inputs:  1 × 3 × 14 × 14336 (the patch strip, scaled to [-1, 1]; the C bridge converts
+#          to whatever element type the model was built with)
+# Outputs: 1 × 64 × 2048 (image embeddings, ready for the LLM)
 #
 # Usage:
-#   ./app/ios/scripts/build-vision-ane.sh                    # f32, 1024 patches
-#   PRECISION=f16 ./app/ios/scripts/build-vision-ane.sh       # half precision
+#   ./app/ios/scripts/build-vision-ane.sh                    # f16, 1024 patches
+#   PRECISION=f32 ./app/ios/scripts/build-vision-ane.sh       # float32, CPU only
 #   SIDE=24 ./app/ios/scripts/build-vision-ane.sh             # a smaller grid
 #
-# f32 matches what the earlier LCO models shipped, so it is the known-good baseline.
+# Use float16. The ANE is fp16-native, and a float32 graph does not reach it at all:
+# `CPU_AND_NE` and `CPU_ONLY` time f32 identically on macOS (121 ms vs 122 ms for this
+# tower, 232 vs 235 for the v46 reference), because CoreML leaves the whole thing on
+# the CPU rather than convert it. f32 was never an ANE encoder, only a CPU one.
 #
-# Measured on an M-series Mac with float32: 235 ms, against 232 ms for the v46 reference
-# model — the same, which is the sanity check that this export is equivalent.
+# With f16 the timings on an M-series Mac are:
 #
-# A float16 export timed 995 ms on that machine, but that number proves nothing about
-# the ANE: macOS does not expose ANE placement through the compute-plan API (a trivial
-# conv+linear model also reports zero ANE ops), and `CPU_ANE` and `CPU_ONLY` time the
-# same there. The ANE is fp16-native, so half precision may well win on a device — it
-# has to be measured on one. Until then f32 is the safe default.
+#   CPU_ONLY         122 ms
+#   CPU_and_NE       105 ms      <- on the ANE, and faster than the CPU
+#   CPU_and_GPU       42 ms      <- GPU wins on wall clock, but shares the GPU with the
+#                                  LLM, which is the thing this encoder exists to avoid
+#
+# Getting to that 105 ms took one real fix, in the exporter rather than here: the
+# vit_merger's window attention must be a masked full-length attention, not 256 separate
+# four-token sequences. Both compute the same thing and cost the same on the CPU, but the
+# batched form — 256 batches of 16 heads of 4x4 matrices — cannot be scheduled on the ANE
+# and took 642 ms against 80 ms for the masked form on a slice, 995 ms against 105 ms on
+# the whole tower. If a future export regresses to several hundred milliseconds on
+# `CPU_AND_NE` while `CPU_ONLY` is unchanged, look for batched tiny matmuls like that one.
+#
+# `MLComputePlan` is not a way to check placement on macOS: it reports UNKNOWN for about
+# 60% of a program's ops and CPU for the rest, including for graphs that demonstrably run
+# on the ANE. Compare `CPU_ONLY` against `CPU_and_NE` instead — if they are equal, the ANE
+# is not being used.
+#
+# Accuracy, which is the reason to think twice about the ANE here. Against the same
+# weights in fp32, on an image with both smooth shading and hard edges:
+#
+#   f16 on the ANE   relative L2 3.7%    cosine 0.99907
+#   f16 on the GPU   relative L2 0.28%   cosine 0.99999
+#   input quantised to 8 bits (for scale) 0.65%
+#
+# The GPU error is below what the model itself does to an 8-bit image, so it is
+# effectively exact; the ANE error is several times larger than that, so it is real.
+# It comes from one specific thing and is not a tuning problem: CoreML fuses a
+# projection with the activation that follows it into a single kernel whose epilogue
+# accumulates in fp16. The same projection with no activation is as accurate as the GPU
+# (0.023%), and the activation on its own is as accurate as the GPU (0.036%), but the
+# pair is about 26x worse — and stays that way if the activation is rewritten (erf, tanh,
+# sigmoid), the projection is chunked or written as a 1x1 convolution, or a barrier the
+# optimiser cannot fold is placed between them.
+#
+# So the encoder has two honest modes, selected at load time by
+# `mtmd_context_params.coreml_compute_units`: the ANE leaves the GPU to the LLM and
+# costs accuracy; the GPU is both faster and more accurate on a Mac but competes with
+# the LLM. Which one wins on a phone has to be measured on a phone.
 #
 # The exporter lives in the LCO ANE workspace, not in this repository: it needs
 # torch and coremltools, which have no business in a llama.cpp checkout. Point
@@ -37,7 +74,7 @@ IOS_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 
 : "${ANE_TOOLS:=$HOME/code/project/ane/tools/convert}"
 : "${MODEL_DIR:=$HOME/model/MiniCPM/MiniCPM-V-4.7-35B-A3B-hf}"
-: "${PRECISION:=f32}"
+: "${PRECISION:=f16}"
 : "${SIDE:=32}"
 : "${PYTHON:=python3}"
 
