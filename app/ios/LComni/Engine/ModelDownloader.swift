@@ -30,6 +30,11 @@ nonisolated final class ModelDownloader: DownloadHandle, @unchecked Sendable {
     /// spent": a failed download used to be `done`, so the retry the banner offers was accepted and
     /// then refused by `resume`'s `!done` guard, and the button did nothing at all.
     private var failed = false
+    /// Consecutive verification failures for this handle. The first one leaves the bytes alone:
+    /// re-verifying is seconds, and a stale hash in the catalog must not cost another 6.8 GB
+    /// download. The second one drops them, so genuinely corrupt bytes are refetched instead of
+    /// being verified forever.
+    private var badFiles = 0
     private var done = false
     private var lastReport = Date.distantPast
 
@@ -142,12 +147,19 @@ nonisolated final class ModelDownloader: DownloadHandle, @unchecked Sendable {
         } catch is CancellationError {
             // Pause and cancel both land here; the caller already reported the state it wants.
         } catch let bad as BadFile {
-            // `install` removed the bytes it rejected, so a retry downloads instead of verifying the
-            // same file again. `work` has to be cleared or `startIfIdle` refuses the next attempt.
             trace("download bad file: \(bad.reason)")
-            withLock {
+            let repeatOffence: Bool = withLock {
                 failed = true
                 work = nil
+                badFiles += 1
+                guard badFiles > 1 else { return false }
+                badFiles = 0
+                return true
+            }
+            if repeatOffence {
+                // Verified twice and still wrong: the bytes on disk are the problem, not the hash.
+                try? FileManager.default.removeItem(at: partialDir)
+                trace("dropped the partial file; the next attempt downloads")
             }
             report(.badFile, force: true)
         } catch {
@@ -346,15 +358,11 @@ nonisolated final class ModelDownloader: DownloadHandle, @unchecked Sendable {
             let head = try? handle.read(upToCount: 4)
             try? handle.close()
             guard head == Data("GGUF".utf8) else {
-                // The bytes cannot become correct by checking them again, so drop them: the next
-                // attempt downloads, instead of re-verifying the same file forever.
-                try? FileManager.default.removeItem(at: url)
                 throw BadFile("\(file.name): not a GGUF file")
             }
             // The Hub publishes the LFS object id, so a body that is the right length but the wrong
             // bytes (a captive portal page sized to the file, a swapped mirror) is caught here.
             guard try hash(of: url) == file.sha256 else {
-                try? FileManager.default.removeItem(at: url)
                 throw BadFile("\(file.name): checksum mismatch")
             }
         }
