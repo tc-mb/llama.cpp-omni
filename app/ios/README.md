@@ -796,6 +796,17 @@ runs instead.
 patches is zero-padded and a larger one truncated. That is the price of a fixed input
 shape, and it is the same trade the earlier LCO ANE models made.
 
+**Float32 by default, and why that is not an ANE measurement.** fp32 matches what the
+earlier LCO models shipped. On an M-series Mac it runs at 235 ms, against 232 ms for the
+v46 reference model — the same, which is the check that this export is equivalent.
+
+A float16 export timed 995 ms on that same machine, but that says nothing about the
+Neural Engine. macOS does not report ANE placement: the compute-plan API returns only
+CPU and "unknown" even for a trivial conv+linear model, and `CPU_ANE` and `CPU_ONLY`
+time identically on the Mac for both models. The ANE is fp16-native, so half precision
+may well be the faster choice on a device — that has to be measured on one. Until then
+f32 is the safe default, not a proven optimum.
+
 **Why the reference implementation cannot be exported directly.** It reorders tokens
 into window-major order with `index_select`, using indices computed from the patch grid
 at run time; coremltools needs compile-time indices and fails lowering the dependent

@@ -12,9 +12,20 @@
 # Outputs: 1 × 64 × 2048 float32 (image embeddings, ready for the LLM)
 #
 # Usage:
-#   ./app/ios/scripts/build-vision-ane.sh                    # f16, 1024 patches
-#   PRECISION=f32 ./app/ios/scripts/build-vision-ane.sh       # keep float32
+#   ./app/ios/scripts/build-vision-ane.sh                    # f32, 1024 patches
+#   PRECISION=f16 ./app/ios/scripts/build-vision-ane.sh       # half precision
 #   SIDE=24 ./app/ios/scripts/build-vision-ane.sh             # a smaller grid
+#
+# f32 matches what the earlier LCO models shipped, so it is the known-good baseline.
+#
+# Measured on an M-series Mac with float32: 235 ms, against 232 ms for the v46 reference
+# model — the same, which is the sanity check that this export is equivalent.
+#
+# A float16 export timed 995 ms on that machine, but that number proves nothing about
+# the ANE: macOS does not expose ANE placement through the compute-plan API (a trivial
+# conv+linear model also reports zero ANE ops), and `CPU_ANE` and `CPU_ONLY` time the
+# same there. The ANE is fp16-native, so half precision may well win on a device — it
+# has to be measured on one. Until then f32 is the safe default.
 #
 # The exporter lives in the LCO ANE workspace, not in this repository: it needs
 # torch and coremltools, which have no business in a llama.cpp checkout. Point
@@ -26,7 +37,7 @@ IOS_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 
 : "${ANE_TOOLS:=$HOME/code/project/ane/tools/convert}"
 : "${MODEL_DIR:=$HOME/model/MiniCPM/MiniCPM-V-4.7-35B-A3B-hf}"
-: "${PRECISION:=f16}"
+: "${PRECISION:=f32}"
 : "${SIDE:=32}"
 : "${PYTHON:=python3}"
 
