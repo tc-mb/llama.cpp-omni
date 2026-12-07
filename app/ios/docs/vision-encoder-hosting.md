@@ -238,6 +238,25 @@ power draw — the iPhone measurement was 34 against 36.5 %/hr — about twice t
 To measure the iPad's own numbers rather than infer them, the device has to be off the
 charger, which needs a wireless `devicectl` pairing; not done here.
 
+## The three ways to run the tower
+
+| option | one tile, iPad M4 | accuracy | GPU |
+|---|---|---|---|
+| `-vision-ne` (default) | 105 ms | 3.7% relative L2 | free |
+| `-vision-gpu` | 159 ms | 0.28% | shared with the LLM |
+| `-no-coreml` (ggml) | 213 ms | reference | shared |
+
+The GPU option is not the fast one — the accelerator is — but it is both more accurate and
+faster than the ggml fallback, so it is the right choice when a frame is encoded once and
+the accuracy matters. It compiles the same model with `MLComputeUnitsCPUAndGPU`; nothing
+else differs.
+
+It previously crashed on the second prediction on a device. That was two bugs elsewhere,
+both fixed since (the position input was sized by the embedding width rather than the
+tower's, and the tiling was changed before the encoder had been accepted). Re-tested on
+iPad and Mac: five rounds each, and the same picture gives the same answer on all three
+paths.
+
 ## Left to do
 
 - Device-side extraction (`AppleArchive` framework, or `compression_decode_buffer` for the

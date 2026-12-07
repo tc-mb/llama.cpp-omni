@@ -30,24 +30,23 @@ extern "C" {
 /// does not change if the activation is rewritten, the projection is chunked or
 /// expressed as a 1x1 convolution, or a barrier is placed between them.
 ///
-/// What the Neural Engine buys is a free GPU. That matters when frames are encoded back to back
-/// while the LLM is generating, and not at all for a single image before decoding.
+/// The three options, measured on an iPad Pro M4 with the 35B encoder (one tile, full
+/// tower, sustained):
 ///
-/// Measured on an iPhone 18 Pro Max, full tower, 1024 patches, sustained:
+///   Neural Engine   105 ms   relative L2 3.7%    leaves the GPU free
+///   GPU             159 ms   relative L2 0.28%   competes with the LLM for the GPU
+///   ggml graph      213 ms   the reference
 ///
-///   Neural Engine       54 ms/frame, ~34 %/hr battery, idle 1.8
-///   ggml graph on Metal 124 ms/frame, ~36 %/hr battery, idle 1.8
+/// So the GPU option is not there to be faster than the accelerator — it is not — but to be
+/// accurate, and it is still quicker than falling back to the ggml graph. Pick it when a
+/// frame is encoded once and the extra accuracy matters more than leaving the GPU alone.
 ///
-/// Power draw is close, but energy per image is not: it finishes in 43% of the
-/// time at the same draw, so roughly 2.4x less energy per frame, and it does not take
-/// the GPU away from the LLM.
+/// A mismatch here was previously reported as a crash on the second prediction. That turned
+/// out to be two bugs elsewhere, both since fixed: the position input was being written at
+/// the embedding width instead of the tower's width, and the tiling was changed before the
+/// encoder had been accepted. Re-tested on iPad and Mac after the fixes, both complete five
+/// rounds and answer correctly.
 ///
-/// KNOWN ISSUE with CLIP_COREML_UNITS_GPU: on a device it returns a SIGSEGV on the second
-/// prediction. The first one succeeds (~237 ms, versus 134 ms for the ggml graph), so
-/// the model and the shape are fine; the likely cause is the bridge's zero-copy
-/// MLMultiArray, whose buffer a GPU-executed model does not read synchronously. Use
-/// CLIP_COREML_UNITS_NE, or fix the bridge before relying on GPU. To price the GPU path
-/// today, run the ggml graph instead: pass `-no-coreml` in the app.
 typedef enum clip_coreml_units {
     CLIP_COREML_UNITS_NE = 0, // CPU + Neural Engine: least contention, least accurate
     CLIP_COREML_UNITS_GPU = 1, // CPU + GPU: most accurate
