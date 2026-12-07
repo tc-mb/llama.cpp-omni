@@ -661,7 +661,27 @@ footer {
   gap: 2px;
 }
 
+/* The pin sits in front of the title, inside the same line, so a pinned row is
+   not a row with an extra column. */
+.conv .title-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.conv .pin-mark {
+  display: none;
+  flex: 0 0 auto;
+  color: var(--jade);
+}
+
+.conv.pinned .pin-mark { display: inline-flex; }
+.conv .pin-mark svg { width: 11px; height: 11px; }
+
 .conv .title {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

@@ -86,14 +86,15 @@ one product:
 - The **composer is one pill**: the field on the top edge, the two circles on a row
   underneath, both trailing. Nothing sits at the field's leading edge.
 - The **drawer has no title**: the search field takes the top slot, rows are grouped
-  今天 / 更早, and the toggle rides the panel's trailing edge, outside it.
+  置顶 / 今天 / 更早, and the toggle rides the panel's trailing edge, outside it. A
+  pin sits in front of the title rather than in a column of its own.
 - `prefers-reduced-motion` stops the caret and the download shimmer.
 
 ## Not in this version
 
 - A theme picker (celadon only; the other five themes are a token swap).
 - Editing a question that has already been sent (copy and regenerate are there).
-- Pinning a conversation (the drawer groups by 今天 / 更早 only).
+- Batch selection in the drawer (pin/rename/delete are per row).
 - The performance lab that the first prototype had; it needs its own design pass
   before it belongs in this shell.
 
