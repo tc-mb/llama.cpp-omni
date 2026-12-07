@@ -145,6 +145,27 @@ A 28x40 grid is exactly what a square-only encoder rejects, and answering "3" fr
 the crop and the position gather are both right: cropped tokens are dropped by count, and the
 retained ones carry the positions of the grid they were cut from rather than a square grid's.
 
+## It is not in the app bundle
+
+The encoder used to be copied into `LComni/VisionCoreML/`, which made the app 1.0 GB
+(2.0 GB when it was still float32) for a 6.6 MB engine. That folder is inside the target's
+synced group, so everything under it ships; the artefact now lives at `app/ios/VisionCoreML/`,
+outside the group, and the app is **13 MB**.
+
+`LlamaEngine.coremlModelURL(beside:)` therefore looks for the encoder **beside the model**
+first, then in the bundle. That is the right place for it in any case: it is derived from that
+model's own projector and the 1B and 35B need different output widths, so one bundled copy
+could only ever serve one of them.
+
+Verified on the iPad with the encoder moved out of the bundle and placed in the model folder:
+
+```
+vision CoreML model: coreml_minicpmv47_vit_f16.mlmodelc, compute units 0
+[ane] loaded .../Models/minicpm-v-4.7-35b-a3b/coreml_minicpmv47_vit_f16.mlmodelc/: ... embed=2048 pos=1152 f16
+encoder covers the vision tower; 1035.6 MB of ggml vision weights not loaded, 84.0 MB allocated
+vision encode  105.6 / 105.7 / 105.8 ms
+```
+
 ## The tower is not loaded twice
 
 The ggml copies of the tower and the encoder are the same weights. Loading both would spend a

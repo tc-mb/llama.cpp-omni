@@ -84,7 +84,8 @@ EXPORTER="${COREML_TOOLS}/export_v47_ane.py"
 # multi-gigabyte derived artefacts, not source.
 COREML_ARCHIVE="${COREML_ARCHIVE:-$HOME/code/project/ane/ane/ane_v47}"
 # Where the app looks for it inside the bundle.
-OUT_DIR="${IOS_DIR}/LComni/VisionCoreML"
+# Outside `LComni/`: that folder is a synced group, so a file under it ships in the app.
+OUT_DIR="${IOS_DIR}/VisionCoreML"
 
 # Archive name follows the earlier models; the bundle copy is renamed to the fixed
 # name `LlamaEngine.coremlModelName` looks for, so the app does not care which
@@ -140,5 +141,5 @@ cp -R "${WORK}/${NAME}.mlmodelc" "${OUT_DIR}/${BUNDLE_NAME}.mlmodelc"
 echo "==> ${OUT_DIR}/${BUNDLE_NAME}.mlmodelc"
 du -sh "${OUT_DIR}/${BUNDLE_NAME}.mlmodelc"
 echo
-echo "Rebuild the app so the new resource is picked up:"
-echo "  ./app/ios/scripts/run.sh --device"
+echo "Not copied into the app: a derived gigabyte does not belong in an install. Ship it to"
+echo "the model folder on the device (or the hub) instead; see docs/vision-npu.md."
