@@ -17,6 +17,18 @@ nonisolated struct RemoteModel: Hashable, Sendable {
     var repo: String
     var modelFile: File
     var mmprojFile: File?
+    /// Compiled CoreML encoder for the vision tower, served beside the model on the hub.
+    ///
+    /// Optional at every level: absent from the catalog, absent from the host, a failed download
+    /// or a failed load all leave the ggml graph to run the tower. That is deliberate — the
+    /// encoder is a 1 GB derived artefact, and a phone that cannot fetch it should still answer.
+    var encoderFile: File?
+    /// Repo holding `encoderFile`, when it is not `repo`.
+    ///
+    /// The 1B's weights are the official `openbmb` build, which this project does not own and must
+    /// not write to, while its encoder is one of our derived artefacts. So the two come from
+    /// different repositories and the encoder says where on its own.
+    var encoderRepo: String?
     var kind: ModelKind
     var capabilities: [Capability]
     var specLabel: String
@@ -44,7 +56,9 @@ nonisolated struct RemoteModel: Hashable, Sendable {
     /// the decode window are held.
     var memoryGB: Double { (residentGB ?? sizeGB) * 1.35 + 0.9 }
     /// In download order: the text model first, so a partially fetched pair is still a usable text model.
-    var files: [File] { [modelFile] + (mmprojFile.map { [$0] } ?? []) }
+    /// The encoder is included because it downloads the same way; `install` treats it apart since it
+    /// is an AppleArchive rather than a GGUF.
+    var files: [File] { [modelFile] + (mmprojFile.map { [$0] } ?? []) + (encoderFile.map { [$0] } ?? []) }
 
     var option: ModelOption {
         ModelOption(
@@ -169,12 +183,24 @@ nonisolated enum ModelCatalog {
                 bytes: 1_110_117_984,
                 sha256: "fb9cc047a3cdad5317fd8433a4aeda2d22f00f02ca4bd93b34ad84165b25a900"
             ),
+            // The encoder's output width has to match this model's projector (1024 here, 2048 for
+            // the 35B), which is why each model carries its own copy instead of one shared file.
+            encoderFile: .init(
+                name: "coreml_minicpmv47_vit_f16.aar",
+                bytes: 843_597_157,
+                sha256: "8830896d6e8d659f3dbeccc4b756a67d1677dbfcbb4c8e2f4ebc3703bf76bebc"
+            ),
+            // our repack, not the official weights repo the model itself comes from
+            encoderRepo: "LComni/LCO-MiniCPM-V-4.7-1B-gguf",
             kind: .vision,
             capabilities: [.image, .video],
             specLabel: "轻量",
             specTag: "Q4_K_M",
             loadSeconds: 6,
-            isRecommended: true
+            isRecommended: true,
+            // The weights are the official build but the ModelScope copy lives under an `LCO-`
+            // folder, so deriving the folder from `repo` would 404 there.
+            modelScopePath: "LCO-MiniCPM-V-4.7-1B-gguf"
         ),
         RemoteModel(
             id: "qwen3-0.6b",
@@ -260,6 +286,13 @@ nonisolated enum ModelCatalog {
             bytes: 1_119_575_840,
             sha256: "bff3b688e14c300eca273092c37c50a0ddfcc2054e079af1a0480edeed5d20f1"
         ),
+        // 2048-wide, against the 1B's 1024: same vision tower above the final merger, different
+        // output width, so the two files are not interchangeable.
+        encoderFile: .init(
+            name: "coreml_minicpmv47_vit_f16.aar",
+            bytes: 852_108_086,
+            sha256: "c6499be5dd44c8356773e1fca8a45019cee415fe16e627d3b16d33d3a74242d4"
+        ),
         kind: .vision,
         capabilities: [.image, .video],
         specLabel: "MoE",
@@ -319,9 +352,13 @@ nonisolated enum ModelCatalog {
 
     /// Every URL that could serve one file, best first.
     static func urls(for model: RemoteModel, file: RemoteModel.File) -> [URL] {
+        // The encoder may live in a different repo from the weights; see `encoderRepo`.
+        let encoderViaOwnRepo = file == model.encoderFile && model.encoderRepo != nil
+        let repo = encoderViaOwnRepo ? model.encoderRepo! : model.repo
+        let folder = encoderViaOwnRepo ? nil : model.modelScopePath
         var seen = Set<String>()
         return orderedHosts.compactMap { host in
-            guard let url = host.url(repo: model.repo, folder: model.modelScopePath, file: file.name),
+            guard let url = host.url(repo: repo, folder: folder, file: file.name),
                   seen.insert(url.absoluteString).inserted else { return nil }
             return url
         }
