@@ -13,6 +13,10 @@ import {
 
 const $ = id => document.getElementById(id);
 
+/* The product name in the bar, as on the phone: the app's, never the model's.
+   The model is named where the answer is, which is the only place it matters. */
+const BRAND = 'LComni';
+
 const SUGGESTIONS = [
   ['这是什么', '这是什么？用一两句话说明。'],
   ['翻译文字', '翻译图里的文字，先给原文，再给译文。'],
@@ -95,11 +99,7 @@ function emptyState() {
     <div class="mark">${brandMark(56)}</div>
     <h2>想聊点什么？</h2>
     <p>打字，或者把图片给它看。</p>
-    <div class="facts">
-      <span class="chip">${MODEL.label} · Q4_K_M</span>
-      <span class="chip">推理在本机，照片不上传</span>
-    </div>
-    <div class="facts" id="empty-progress" hidden>
+    <div id="empty-progress" hidden>
       <div class="progress"><i></i></div>
     </div>
     <button class="primary" id="btn-start">开始使用</button>
@@ -203,7 +203,9 @@ function statsNode(message) {
     }
   });
 
-  line.append(copy);
+  const again = iconAction('i-refresh', '重新生成', () => regenerate(message.id));
+
+  line.append(copy, again);
   return line;
 }
 
@@ -311,6 +313,33 @@ async function send() {
   render();
   setSending(true);
 
+  await streamAnswer(conversation, userText, draft?.data);
+}
+
+/* Ask again for the same turn: drop this answer and everything after it, keep
+   the question. The picture is not re-sent — only the thumbnail survives a
+   reload, so a vision turn degrades to its text. */
+function regenerate(messageId) {
+  if (state.sending) return toast('正在生成，先停止当前回答');
+  const conversation = current();
+  const at = conversation.messages.findIndex(m => m.id === messageId);
+  if (at < 0) return;
+
+  let userAt = -1;
+  for (let i = at - 1; i >= 0; i -= 1) {
+    if (conversation.messages[i].role === 'user') { userAt = i; break; }
+  }
+  if (userAt < 0) return;
+
+  const question = conversation.messages[userAt].text;
+  conversation.messages.splice(userAt + 1);
+  state.sending = true;
+  render();
+  setSending(true);
+  streamAnswer(conversation, question, null);
+}
+
+async function streamAnswer(conversation, userText, imageData) {
   const answer = newMessage('assistant', '');
   conversation.messages.push(answer);
   render();
@@ -326,10 +355,10 @@ async function send() {
 
   try {
     const stats = await engine.ask({
-      messages: modelMessages(conversation, userText, draft?.data),
+      messages: modelMessages(conversation, userText, imageData),
       maxTokens: settings.maxTokens,
       signal: state.abort.signal,
-      onDelta: (_, full) => {
+      onDelta: (_, full, tokens) => {
         fullText = full;
         // Repainting on every token is wasteful; the eye cannot read faster than this.
         const now = performance.now();
@@ -340,7 +369,7 @@ async function send() {
         const seconds = (now - firstAt) / 1000;
         if (seconds > 0.2) {
           live.hidden = false;
-          live.textContent = `${Math.round(full.length / seconds)} 字/秒`;
+          live.textContent = `${Math.round(tokens / seconds)} tok/s`;
         }
         if (nearEnd()) scrollToEnd();
       },
@@ -456,9 +485,13 @@ async function attach(file) {
   }
 }
 
+/* A picture with nothing typed is where the question is the hard part, so the
+   row offers the few a photo can answer. Typing dismisses it: the draft is now
+   the user's own words. */
 function renderSuggestions() {
   const row = $('suggestions');
-  if (!state.draft) {
+  const typed = $('input')?.value.trim() ?? '';
+  if (!state.draft || typed || state.sending) {
     row.hidden = true;
     row.replaceChildren();
     return;
@@ -469,10 +502,10 @@ function renderSuggestions() {
     button.type = 'button';
     button.innerHTML = `${label}<svg><use href="#i-arrow-right"/></svg>`;
     button.addEventListener('click', () => {
+      // Picking a suggestion is a decision, not a draft: it goes.
       $('input').value = prompt;
       autogrow();
-      setSending(false);
-      $('input').focus();
+      send();
     });
     return button;
   }));
@@ -485,6 +518,7 @@ function openDrawer() {
   renderConversations();
   $('drawer').classList.add('open');
   $('drawer').setAttribute('aria-hidden', 'false');
+  document.body.classList.add('drawer-open');
   $('scrim').hidden = false;
   requestAnimationFrame(() => $('scrim').classList.add('open'));
   $('search').focus();
@@ -493,6 +527,7 @@ function openDrawer() {
 function closeDrawer() {
   $('drawer').classList.remove('open');
   $('drawer').setAttribute('aria-hidden', 'true');
+  document.body.classList.remove('drawer-open');
   $('scrim').classList.remove('open');
   setTimeout(() => { if (!$('scrim').classList.contains('open')) $('scrim').hidden = true; }, 240);
 }
@@ -507,48 +542,79 @@ function renderConversations() {
   const box = $('conversations');
   box.replaceChildren();
 
+  const clear = $('btn-search-clear');
+  if (clear) clear.hidden = !query;
+
   if (!list.length) {
-    const empty = document.createElement('p');
-    empty.className = 'note';
-    empty.style.padding = '8px 10px';
-    empty.textContent = query ? '没有匹配的对话' : '还没有对话';
+    const empty = document.createElement('div');
+    empty.className = 'conv-empty';
+    empty.innerHTML = query
+      ? '<p class="note">没有找到</p><p class="note">换个词试试。</p>'
+      : '<p class="note">还没有对话</p><p class="note">开始一段新对话后，它会留在这里。</p>';
     box.append(empty);
     return;
   }
 
+  // 今天 / 更早: a record of conversations reads better by day than as one
+  // undifferentiated list. (置顶 comes with pinning, which the web client has not.)
+  const midnight = new Date();
+  midnight.setHours(0, 0, 0, 0);
+  const today = [];
+  const earlier = [];
   for (const conversation of list) {
-    const row = document.createElement('div');
-    row.className = 'conv';
-    row.tabIndex = 0;
-    row.setAttribute('aria-current', String(conversation.id === state.currentId));
-    row.innerHTML = `
-      <span class="text"><span class="title"></span><span class="when"></span></span>
-      <span class="row-actions">
-        <button type="button" aria-label="重命名" title="重命名"><svg><use href="#i-compose"/></svg></button>
-        <button type="button" aria-label="删除" title="删除"><svg><use href="#i-trash"/></svg></button>
-      </span>
-    `;
-    row.querySelector('.title').textContent = conversation.title || '新对话';
-    row.querySelector('.when').textContent = formatWhen(conversation.updatedAt);
-
-    const [rename, remove] = row.querySelectorAll('.row-actions button');
-    rename.addEventListener('click', event => { event.stopPropagation(); renameConversation(conversation, row); });
-    remove.addEventListener('click', event => { event.stopPropagation(); deleteConversation(conversation); });
-
-    row.addEventListener('click', () => {
-      if (state.sending) return toast('正在生成，先停止当前回答');
-      state.currentId = conversation.id;
-      closeDrawer();
-      render();
-      renderConversations();
-      updateChrome();
-    });
-    row.addEventListener('keydown', event => {
-      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); row.click(); }
-    });
-
-    box.append(row);
+    (conversation.updatedAt >= midnight.getTime() ? today : earlier).push(conversation);
   }
+
+  if (today.length) {
+    box.append(groupTitle('今天'));
+    for (const conversation of today) box.append(conversationRow(conversation));
+  }
+  if (earlier.length) {
+    box.append(groupTitle('更早'));
+    for (const conversation of earlier) box.append(conversationRow(conversation));
+  }
+}
+
+function groupTitle(text) {
+  const head = document.createElement('p');
+  head.className = 'group-title';
+  head.textContent = text;
+  return head;
+}
+
+function conversationRow(conversation) {
+  const row = document.createElement('div');
+  row.className = 'conv';
+  row.tabIndex = 0;
+  row.setAttribute('aria-current', String(conversation.id === state.currentId));
+  row.innerHTML = `
+    <span class="text"><span class="title"></span><span class="when"></span></span>
+    <span class="current-mark" aria-label="当前对话">✓</span>
+    <span class="row-actions">
+      <button type="button" aria-label="重命名" title="重命名"><svg><use href="#i-compose"/></svg></button>
+      <button type="button" aria-label="删除" title="删除"><svg><use href="#i-trash"/></svg></button>
+    </span>
+  `;
+  row.querySelector('.title').textContent = conversation.title || '新对话';
+  row.querySelector('.when').textContent = formatWhen(conversation.updatedAt);
+
+  const [rename, remove] = row.querySelectorAll('.row-actions button');
+  rename.addEventListener('click', event => { event.stopPropagation(); renameConversation(conversation, row); });
+  remove.addEventListener('click', event => { event.stopPropagation(); deleteConversation(conversation); });
+
+  row.addEventListener('click', () => {
+    if (state.sending) return toast('正在生成，先停止当前回答');
+    state.currentId = conversation.id;
+    closeDrawer();
+    render();
+    renderConversations();
+    updateChrome();
+  });
+  row.addEventListener('keydown', event => {
+    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); row.click(); }
+  });
+
+  return row;
 }
 
 function renameConversation(conversation, row) {
@@ -682,6 +748,15 @@ function scrollToEnd() {
 
 $('brand-small').innerHTML = brandMark(20);
 
+/* The jump button and the toast sit above the composer, and the composer grows
+   with the draft. One measurement, kept current, places both at any height. */
+new ResizeObserver(entries => {
+  const entry = entries[0];
+  // Border box, not the content box: the footer's padding is part of what it takes.
+  const height = Math.round(entry.borderBoxSize?.[0]?.blockSize ?? entry.target.getBoundingClientRect().height);
+  document.documentElement.style.setProperty('--composer-h', `${height}px`);
+}).observe(document.querySelector('footer'));
+
 $('btn-history').addEventListener('click', openDrawer);
 $('btn-drawer-close').addEventListener('click', closeDrawer);
 $('btn-settings').addEventListener('click', openSettings);
@@ -693,6 +768,11 @@ $('btn-apply').addEventListener('click', applySettings);
 $('scrim').addEventListener('click', () => { closeDrawer(); closeSettings(); });
 
 $('search').addEventListener('input', renderConversations);
+$('btn-search-clear').addEventListener('click', () => {
+  $('search').value = '';
+  renderConversations();
+  $('search').focus();
+});
 
 $('btn-send').addEventListener('click', () => {
   if (state.sending) state.abort?.abort();
@@ -705,7 +785,7 @@ $('file').addEventListener('change', () => {
   $('file').value = '';
 });
 
-$('input').addEventListener('input', () => { autogrow(); setSending(false); });
+$('input').addEventListener('input', () => { autogrow(); setSending(false); renderSuggestions(); });
 $('input').addEventListener('keydown', event => {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     event.preventDefault();

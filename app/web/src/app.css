@@ -65,14 +65,14 @@ button { font: inherit; color: inherit; }
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: var(--text-title);
+  font-size: 17px;          /* headline */
   font-weight: 600;
   letter-spacing: .2px;
 }
 
 .brandbar h1 {
   margin: 0;
-  font-size: var(--text-title);
+  font-size: 17px;
   font-weight: 600;
 }
 
@@ -118,7 +118,7 @@ main {
   padding: 14px 20px 8px;
 }
 
-/* empty conversation */
+/* empty conversation: the mark, one line, and the way in. */
 .empty {
   display: flex;
   flex-direction: column;
@@ -130,11 +130,11 @@ main {
   color: var(--ink);
 }
 
-.empty .mark { color: var(--jade); }
+.empty .mark { display: inline-flex; }
 
 .empty h2 {
   margin: 0;
-  font-size: var(--text-page);
+  font-size: 22px;          /* title2 */
   font-weight: 700;
 }
 
@@ -144,25 +144,12 @@ main {
   font-size: var(--text-body);
 }
 
-.empty .facts {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px 8px;
-  max-width: 380px;
-}
-
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 10px;
-  border: 1px solid var(--line-2);
-  border-radius: 999px;
-  background: var(--raised);
+/* Only on a first visit: the weights still have to arrive, and that is the one
+   thing the empty screen has to say. */
+.empty .hint {
+  margin: 0;
   color: var(--ink-3);
   font-size: var(--text-caption);
-  white-space: nowrap;
 }
 
 /* the one saturated thing on the screen */
@@ -344,7 +331,8 @@ main {
 .jump {
   position: fixed;
   left: 50%;
-  bottom: 92px;
+  /* Clears the composer whatever height it has grown to. */
+  bottom: calc(var(--composer-h, 116px) + 8px);
   translate: -50% 0;
   z-index: 9;
   display: inline-flex;
@@ -366,26 +354,31 @@ main {
 
 footer {
   flex: 0 0 auto;
-  padding: 8px 20px 14px;
+  /* 12, not the thread's 20: the pill is a control, and it reads wider than the
+     text beside it at the same inset. */
+  padding: 8px 12px 10px;
   background: linear-gradient(0deg, var(--surface) 62%, transparent);
 }
 
+/* One bordered pill: the field on top, the circles on a row underneath, both
+   trailing. Flat, not glass — the composer belongs to the page. */
 .composer {
   max-width: var(--thread);
   margin: 0 auto;
-  padding: 5px;
   border: 1px solid var(--line-2);
-  border-radius: var(--radius-composer);
-  background: var(--raised);
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--ink) 5%, var(--surface));
   transition: border-color var(--motion-fast) var(--ease);
 }
 
 .composer:focus-within { border-color: var(--control); }
 
-.composer-row {
+.composer-actions {
   display: flex;
-  align-items: flex-end;
-  gap: 4px;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 0 8px 8px;
 }
 
 /* One set of circles: same diameter, same weight. Only 发送 is filled. */
@@ -407,25 +400,33 @@ footer {
 .circle:hover { background: var(--sunken); }
 .circle:disabled { opacity: .4; cursor: default; background: transparent; }
 .circle:focus-visible { outline: 2px solid var(--jade); outline-offset: 1px; }
-.circle svg { width: 17px; height: 17px; }
+.circle svg { width: 16px; height: 16px; }
 
+/* 发送 is the one that acts, so it is the only filled circle. Nothing to send
+   leaves it on the same quiet fill as 加号, with only the glyph to tell them apart. */
 .circle.send {
   border-color: transparent;
-  background: var(--you-wave);
-  color: var(--surface);
+  background: var(--jade);
+  color: var(--on-jade);
 }
 
-.circle.send:hover { opacity: .88; background: var(--you-wave); }
+.circle.send:hover { background: var(--jade); opacity: .9; }
+.circle.send:disabled { background: var(--sunken); color: var(--ink-3); opacity: 1; }
 
-/* while generating the same circle ends the turn — that is a real stop, so cinnabar */
-.circle.send.stopping { background: var(--cinnabar); color: var(--on-cinnabar); }
+/* While generating, the same circle ends the turn. Stopping is a pause, not a
+   failure: it drops to a quiet fill instead of turning into a warning colour. */
+.circle.send.stopping { background: var(--sunken); color: var(--ink); }
+.circle.send.stopping:hover { background: var(--line); opacity: 1; }
 .circle.send svg.stop { width: 12px; height: 12px; }
 
+/* The field sits alone on the pill's top edge; Enter sends, Shift+Enter breaks. */
 #input {
-  flex: 1 1 auto;
+  display: block;
+  width: 100%;
   min-height: 34px;
-  max-height: 168px;
-  padding: 7px 6px;
+  max-height: 132px;   /* six lines, then it scrolls */
+  margin: 0;
+  padding: 10px 12px 2px;
   border: 0;
   outline: 0;
   background: transparent;
@@ -443,7 +444,7 @@ footer {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 4px 4px 6px;
+  padding: 8px 8px 2px;
 }
 
 .attachments:empty { display: none; }
@@ -477,8 +478,8 @@ footer {
 
 .suggestions {
   display: flex;
-  gap: 6px;
-  padding: 2px 4px 6px;
+  gap: 8px;
+  padding: 8px 8px 0;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -486,16 +487,18 @@ footer {
 .suggestions[hidden] { display: none; }
 .suggestions::-webkit-scrollbar { display: none; }
 
+/* A suggestion is a tap, not a sentence to read: capsule, hairline, one word. */
 .suggestions button {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 6px 11px;
+  height: 34px;
+  padding: 0 12px;
   border: 1px solid var(--line-2);
   border-radius: 999px;
   background: var(--sunken);
   color: var(--ink-2);
-  font-size: var(--text-label);
+  font-size: var(--text-body);
   white-space: nowrap;
   cursor: pointer;
 }
@@ -537,10 +540,11 @@ footer {
   display: flex;
   flex-direction: column;
   width: min(320px, 86vw);
-  /* Rounded on the trailing edge only: it unfolds from the left screen edge. */
+  /* Rounded on the trailing edge only: it unfolds from the left screen edge, and
+     the shadow rides that edge. */
   border-radius: 0 18px 18px 0;
-  border-right: 1px solid var(--line);
   background: var(--chrome);
+  box-shadow: 8px 0 22px rgb(0 0 0 / .22);
   transform: translateX(-100%);
   transition: transform var(--motion-sheet) var(--ease);
   will-change: transform;
@@ -548,29 +552,44 @@ footer {
 
 .drawer.open { transform: none; }
 
-.drawer-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 10px 6px 16px;
+/* The pull belongs on the outside of a drawer: it rides the panel's trailing
+   edge and travels with it. Closed it sits off-screen, so it needs no state. */
+.drawer-handle {
+  position: absolute;
+  top: 8px;
+  right: -44px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
 }
 
-.drawer-head h2 {
-  flex: 1;
-  margin: 0;
-  font-size: var(--text-title);
-  font-weight: 600;
+.drawer-handle:hover { color: var(--ink); }
+.drawer-handle svg { width: 22px; height: 22px; }
+
+/* Closed, the handle overhangs the bar's own history button and would swallow
+   it. It exists only while the drawer is out, exactly like the phone's. */
+.drawer:not(.open) .drawer-handle {
+  visibility: hidden;
+  pointer-events: none;
 }
 
+/* The search takes the top slot; there is no title above it. */
 .search {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 0 12px 8px;
-  padding: 7px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  background: var(--raised);
+  margin: 10px 16px 4px;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ink) 6%, var(--chrome));
   color: var(--ink-3);
 }
 
@@ -583,46 +602,113 @@ footer {
   background: transparent;
   color: var(--ink);
   font: inherit;
-  font-size: var(--text-label);
+  font-size: var(--text-body);
 }
+
+.search input::-webkit-search-cancel-button { display: none; }
+
+.search-clear {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.search-clear[hidden] { display: none; }
+.search-clear:hover { color: var(--ink); }
+.search-clear svg { width: 13px; height: 13px; }
 
 .conversations {
   flex: 1 1 auto;
   overflow-y: auto;
-  padding: 2px 8px 12px;
+  padding: 0 0 8px;
+}
+
+/* 置顶 / 今天 / 更早: a caption heading, then its rows. */
+.group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 16px 4px;
+  color: var(--ink-3);
+  font-size: var(--text-caption);
+  font-weight: 600;
 }
 
 .conv {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 8px 10px;
-  border-radius: var(--radius-control);
+  gap: 8px;
+  padding: 9px 16px;
   cursor: pointer;
 }
 
 .conv:hover { background: var(--sunken); }
-.conv[aria-current="true"] { background: var(--jade-soft); }
 
 .conv .text {
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
 }
 
 .conv .title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--text-label);
+  font-size: var(--text-body);
 }
+
+.conv[aria-current="true"] .title { font-weight: 600; }
 
 .conv .when {
   color: var(--ink-3);
   font-size: var(--text-caption);
   font-variant-numeric: tabular-nums;
+}
+
+/* The open conversation is marked, the way the list marks it on the phone. */
+.conv .current-mark {
+  flex: 0 0 auto;
+  color: var(--jade);
+  font-size: var(--text-caption);
+  font-weight: 600;
+}
+
+.conv[aria-current="false"] .current-mark { display: none; }
+
+/* While the drawer is out its handle takes over the leading slot, so the strip
+   beside the panel is kept empty — the same trade the phone makes. */
+body.drawer-open .topbar .trailing { visibility: hidden; }
+
+.conv-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 40px 24px;
+  text-align: center;
+}
+
+.conv-empty .note {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--text-caption);
+}
+
+.conv-empty .note:first-child {
+  color: var(--ink);
+  font-size: var(--text-body);
+  font-weight: 500;
 }
 
 .conv .row-actions {
@@ -649,13 +735,6 @@ footer {
 
 .conv .row-actions button:hover { background: var(--line); color: var(--ink); }
 .conv .row-actions svg { width: 14px; height: 14px; }
-
-.drawer-foot {
-  padding: 8px 16px 14px;
-  border-top: 1px solid var(--line);
-  color: var(--ink-3);
-  font-size: var(--text-caption);
-}
 
 /* ---------- settings ---------- */
 
@@ -771,7 +850,7 @@ details.log pre {
 .toast {
   position: fixed;
   left: 50%;
-  bottom: 96px;
+  bottom: calc(var(--composer-h, 116px) + 16px);
   z-index: 40;
   max-width: min(420px, 88vw);
   padding: 8px 14px;
@@ -793,11 +872,11 @@ details.log pre {
 
 @media (max-width: 560px) {
   .thread { padding: 10px 14px 4px; }
-  footer { padding: 6px 12px 10px; }
-  .composer { border-radius: 26px; }   /* composer-compact */
+  footer { padding: 6px 8px 8px; }
   .msg.user { padding-left: 32px; }
   .footnote { gap: 6px; }
   .footnote .optional { display: none; }
+  .drawer { box-shadow: none; }
 }
 
 /* The design system asks for less motion when the system asks for less motion. */

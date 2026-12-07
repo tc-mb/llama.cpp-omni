@@ -301,7 +301,8 @@ export class Engine {
       if (firstTokenAt === null) firstTokenAt = performance.now();
       tokens += 1;
       text += delta;
-      onDelta(delta, text);
+      // The count rides along so a caller can show a live rate without guessing.
+      onDelta(delta, text, tokens);
     }
 
     const finishedAt = performance.now();

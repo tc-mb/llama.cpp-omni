@@ -71,21 +71,29 @@ one product:
 - **Celadon (青瓷)** is the theme: `tokens/light.json` and `tokens/dark.json` are
   copied verbatim into `src/tokens.css`. Dark mode follows the system.
 - **Jade is the model, ink is you, cinnabar is real capture or an error, amber is
-  waiting.** Cinnabar is used for exactly one thing here: the stop button while a
-  reply is being generated, because that is the only moment the page holds a live
-  process. Download progress is amber, never red.
+  waiting.** Cinnabar never marks a stop: ending a reply is a pause, not a failure,
+  so that circle drops to a quiet fill with a primary-coloured glyph. Download
+  progress is amber, never red.
 - The **brand mark** is the two-track waveform, drawn from the same coordinates as
   `LComni/Shared/BrandMark.swift` — five bars per track, 2 units wide, butt caps.
 - A reply **carries no bubble**: a small mark, the model name, the text, and at the
   end one quiet line — `MiniCPM-V 4.7 1B · 12 tok/s · 11.9 秒`. Numbers are tabular.
+  Next to it are copy and regenerate. While the reply is being written the same
+  line shows the live rate, because that number moving is the only sign the page
+  is working.
 - **One saturated thing per screen.** The send button is the only filled circle; the
-  attach button beside it is outlined.
+  attach button beside it is outlined, with the same diameter and glyph weight.
+- The **composer is one pill**: the field on the top edge, the two circles on a row
+  underneath, both trailing. Nothing sits at the field's leading edge.
+- The **drawer has no title**: the search field takes the top slot, rows are grouped
+  今天 / 更早, and the toggle rides the panel's trailing edge, outside it.
 - `prefers-reduced-motion` stops the caret and the download shimmer.
 
 ## Not in this version
 
 - A theme picker (celadon only; the other five themes are a token swap).
-- Regenerate and edit-the-question on a finished reply (copy is there).
+- Editing a question that has already been sent (copy and regenerate are there).
+- Pinning a conversation (the drawer groups by 今天 / 更早 only).
 - The performance lab that the first prototype had; it needs its own design pass
   before it belongs in this shell.
 

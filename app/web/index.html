@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>MiniCPM-V · 浏览器里的看图对话</title>
-<meta name="description" content="MiniCPM-V 4.7 1B 在浏览器里本地运行：WebGPU 推理，照片不出本机。">
+<title>LComni · 浏览器里的看图对话</title>
+<meta name="description" content="LComni 的网页端：MiniCPM-V 在浏览器里本地运行，WebGPU 推理，照片不出本机。">
 <meta name="theme-color" content="#fafbf8" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#141a18" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg stroke-width='2' stroke-linecap='butt'%3E%3Cg stroke='%232c3833'%3E%3Cpath d='M4 10.5V9M8 10.5V6M12 10.5V3.5M16 10.5V7.5M20 10.5V9.5'/%3E%3C/g%3E%3Cg stroke='%2312a383'%3E%3Cpath d='M4 13.5V15M8 13.5V16.5M12 13.5V16M16 13.5V20.5M20 13.5V17'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E">
@@ -40,7 +40,7 @@
 
   <div class="brandbar">
     <span id="brand-small" aria-hidden="true"></span>
-    <h1>MiniCPM-V</h1>
+    <h1>LComni</h1>
   </div>
 
   <div class="trailing">
@@ -61,12 +61,14 @@
   <div class="composer" id="composer">
     <div class="attachments" id="attachments"></div>
     <div class="suggestions" id="suggestions" hidden></div>
-    <div class="composer-row">
-      <button class="circle" id="btn-attach" aria-label="添加图片" title="添加图片">
+    <textarea id="input" rows="1" placeholder="问问 LComni" aria-label="消息"></textarea>
+    <!-- One set of circles, both on the trailing end: the pill's top edge is the
+         field, and nothing sits at its leading edge. Only 发送 is filled. -->
+    <div class="composer-actions">
+      <input type="file" id="file" accept="image/png,image/jpeg,image/webp" hidden>
+      <button class="circle" id="btn-attach" aria-label="添加内容" title="添加内容">
         <svg><use href="#i-plus"/></svg>
       </button>
-      <input type="file" id="file" accept="image/png,image/jpeg,image/webp" hidden>
-      <textarea id="input" rows="1" placeholder="打字，或者把图片给它看…" aria-label="输入消息"></textarea>
       <button class="circle send" id="btn-send" aria-label="发送" title="发送" disabled>
         <svg><use href="#i-arrow-up"/></svg>
       </button>
@@ -87,18 +89,20 @@
 <div class="scrim" id="scrim" hidden></div>
 
 <aside class="drawer" id="drawer" aria-hidden="true" aria-label="历史对话">
-  <div class="drawer-head">
-    <h2>历史对话</h2>
-    <button class="icon-btn" id="btn-drawer-close" aria-label="关闭历史对话">
-      <svg><use href="#i-x"/></svg>
-    </button>
-  </div>
+  <!-- No title above the list: the drawer is a record of conversations, and the
+       handle riding this panel's trailing edge already says which app it is. The
+       search field takes the top slot. -->
+  <button class="drawer-handle" id="btn-drawer-close" aria-label="关闭历史对话" title="关闭历史对话">
+    <svg><use href="#i-menu"/></svg>
+  </button>
   <label class="search">
     <svg><use href="#i-search"/></svg>
     <input id="search" type="search" placeholder="搜索对话" aria-label="搜索对话">
+    <button class="search-clear" id="btn-search-clear" type="button" aria-label="清除搜索" hidden>
+      <svg><use href="#i-x"/></svg>
+    </button>
   </label>
   <div class="conversations" id="conversations"></div>
-  <div class="drawer-foot" id="drawer-foot">对话只保存在这台设备上</div>
 </aside>
 
 <section class="sheet" id="settings" aria-hidden="true" aria-label="设置">
