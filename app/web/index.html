@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>MiniCPM-V · 浏览器里的看图对话</title>
+<meta name="description" content="MiniCPM-V 4.7 1B 在浏览器里本地运行：WebGPU 推理，照片不出本机。">
+<meta name="theme-color" content="#fafbf8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141a18" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg stroke-width='2' stroke-linecap='butt'%3E%3Cg stroke='%232c3833'%3E%3Cpath d='M4 10.5V9M8 10.5V6M12 10.5V3.5M16 10.5V7.5M20 10.5V9.5'/%3E%3C/g%3E%3Cg stroke='%2312a383'%3E%3Cpath d='M4 13.5V15M8 13.5V16.5M12 13.5V16M16 13.5V20.5M20 13.5V17'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="./src/tokens.css">
+<link rel="stylesheet" href="./src/app.css">
+</head>
+<body>
+
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M19.1 14.4a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.55V20a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1.03H4a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.55-1.1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H10a1.7 1.7 0 0 0 1.03-1.55V4a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1.03 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V10a1.7 1.7 0 0 0 1.55 1.03H20a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.55 1.03z"/></symbol>
+    <symbol id="i-compose" viewBox="0 0 24 24"><path d="M12 20h8"/><path d="M16.4 3.6a2.1 2.1 0 0 1 3 3L7.5 18.5 3 20l1.5-4.5z"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7.5" y="7.5" width="9" height="9" rx="1.4" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></symbol>
+    <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14M19 12l-7 7-7-7"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V5.2A1.2 1.2 0 0 1 10.7 4h2.6a1.2 1.2 0 0 1 1.2 1.2V7"/><path d="M6.5 7l.9 12.1A1.4 1.4 0 0 0 8.8 20.5h6.4a1.4 1.4 0 0 0 1.4-1.4L17.5 7"/></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  </defs>
+</svg>
+
+<header class="topbar">
+  <div>
+    <button class="icon-btn" id="btn-history" aria-label="历史对话" title="历史对话">
+      <svg><use href="#i-menu"/></svg>
+    </button>
+  </div>
+
+  <div class="brandbar">
+    <span id="brand-small" aria-hidden="true"></span>
+    <h1>MiniCPM-V</h1>
+  </div>
+
+  <div class="trailing">
+    <button class="icon-btn" id="btn-settings" aria-label="设置" title="设置">
+      <svg><use href="#i-gear"/></svg>
+    </button>
+    <button class="icon-btn" id="btn-new" aria-label="新对话" title="新对话">
+      <svg><use href="#i-compose"/></svg>
+    </button>
+  </div>
+</header>
+
+<main id="main">
+  <div class="thread" id="thread" role="log" aria-live="polite" aria-label="对话记录"></div>
+</main>
+
+<footer>
+  <div class="composer" id="composer">
+    <div class="attachments" id="attachments"></div>
+    <div class="suggestions" id="suggestions" hidden></div>
+    <div class="composer-row">
+      <button class="circle" id="btn-attach" aria-label="添加图片" title="添加图片">
+        <svg><use href="#i-plus"/></svg>
+      </button>
+      <input type="file" id="file" accept="image/png,image/jpeg,image/webp" hidden>
+      <textarea id="input" rows="1" placeholder="打字，或者把图片给它看…" aria-label="输入消息"></textarea>
+      <button class="circle send" id="btn-send" aria-label="发送" title="发送" disabled>
+        <svg><use href="#i-arrow-up"/></svg>
+      </button>
+    </div>
+  </div>
+  <p class="footnote">
+    <span id="footnote-backend">模型：尚未加载</span>
+    <span class="dot-sep optional">·</span>
+    <span class="optional">推理在本机完成，照片不上传</span>
+  </p>
+</footer>
+
+<button class="jump" id="jump" hidden>
+  <svg class="i" width="13" height="13"><use href="#i-arrow-down"/></svg>
+  回到最新
+</button>
+
+<div class="scrim" id="scrim" hidden></div>
+
+<aside class="drawer" id="drawer" aria-hidden="true" aria-label="历史对话">
+  <div class="drawer-head">
+    <h2>历史对话</h2>
+    <button class="icon-btn" id="btn-drawer-close" aria-label="关闭历史对话">
+      <svg><use href="#i-x"/></svg>
+    </button>
+  </div>
+  <label class="search">
+    <svg><use href="#i-search"/></svg>
+    <input id="search" type="search" placeholder="搜索对话" aria-label="搜索对话">
+  </label>
+  <div class="conversations" id="conversations"></div>
+  <div class="drawer-foot" id="drawer-foot">对话只保存在这台设备上</div>
+</aside>
+
+<section class="sheet" id="settings" aria-hidden="true" aria-label="设置">
+  <div class="sheet-head">
+    <h2>设置</h2>
+    <button class="icon-btn" id="btn-settings-close" aria-label="关闭设置">
+      <svg><use href="#i-x"/></svg>
+    </button>
+  </div>
+
+  <div class="sheet-body">
+    <div class="group">
+      <h3>模型</h3>
+      <p class="note">第一次使用需要下载约 1.6 GB 的权重，之后走浏览器缓存，不再下载。改动这些设置会重新加载模型。</p>
+
+      <div class="field">
+        <label for="sel-source">下载源</label>
+        <select id="sel-source">
+          <option value="modelscope">魔搭 ModelScope</option>
+          <option value="hfmirror">HuggingFace 镜像</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="sel-backend">计算后端</label>
+        <select id="sel-backend">
+          <option value="auto">自动（有 GPU 就用 GPU）</option>
+          <option value="gpu">WebGPU</option>
+          <option value="cpu">CPU（兜底）</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="sel-imgsize">图片最长边</label>
+        <select id="sel-imgsize">
+          <option value="448">448 px（推荐）</option>
+          <option value="896">896 px（更清晰、更慢）</option>
+          <option value="0">保持原图</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="num-ctx">上下文长度（token）</label>
+        <input type="number" id="num-ctx" min="1024" max="16384" step="1024" value="4096">
+      </div>
+
+      <div class="field">
+        <label for="num-maxtok">最多输出（token）</label>
+        <input type="number" id="num-maxtok" min="32" max="2048" step="32" value="512">
+      </div>
+
+      <div class="actions">
+        <button class="primary" id="btn-apply">应用并重新加载</button>
+        <button class="ghost" id="btn-settings-cancel">取消</button>
+      </div>
+    </div>
+
+    <div class="group">
+      <h3>存储</h3>
+      <dl>
+        <div class="kv"><dt>已缓存模型</dt><dd id="cache-size">—</dd></div>
+        <div class="kv"><dt>对话记录</dt><dd id="conv-count">—</dd></div>
+      </dl>
+      <div class="actions">
+        <button class="ghost" id="btn-clear-models">清除模型缓存</button>
+        <button class="ghost" id="btn-clear-convs">清除对话记录</button>
+      </div>
+    </div>
+
+    <div class="group">
+      <h3>关于</h3>
+      <dl>
+        <div class="kv"><dt>模型</dt><dd>MiniCPM-V 4.7 1B · Q4_K_M</dd></div>
+        <div class="kv"><dt>推理</dt><dd id="about-backend">—</dd></div>
+        <div class="kv"><dt>界面</dt><dd>LComni · 青瓷</dd></div>
+      </dl>
+      <details class="log">
+        <summary>运行日志</summary>
+        <pre id="log"></pre>
+      </details>
+    </div>
+  </div>
+</section>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>

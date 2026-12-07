@@ -1,0 +1,104 @@
+/* Design tokens.
+ *
+ * Values come from the MiniCPM design system (IceblueSakura/minicpm-design):
+ *   tokens/light.json, tokens/dark.json  -> colour
+ *   tokens/base.json                     -> radius, type scale, sizes, motion
+ * `celadon` (青瓷) is the default theme and overrides nothing, so those two files
+ * are the whole palette. Do not invent colours here: jade means "the model",
+ * ink means "you", cinnabar is reserved for real capture and for errors.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* surfaces */
+  --chrome: #f1f3ee;
+  --surface: #fafbf8;
+  --raised: #ffffff;
+  --sunken: #ebeee8;
+
+  /* text */
+  --ink: #17211d;
+  --ink-2: #47544e;
+  --ink-3: #5f6c66;
+
+  /* lines */
+  --line: #dfe3db;
+  --line-2: #c5ccc3;
+  --control: #838e87;
+
+  /* the model */
+  --jade: #0b6e5b;
+  --jade-wave: #12a383;
+  --jade-soft: #dcede6;
+  --on-jade: #ffffff;
+
+  /* real capture, destructive actions, errors */
+  --cinnabar: #c2351b;
+  --cinnabar-soft: #fae5dd;
+  --on-cinnabar: #ffffff;
+
+  /* waiting, not an error */
+  --amber: #855600;
+  --amber-soft: #f6ebd3;
+
+  /* you */
+  --you-wave: #2c3833;
+  --user-bubble: #e9ede6;
+
+  /* ---- metrics ---- */
+  --radius-control: 8px;
+  --radius-banner: 10px;
+  --radius-card: 12px;
+  --radius-composer: 14px;
+  --radius-sheet: 20px;
+
+  --text-caption: 12px;
+  --text-label: 13px;
+  --text-body: 14px;
+  --text-message: 14.5px;
+  --text-title: 15px;
+  --text-page: 20px;
+  --text-hero: 26px;
+
+  --touch: 44px;
+  --nav: 264px;
+  --thread: 760px;
+
+  --motion-fast: 150ms;
+  --motion-sheet: 240ms;
+  --motion-stage: 320ms;
+  --ease: cubic-bezier(.2, .7, .2, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --chrome: #0f1412;
+    --surface: #141a18;
+    --raised: #1b2320;
+    --sunken: #0b0f0d;
+
+    --ink: #e8ede8;
+    --ink-2: #b1bcb5;
+    --ink-3: #8e9a93;
+
+    --line: #28322e;
+    --line-2: #3c4843;
+    --control: #6b7770;
+
+    --jade: #5adbb8;
+    --jade-wave: #3fd0aa;
+    --jade-soft: #14332a;
+    --on-jade: #06231b;
+
+    --cinnabar: #ff8466;
+    --cinnabar-soft: #3b1c15;
+    --on-cinnabar: #2b0c05;
+
+    --amber: #e9be6c;
+    --amber-soft: #35290f;
+
+    --you-wave: #d5ddd7;
+    --user-bubble: #212a27;
+  }
+}

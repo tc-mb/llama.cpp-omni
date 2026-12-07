@@ -1,0 +1,12 @@
+# wllama runtime, copied from node_modules by `npm run setup`.
+vendor/
+
+node_modules/
+
+# Weights: download them, or drop them here for offline runs.
+models/
+
+# A stale listing from an older local server.
+__models
+
+.DS_Store

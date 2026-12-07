@@ -1,0 +1,796 @@
+// The shell: one conversation, history in a drawer, settings behind the gear.
+// The layout is LComni's (app/ios): the bar carries the product name, a reply
+// carries no bubble, and every finished answer ends with a quiet measurement line.
+
+import { brandMark } from './brand.js';
+import { toHtml } from './markdown.js';
+import { prepareImage } from './image.js';
+import { Engine, MODEL, ensureCrossOriginIsolation, probeWebGPU } from './engine.js';
+import {
+  loadConversations, saveConversations, createConversation, newMessage,
+  titleFrom, formatWhen,
+} from './store.js';
+
+const $ = id => document.getElementById(id);
+
+const SUGGESTIONS = [
+  ['这是什么', '这是什么？用一两句话说明。'],
+  ['翻译文字', '翻译图里的文字，先给原文，再给译文。'],
+  ['提取文字', '把图里的文字原样提取出来，保留分行。'],
+  ['总结内容', '用几句话总结这张图的内容。'],
+];
+
+const SETTING_KEYS = ['source', 'backend', 'ctx', 'imageSize', 'maxTokens'];
+
+const settings = {
+  source: localStorage.getItem('minicpmv.source') ?? 'modelscope',
+  backend: localStorage.getItem('minicpmv.backend') ?? 'auto',
+  ctx: Number(localStorage.getItem('minicpmv.ctx') ?? 4096),
+  imageSize: Number(localStorage.getItem('minicpmv.imageSize') ?? 448),
+  maxTokens: Number(localStorage.getItem('minicpmv.maxTokens') ?? 512),
+};
+
+const state = {
+  conversations: loadConversations(),
+  currentId: null,
+  sending: false,
+  abort: null,
+  draft: null,          // { data, thumb, url }
+  backend: null,        // 'gpu' | 'cpu' | null
+  loading: false,
+  stage: '',
+};
+
+const logLines = [];
+const engine = new Engine({ log });
+
+// ---------- small helpers ----------
+
+function log(...parts) {
+  const line = parts.map(p => (typeof p === 'string' ? p : JSON.stringify(p))).join(' ');
+  logLines.push(`${new Date().toLocaleTimeString('zh-CN', { hour12: false })}  ${line}`);
+  if (logLines.length > 300) logLines.splice(0, logLines.length - 300);
+  const pre = $('log');
+  if (pre) pre.textContent = logLines.join('\n');
+}
+
+let toastTimer = 0;
+function toast(text, ms = 2600) {
+  const el = $('toast');
+  el.textContent = text;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), ms);
+}
+
+const current = () => state.conversations.find(c => c.id === state.currentId) ?? null;
+
+function persist() {
+  saveConversations(state.conversations);
+  renderConversations();
+  renderCounts();
+}
+
+// ---------- empty state / thread ----------
+
+function render() {
+  const thread = $('thread');
+  const conversation = current();
+
+  if (!conversation || (!conversation.messages.length && !state.sending)) {
+    thread.replaceChildren(emptyState());
+    return;
+  }
+
+  const last = conversation.messages.length - 1;
+  thread.replaceChildren(...conversation.messages.map((message, index) =>
+    messageNode(message, { streaming: state.sending && index === last && message.role === 'assistant' })));
+  requestAnimationFrame(scrollToEnd);
+}
+
+function emptyState() {
+  const wrap = document.createElement('div');
+  wrap.className = 'empty';
+  wrap.innerHTML = `
+    <div class="mark">${brandMark(56)}</div>
+    <h2>想聊点什么？</h2>
+    <p>打字，或者把图片给它看。</p>
+    <div class="facts">
+      <span class="chip">${MODEL.label} · Q4_K_M</span>
+      <span class="chip">推理在本机，照片不上传</span>
+    </div>
+    <div class="facts" id="empty-progress" hidden>
+      <div class="progress"><i></i></div>
+    </div>
+    <button class="primary" id="btn-start">开始使用</button>
+    <p class="hint" id="empty-hint">首次使用需要下载约 1.6 GB 的权重</p>
+  `;
+
+  const startButton = wrap.querySelector('#btn-start');
+  const hint = wrap.querySelector('#empty-hint');
+
+  if (state.loading) {
+    startButton.disabled = true;
+    startButton.textContent = '准备中…';
+    wrap.querySelector('#empty-progress').hidden = false;
+    hint.textContent = stageText();
+  } else if (engine.ready) {
+    startButton.remove();
+    wrap.querySelector('#empty-progress').remove();
+    hint.remove();
+  } else {
+    startButton.addEventListener('click', startEngine);
+  }
+
+  return wrap;
+}
+
+function stageText() {
+  switch (state.stage) {
+    case 'isolate': return '正在启用跨源隔离…';
+    case 'gpu': return '正在检查 WebGPU…';
+    case 'download': return '正在下载模型（只需一次）…';
+    case 'cached': return '已找到浏览器缓存，正在加载…';
+    case 'load': return '正在加载模型…';
+    case 'fallback': return 'GPU 加载失败，改用 CPU 重试…';
+    default: return '正在准备…';
+  }
+}
+
+function messageNode(message, { streaming = false } = {}) {
+  if (message.role === 'user') {
+    const node = document.createElement('div');
+    node.className = 'msg user';
+
+    if (message.thumb) {
+      const photo = document.createElement('img');
+      photo.className = 'photo';
+      photo.src = message.thumb;
+      photo.alt = '发送的图片';
+      node.append(photo);
+    }
+
+    if (message.text) {
+      const bubble = document.createElement('div');
+      bubble.className = 'bubble';
+      bubble.textContent = message.text;
+      node.append(bubble);
+    }
+
+    return node;
+  }
+
+  const node = document.createElement('div');
+  node.className = 'msg assistant';
+  node.innerHTML = `
+    <div class="who"><span class="mark">${brandMark(18)}</span><span class="name"></span></div>
+    <div class="body"></div>
+    <div class="live mono" hidden></div>
+  `;
+  node.querySelector('.name').textContent = MODEL.label;
+
+  const body = node.querySelector('.body');
+  body.innerHTML = toHtml(message.text);
+  if (streaming) body.classList.add('caret');
+
+  if (!streaming) node.append(statsNode(message));
+  return node;
+}
+
+function statsNode(message) {
+  const line = document.createElement('div');
+  line.className = 'stats';
+
+  if (message.stopped) {
+    const stopped = document.createElement('span');
+    stopped.textContent = '已停止 · ';
+    line.append(stopped);
+  }
+
+  const measure = document.createElement('span');
+  const stats = message.stats;
+  measure.textContent = stats
+    ? `${MODEL.label} · ${Math.round(stats.tokensPerSecond)} tok/s · ${stats.seconds.toFixed(1)} 秒`
+    : MODEL.label;
+  line.append(measure);
+
+  const copy = iconAction('i-copy', '复制', async () => {
+    try {
+      await navigator.clipboard.writeText(message.text);
+      toast('已复制');
+    } catch {
+      toast('复制失败，请手动选中');
+    }
+  });
+
+  line.append(copy);
+  return line;
+}
+
+function iconAction(icon, label, onClick) {
+  const button = document.createElement('button');
+  button.className = 'action';
+  button.type = 'button';
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  button.innerHTML = `<svg><use href="#${icon}"/></svg>`;
+  button.addEventListener('click', onClick);
+  return button;
+}
+
+// ---------- sending ----------
+
+async function startEngine() {
+  if (state.loading || engine.ready) return;
+  state.loading = true;
+  render();
+  log('开始加载', settings);
+
+  try {
+    const result = await engine.load({
+      source: settings.source,
+      backend: settings.backend,
+      ctx: settings.ctx,
+      maxTokens: settings.maxTokens,
+      onProgress: ({ loaded, total }) => progress(loaded, total),
+      onStage: stage => {
+        state.stage = stage;
+        const hint = $('empty-hint');
+        if (hint) hint.textContent = stageText();
+      },
+    });
+
+    state.backend = result.backend;
+    state.loading = false;
+    state.stage = '';
+    updateChrome();
+    render();
+
+    if (!result.vision) {
+      toast('没有检测到视觉能力（mmproj 未生效），只能文字对话');
+    }
+    $('input')?.focus();
+  } catch (error) {
+    state.loading = false;
+    state.stage = '';
+    render();
+    toast(String(error.message ?? error), 5200);
+    log('加载失败', String(error.stack ?? error));
+  }
+}
+
+function progress(loaded, total) {
+  const bar = document.querySelector('#empty-progress i');
+  const hint = $('empty-hint');
+  if (!bar) return;
+
+  const mb = n => (n / 1e6).toFixed(0);
+  if (total > 0) {
+    bar.classList.remove('unknown');
+    bar.style.width = `${Math.min(100, (loaded / total) * 100).toFixed(1)}%`;
+    if (hint) hint.textContent = `正在下载模型 ${mb(loaded)} / ${mb(total)} MB（只需一次）`;
+  } else {
+    bar.classList.add('unknown');
+    if (hint) hint.textContent = `正在下载模型 ${mb(loaded)} MB…`;
+  }
+}
+
+function setSending(value) {
+  state.sending = value;
+  const send = $('btn-send');
+  send.disabled = !value && (!engine.ready || !hasInput());
+  send.classList.toggle('stopping', value);
+  send.innerHTML = `<svg><use href="#${value ? 'i-stop' : 'i-arrow-up'}"/></svg>`;
+  send.title = value ? '停止生成' : '发送';
+  send.setAttribute('aria-label', send.title);
+  $('btn-attach').disabled = value || !engine.ready;
+  $('input').disabled = value;
+}
+
+const hasInput = () => {
+  const text = $('input').value.trim();
+  return Boolean(text || state.draft);
+};
+
+async function send() {
+  if (state.sending || !engine.ready) return;
+
+  const input = $('input');
+  const text = input.value.trim();
+  if (!text && !state.draft) return;
+
+  const draft = state.draft;
+  const conversation = current();
+  const userText = text || '请描述这张图片。';
+
+  conversation.messages.push(newMessage('user', userText, draft ? { thumb: draft.thumb } : {}));
+  input.value = '';
+  autogrow();
+  clearDraft();
+  state.sending = true;
+  render();
+  setSending(true);
+
+  const answer = newMessage('assistant', '');
+  conversation.messages.push(answer);
+  render();
+
+  const node = $('thread').lastElementChild;
+  const body = node.querySelector('.body');
+  const live = node.querySelector('.live');
+  body.classList.add('caret');
+
+  state.abort = new AbortController();
+  let firstAt = null;
+  let fullText = '';
+
+  try {
+    const stats = await engine.ask({
+      messages: modelMessages(conversation, userText, draft?.data),
+      maxTokens: settings.maxTokens,
+      signal: state.abort.signal,
+      onDelta: (_, full) => {
+        fullText = full;
+        // Repainting on every token is wasteful; the eye cannot read faster than this.
+        const now = performance.now();
+        if (now - lastPaint < 60) return;
+        lastPaint = now;
+        body.innerHTML = toHtml(full);
+        if (firstAt === null) firstAt = now;
+        const seconds = (now - firstAt) / 1000;
+        if (seconds > 0.2) {
+          live.hidden = false;
+          live.textContent = `${Math.round(full.length / seconds)} 字/秒`;
+        }
+        if (nearEnd()) scrollToEnd();
+      },
+      onProgress: p => {
+        if (p.total && p.processed < p.total) {
+          live.hidden = false;
+          live.textContent = `读图中 ${p.processed}/${p.total}`;
+        }
+      },
+    });
+
+    answer.text = stats.text;
+    answer.stats = stats;
+    body.classList.remove('caret');
+    body.innerHTML = toHtml(stats.text);
+    live.remove();
+    node.append(statsNode(answer));
+
+    conversation.updatedAt = Date.now();
+    conversation.title = titleFrom(conversation.messages);
+    persist();
+  } catch (error) {
+    if (state.abort?.signal.aborted) stopTurn(conversation, answer, body, live, fullText);
+    else failTurn(error, answer, body, live, node);
+  } finally {
+    state.abort = null;
+    state.sending = false;
+    setSending(false);
+    if (nearEnd()) scrollToEnd();
+    $('input')?.focus();
+  }
+}
+
+let lastPaint = 0;
+
+function stopTurn(conversation, answer, body, live, fullText) {
+  body.classList.remove('caret');
+  live.remove();
+
+  if (fullText) {
+    answer.text = `${fullText} …`;
+    answer.stopped = true;
+    body.innerHTML = toHtml(answer.text);
+  } else {
+    answer.text = '';
+    answer.stopped = true;
+    body.textContent = '已停止。';
+  }
+
+  conversation.updatedAt = Date.now();
+  conversation.title = titleFrom(conversation.messages);
+  persist();
+}
+
+function failTurn(error, answer, body, live, node) {
+  body.classList.remove('caret');
+  body.classList.add('is-error');
+  body.textContent = `出错了：${error.message ?? error}`;
+  live.remove();
+  log('生成失败', String(error.stack ?? error));
+}
+
+/** Text history plus the picture, which only ever rides on the current turn. */
+function modelMessages(conversation, userText, imageData) {
+  const history = conversation.messages
+    .slice(0, -1)
+    .slice(-8)
+    .map(m => ({ role: m.role, content: m.text }));
+
+  const last = imageData
+    ? [{ type: 'image', data: imageData }, { type: 'text', text: userText }]
+    : userText;
+
+  return [...history, { role: 'user', content: last }];
+}
+
+// ---------- composer ----------
+
+function autogrow() {
+  const el = $('input');
+  el.style.height = 'auto';
+  el.style.height = `${Math.min(168, el.scrollHeight)}px`;
+}
+
+function clearDraft() {
+  if (state.draft?.url) URL.revokeObjectURL(state.draft.url);
+  state.draft = null;
+  $('attachments').replaceChildren();
+  renderSuggestions();
+}
+
+async function attach(file) {
+  if (!file || !file.type.startsWith('image/')) return;
+  try {
+    const prepared = await prepareImage(file, settings.imageSize);
+    if (state.draft?.url) URL.revokeObjectURL(state.draft.url);
+    state.draft = prepared;
+
+    const thumb = document.createElement('div');
+    thumb.className = 'thumb';
+    thumb.innerHTML = `<img alt="待发送的图片"><button type="button" aria-label="移除图片">×</button>`;
+    thumb.querySelector('img').src = prepared.url;
+    thumb.querySelector('button').addEventListener('click', () => {
+      clearDraft();
+      setSending(false);
+    });
+    $('attachments').replaceChildren(thumb);
+    renderSuggestions();
+    setSending(false);
+    $('input').focus();
+  } catch (error) {
+    toast(`图片读取失败：${error.message ?? error}`);
+  }
+}
+
+function renderSuggestions() {
+  const row = $('suggestions');
+  if (!state.draft) {
+    row.hidden = true;
+    row.replaceChildren();
+    return;
+  }
+
+  row.replaceChildren(...SUGGESTIONS.map(([label, prompt]) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.innerHTML = `${label}<svg><use href="#i-arrow-right"/></svg>`;
+    button.addEventListener('click', () => {
+      $('input').value = prompt;
+      autogrow();
+      setSending(false);
+      $('input').focus();
+    });
+    return button;
+  }));
+  row.hidden = false;
+}
+
+// ---------- drawer ----------
+
+function openDrawer() {
+  renderConversations();
+  $('drawer').classList.add('open');
+  $('drawer').setAttribute('aria-hidden', 'false');
+  $('scrim').hidden = false;
+  requestAnimationFrame(() => $('scrim').classList.add('open'));
+  $('search').focus();
+}
+
+function closeDrawer() {
+  $('drawer').classList.remove('open');
+  $('drawer').setAttribute('aria-hidden', 'true');
+  $('scrim').classList.remove('open');
+  setTimeout(() => { if (!$('scrim').classList.contains('open')) $('scrim').hidden = true; }, 240);
+}
+
+function renderConversations() {
+  const query = ($('search')?.value ?? '').trim().toLowerCase();
+  const list = state.conversations
+    .filter(c => c.messages.length)
+    .filter(c => !query || (c.title || '').toLowerCase().includes(query))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+
+  const box = $('conversations');
+  box.replaceChildren();
+
+  if (!list.length) {
+    const empty = document.createElement('p');
+    empty.className = 'note';
+    empty.style.padding = '8px 10px';
+    empty.textContent = query ? '没有匹配的对话' : '还没有对话';
+    box.append(empty);
+    return;
+  }
+
+  for (const conversation of list) {
+    const row = document.createElement('div');
+    row.className = 'conv';
+    row.tabIndex = 0;
+    row.setAttribute('aria-current', String(conversation.id === state.currentId));
+    row.innerHTML = `
+      <span class="text"><span class="title"></span><span class="when"></span></span>
+      <span class="row-actions">
+        <button type="button" aria-label="重命名" title="重命名"><svg><use href="#i-compose"/></svg></button>
+        <button type="button" aria-label="删除" title="删除"><svg><use href="#i-trash"/></svg></button>
+      </span>
+    `;
+    row.querySelector('.title').textContent = conversation.title || '新对话';
+    row.querySelector('.when').textContent = formatWhen(conversation.updatedAt);
+
+    const [rename, remove] = row.querySelectorAll('.row-actions button');
+    rename.addEventListener('click', event => { event.stopPropagation(); renameConversation(conversation, row); });
+    remove.addEventListener('click', event => { event.stopPropagation(); deleteConversation(conversation); });
+
+    row.addEventListener('click', () => {
+      if (state.sending) return toast('正在生成，先停止当前回答');
+      state.currentId = conversation.id;
+      closeDrawer();
+      render();
+      renderConversations();
+      updateChrome();
+    });
+    row.addEventListener('keydown', event => {
+      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); row.click(); }
+    });
+
+    box.append(row);
+  }
+}
+
+function renameConversation(conversation, row) {
+  const title = row.querySelector('.title');
+  const field = document.createElement('input');
+  field.value = conversation.title || '';
+  field.setAttribute('aria-label', '对话名称');
+  field.style.cssText = 'width:100%;border:1px solid var(--control);border-radius:6px;padding:2px 6px;font:inherit;font-size:13px;background:var(--raised);color:var(--ink)';
+  title.replaceWith(field);
+  field.focus();
+  field.select();
+
+  const commit = () => {
+    const value = field.value.trim();
+    if (value) conversation.title = value.slice(0, 40);
+    conversation.updatedAt = Date.now();
+    persist();
+  };
+
+  field.addEventListener('keydown', event => {
+    if (event.key === 'Enter') { event.preventDefault(); commit(); }
+    if (event.key === 'Escape') { event.preventDefault(); renderConversations(); }
+  });
+  field.addEventListener('blur', commit, { once: true });
+}
+
+function deleteConversation(conversation) {
+  if (!confirm(`删除「${conversation.title || '新对话'}」？这个操作无法撤销。`)) return;
+  state.conversations = state.conversations.filter(c => c.id !== conversation.id);
+  if (state.currentId === conversation.id) {
+    state.currentId = state.conversations[0]?.id ?? null;
+    if (!state.currentId) startNewConversation();
+  }
+  persist();
+  render();
+  updateChrome();
+}
+
+function startNewConversation() {
+  if (state.sending) return toast('正在生成，先停止当前回答');
+
+  // Already on a blank one? Reuse it instead of stacking empty threads.
+  const blank = current();
+  if (blank && !blank.messages.length) {
+    clearDraft();
+    render();
+    updateChrome();
+    return $('input').focus();
+  }
+
+  const conversation = createConversation();
+  state.conversations.unshift(conversation);
+  state.currentId = conversation.id;
+  clearDraft();
+  render();
+  persist();
+  updateChrome();
+  $('input').focus();
+}
+
+// ---------- settings ----------
+
+function fillSettings() {
+  $('sel-source').value = settings.source;
+  $('sel-backend').value = settings.backend;
+  $('sel-imgsize').value = String(settings.imageSize);
+  $('num-ctx').value = settings.ctx;
+  $('num-maxtok').value = settings.maxTokens;
+  $('log').textContent = logLines.join('\n');
+  renderCounts();
+}
+
+function openSettings() {
+  fillSettings();
+  $('settings').classList.add('open');
+  $('settings').setAttribute('aria-hidden', 'false');
+  $('scrim').hidden = false;
+  requestAnimationFrame(() => $('scrim').classList.add('open'));
+  probeWebGPU().then(probe => {
+    $('about-backend').textContent = engine.ready
+      ? (engine.backend === 'gpu' ? 'WebGPU' : 'CPU')
+      : (probe.ok ? `WebGPU 可用（${probe.name}）` : `不可用：${probe.reason}`);
+  });
+}
+
+function closeSettings() {
+  $('settings').classList.remove('open');
+  $('settings').setAttribute('aria-hidden', 'true');
+  $('scrim').classList.remove('open');
+  setTimeout(() => { if (!$('scrim').classList.contains('open')) $('scrim').hidden = true; }, 240);
+}
+
+async function renderCounts() {
+  const count = state.conversations.filter(c => c.messages.length).length;
+  $('conv-count').textContent = count ? `${count} 段` : '—';
+  const bytes = await engine.cachedBytes().catch(() => 0);
+  $('cache-size').textContent = bytes > 0 ? `${(bytes / 1e6).toFixed(0)} MB` : '未缓存';
+}
+
+function applySettings() {
+  settings.source = $('sel-source').value;
+  settings.backend = $('sel-backend').value;
+  settings.imageSize = Number($('sel-imgsize').value);
+  settings.ctx = Number($('num-ctx').value) || 4096;
+  settings.maxTokens = Number($('num-maxtok').value) || 512;
+
+  for (const key of SETTING_KEYS) localStorage.setItem(`minicpmv.${key}`, String(settings[key]));
+  // Engine options are baked in at load time; the honest way to apply them is a reload.
+  location.reload();
+}
+
+// ---------- chrome ----------
+
+function updateChrome() {
+  $('footnote-backend').textContent = engine.ready
+    ? `后端：${engine.backend === 'gpu' ? 'WebGPU' : 'CPU'}`
+    : '模型：尚未加载';
+}
+
+function nearEnd() {
+  const main = $('main');
+  return main.scrollHeight - main.scrollTop - main.clientHeight < 120;
+}
+
+function scrollToEnd() {
+  $('main').scrollTop = $('main').scrollHeight;
+  $('jump').hidden = true;
+}
+
+// ---------- wiring ----------
+
+$('brand-small').innerHTML = brandMark(20);
+
+$('btn-history').addEventListener('click', openDrawer);
+$('btn-drawer-close').addEventListener('click', closeDrawer);
+$('btn-settings').addEventListener('click', openSettings);
+$('btn-settings-close').addEventListener('click', closeSettings);
+$('btn-settings-cancel').addEventListener('click', closeSettings);
+$('btn-new').addEventListener('click', startNewConversation);
+$('btn-apply').addEventListener('click', applySettings);
+
+$('scrim').addEventListener('click', () => { closeDrawer(); closeSettings(); });
+
+$('search').addEventListener('input', renderConversations);
+
+$('btn-send').addEventListener('click', () => {
+  if (state.sending) state.abort?.abort();
+  else send();
+});
+
+$('btn-attach').addEventListener('click', () => $('file').click());
+$('file').addEventListener('change', () => {
+  attach($('file').files?.[0]);
+  $('file').value = '';
+});
+
+$('input').addEventListener('input', () => { autogrow(); setSending(false); });
+$('input').addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    send();
+  }
+});
+
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return;
+  closeDrawer();
+  closeSettings();
+});
+
+$('input').addEventListener('paste', event => {
+  const file = [...(event.clipboardData?.files ?? [])].find(f => f.type.startsWith('image/'));
+  if (!file) return;
+  event.preventDefault();
+  attach(file);
+});
+
+document.addEventListener('dragover', event => {
+  if (!event.dataTransfer?.types.includes('Files')) return;
+  event.preventDefault();
+});
+
+document.addEventListener('drop', event => {
+  const file = [...(event.dataTransfer?.files ?? [])].find(f => f.type.startsWith('image/'));
+  if (!file) return;
+  event.preventDefault();
+  attach(file);
+});
+
+$('main').addEventListener('scroll', () => {
+  $('jump').hidden = nearEnd();
+});
+$('jump').addEventListener('click', scrollToEnd);
+
+$('btn-clear-models').addEventListener('click', async () => {
+  const bytes = await engine.cachedBytes().catch(() => 0);
+  if (!bytes) return toast('当前没有缓存的模型');
+  if (!confirm(`清除已缓存的 ${(bytes / 1e6).toFixed(0)} MB 模型？下次使用需要重新下载。`)) return;
+  try {
+    await engine.clearCache();
+    toast('已清除模型缓存');
+    renderCounts();
+  } catch (error) {
+    toast(`清除失败：${error.message ?? error}`);
+  }
+});
+
+$('btn-clear-convs').addEventListener('click', () => {
+  if (!confirm('清除这台设备上的全部对话记录？')) return;
+  state.conversations = [];
+  startNewConversation();
+  renderCounts();
+  toast('对话记录已清除');
+});
+
+// ---------- boot ----------
+
+async function boot() {
+  setSending(false);
+  autogrow();
+  updateChrome();
+
+  // Isolation first: it reloads the page, and nothing else should run twice.
+  if (!globalThis.crossOriginIsolated) {
+    const isolated = await ensureCrossOriginIsolation();
+    if (!isolated) toast('无法启用跨源隔离，推理可能不可用。请用 Chrome / Edge 或 npm start。', 6000);
+  }
+
+  if (!state.conversations.length) {
+    state.conversations.unshift(createConversation());
+  }
+  state.currentId = state.conversations[0]?.id ?? null;
+  if (!state.currentId) startNewConversation();
+
+  render();
+  renderConversations();
+  renderCounts();
+  $('input').focus();
+
+  // Already downloaded? Then there is nothing to ask permission for: load it.
+  const cached = await engine.cachedBytes().catch(() => 0);
+  if (cached > 0 && !engine.ready) startEngine();
+}
+
+boot();

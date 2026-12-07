@@ -1,0 +1,16 @@
+{
+  "name": "@llama-omni/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "MiniCPM-V in the browser: WebGPU inference through wllama, no server",
+  "scripts": {
+    "start": "node serve.mjs",
+    "setup": "node tools/vendor.mjs",
+    "postinstall": "node tools/vendor.mjs"
+  },
+  "dependencies": {
+    "@wllama/wllama": "3.13.0",
+    "@wllama/wllama-compat": "3.13.0"
+  }
+}
