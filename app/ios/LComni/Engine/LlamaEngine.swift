@@ -855,8 +855,15 @@ actor LlamaEngine: Engine, ContextSizedEngine {
     // MARK: Teardown
 
     private func unloadNow() {
+        // The mtmd context keeps `coremlPath` as a bare `const char *`, so it has to outlive
+        // `mtmd_free` and be released after it. Nothing else frees it, which used to leak the
+        // string on every model switch.
         if let vision { mtmd_free(vision) }
         vision = nil
+        if let coremlPath {
+            free(coremlPath)
+            self.coremlPath = nil
+        }
         if let context { llama_free(context) }
         context = nil
         if let model { llama_model_free(model) }
