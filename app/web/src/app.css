@@ -231,6 +231,87 @@ main {
   object-fit: cover;
 }
 
+/* The edit affordance sits under the bubble and stays out of the flow: a sent
+   question should read as a statement, not as a row with controls attached. It
+   is brought back when the pointer arrives, on keyboard focus, and always on
+   touch, where there is no hover to discover it with. */
+.msg.user { position: relative; }
+
+.msg-tools {
+  position: absolute;
+  right: 0;
+  bottom: -22px;
+  display: flex;
+  z-index: 1;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-fast) var(--ease);
+}
+
+.msg.user:hover .msg-tools,
+.msg.user:focus-within .msg-tools {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .msg-tools { opacity: 1; pointer-events: auto; }
+}
+
+.msg-tools .action {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  transition: background var(--motion-fast) var(--ease), color var(--motion-fast) var(--ease);
+}
+
+.msg-tools .action svg { width: 13px; height: 13px; }
+.msg-tools .action:hover { color: var(--ink); background: var(--sunken); }
+
+/* Editing in place: the bubble keeps its shape, so the text does not jump from
+   one width to another when the field takes over. */
+.msg.user .bubble.editing {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(560px, 100%);
+  white-space: normal;
+}
+
+.edit-field {
+  width: 100%;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-message);
+  line-height: 1.62;
+  overflow: hidden;
+  resize: none;
+}
+
+.edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.edit-actions .primary,
+.edit-actions .ghost {
+  padding: 4px 12px;
+  font-size: var(--text-label);
+}
+
 /* No bubble: mark, name, then full-width text. */
 .msg.assistant { align-items: stretch; gap: 8px; }
 

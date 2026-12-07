@@ -141,6 +141,7 @@ function messageNode(message, { streaming = false } = {}) {
   if (message.role === 'user') {
     const node = document.createElement('div');
     node.className = 'msg user';
+    node.dataset.id = message.id;
 
     if (message.thumb) {
       const photo = document.createElement('img');
@@ -155,6 +156,14 @@ function messageNode(message, { streaming = false } = {}) {
       bubble.className = 'bubble';
       bubble.textContent = message.text;
       node.append(bubble);
+
+      // Reached from the bubble rather than the bar, so the row itself stays quiet
+      // until you point at it — the phone puts the same menu behind a long press.
+      // A picture with no words has nothing to edit, so it gets no pencil.
+      const tools = document.createElement('div');
+      tools.className = 'msg-tools';
+      tools.append(iconAction('i-compose', '编辑', () => editMessage(message.id)));
+      node.append(tools);
     }
 
     return node;
@@ -162,6 +171,7 @@ function messageNode(message, { streaming = false } = {}) {
 
   const node = document.createElement('div');
   node.className = 'msg assistant';
+  node.dataset.id = message.id;
   node.innerHTML = `
     <div class="who"><span class="mark">${brandMark(18)}</span><span class="name"></span></div>
     <div class="body"></div>
@@ -339,6 +349,101 @@ function regenerate(messageId) {
   streamAnswer(conversation, question, null);
 }
 
+/* Change a question that has already been sent. Everything after it stops being
+   a valid history the moment the words change, so those turns are dropped and the
+   reply is produced again from the edit — which is why there is a confirmation
+   whenever there is anything to lose.
+
+   The picture is not re-sent: only the thumbnail survives a reload, so editing a
+   vision turn turns it back into text. That is stated in the toast rather than
+   silently swallowing the image. */
+function editMessage(messageId) {
+  if (state.sending) return toast('正在生成，先停止当前回答');
+  // Editing only matters because the answer is rebuilt, which needs the model —
+  // the same reason the send button stays disabled until it is loaded.
+  if (!engine.ready) return toast('模型还没准备好，稍后再编辑');
+
+  const conversation = current();
+  const index = conversation.messages.findIndex(m => m.id === messageId);
+  if (index < 0) return;
+  const message = conversation.messages[index];
+
+  const node = $('thread').querySelector(`.msg[data-id="${messageId}"]`);
+  const bubble = node?.querySelector('.bubble');
+  if (!bubble) return;
+
+  const editor = document.createElement('div');
+  editor.className = 'bubble editing';
+  editor.innerHTML = `
+    <textarea class="edit-field" aria-label="编辑消息"></textarea>
+    <div class="edit-actions">
+      <button class="ghost" type="button" data-act="cancel">取消</button>
+      <button class="primary" type="button" data-act="save">保存</button>
+    </div>
+  `;
+
+  const field = editor.querySelector('.edit-field');
+  field.value = message.text;
+
+  // Grows with its text. Done here rather than with `field-sizing: content` so the
+  // field behaves the same wherever the page is opened.
+  const autosize = () => {
+    field.style.height = 'auto';
+    field.style.height = `${field.scrollHeight}px`;
+  };
+  field.addEventListener('input', autosize);
+
+  const close = () => {
+    editor.replaceWith(bubble);
+    $('input')?.focus();
+  };
+
+  const save = () => {
+    const text = field.value.trim();
+    if (!text) return toast('消息不能为空');
+
+    // Nothing after it means nothing to lose, so no prompt.
+    const later = conversation.messages.length - index - 1;
+    if (later > 0 && !confirm(`保存后，这条之后的 ${later} 条消息会被删除，模型会重新回答。继续？`)) return;
+
+    message.text = text;
+    conversation.messages.splice(index + 1);
+    conversation.updatedAt = Date.now();
+    conversation.title = titleFrom(conversation.messages);
+    persist();
+
+    state.sending = true;
+    render();
+    setSending(true);
+    streamAnswer(conversation, text, null);
+
+    if (message.thumb) toast('图片只保留了缩略图，这轮按纯文字重答');
+  };
+
+  bubble.replaceWith(editor);
+
+  autosize();
+  field.focus();
+  field.setSelectionRange(field.value.length, field.value.length);
+
+  editor.querySelector('[data-act="cancel"]').addEventListener('click', close);
+  editor.querySelector('[data-act="save"]').addEventListener('click', save);
+
+  field.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      close();
+    }
+    // Return inserts a line break here, unlike the composer: a question that has
+    // already been sent has no reason to be one line, and losing it to a stray
+    // Return would be the opposite of what this control is for.
+    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      save();
+    }
+  });
+}
+
 async function streamAnswer(conversation, userText, imageData) {
   const answer = newMessage('assistant', '');
   conversation.messages.push(answer);
@@ -434,8 +539,10 @@ function failTurn(error, answer, body, live, node) {
 
 /** Text history plus the picture, which only ever rides on the current turn. */
 function modelMessages(conversation, userText, imageData) {
+  // The last two stored turns are the question being asked and the empty reply
+  // streamAnswer has just appended, so the question must not be counted again.
   const history = conversation.messages
-    .slice(0, -1)
+    .slice(0, -2)
     .slice(-8)
     .map(m => ({ role: m.role, content: m.text }));
 
