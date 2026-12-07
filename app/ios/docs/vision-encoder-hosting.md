@@ -171,6 +171,29 @@ when it is set — the tensors a fallback would read are null, so falling back w
 rather than a slow path. A mismatched encoder (the 1B one against the 35B projector) is
 detected by width and simply not used, leaving the ggml path intact.
 
+## Measured on both devices
+
+Full tower, one tile, sustained. The `ggml` column is the same image with `-no-coreml`.
+
+| device | model | Neural Engine | ggml / GPU | speed-up |
+|---|---|---|---|---|
+| iPhone 18 Pro Max | 4.7 1B (width 1024) | 54 ms | 124 ms | 2.3x |
+| iPad Pro M4 | 4.7 35B-A3B (width 2048) | 105 ms | 213 ms | 2.0x |
+
+And the memory side, which matters more for the 35B: with the encoder in place the ggml
+tower is never loaded, so the vision weights go from about 1.1 GB to 84 MB — which on a
+phone is memory the expert window and the KV cache get to keep.
+
+```
+[ane] loaded ... embed=2048 pos=1152 f16
+les.moe.layout = expert_major_packed
+encoder covers the vision tower; 1035.6 MB of ggml vision weights not loaded, 84.0 MB allocated
+```
+
+The 35B needs the LES packing in its GGUF (`les.moe.layout`) to stream at all; a
+non-LES copy of the same weights has to be mapped whole and does not fit, which is a
+property of the file, not of this encoder.
+
 ## Left to do
 
 - Device-side extraction (`AppleArchive` framework, or `compression_decode_buffer` for the
