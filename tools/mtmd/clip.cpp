@@ -152,6 +152,11 @@ struct clip_ctx {
     gguf_context_ptr ctx_gguf;
     ggml_context_ptr ctx_data;
 
+    /// True when the CoreML encoder holds the vision tower and its ggml copies were not loaded.
+    /// The encode path must then refuse to fall back to the ggml graph: the tensors it would
+    /// read are null, so a fallback would be a crash rather than a slow path.
+    bool ggml_vision_absent = false;
+
     std::vector<uint8_t> buf_compute_meta;
 
     std::vector<ggml_backend_t> backend_ptrs;
@@ -1034,6 +1039,15 @@ struct clip_model_loader {
 
     bool has_vision = false;
     bool has_audio  = false;
+    /// When a full-pipeline accelerator holds the tower, its ggml copies are dead weight:
+    /// around 1 GB of the same weights. Names beginning with this prefix are left unloaded.
+    ///
+    /// Two exceptions, both small and both needed by the host side of the encoder path: the
+    /// position table, which is gathered per tile (22 MB rather than the tower's linear layers),
+    /// and the merger tensors under `mm.`, which shape queries read. Everything else under `v.`
+    /// is a matrix the encoder already has.
+    std::string skip_prefix;  // empty: load everything, the default
+    std::vector<std::string> keep_despite_prefix = {"v.position_embd"};
 
     // TODO @ngxson : we should not pass clip_ctx here, it should be clip_model
     clip_model_loader(const char * fname, bool skip_tensors = false) : fname(fname) {
@@ -1094,6 +1108,44 @@ struct clip_model_loader {
                     __func__, i, ggml_n_dims(cur), cur->name, tensor_size, offset, cur->ne[0], cur->ne[1], cur->ne[2], cur->ne[3], ggml_type_name(type));
             }
         }
+    }
+
+    /// Reads a u32 metadata value without loading any tensor, for decisions that must be made
+    /// before the weights are read.
+    bool peek_u32(const std::string & key, int & output) const {
+        const int i = gguf_find_key(ctx_gguf.get(), key.c_str());
+        if (i < 0) {
+            return false;
+        }
+        output = (int) gguf_get_val_u32(ctx_gguf.get(), i);
+        return true;
+    }
+
+    /// Total size of the vision tensors in the file, for logging what skipping them saved.
+    ///
+    /// Counts every tensor whose name marks it as part of the tower (`v.` in the GGUF
+    /// vocabulary). Cheap: only the header is read.
+    size_t vision_tensor_bytes() const {
+        size_t total = 0;
+        const int64_t n = gguf_get_n_tensors(ctx_gguf.get());
+        for (int64_t i = 0; i < n; ++i) {
+            const char * name = gguf_get_tensor_name(ctx_gguf.get(), i);
+            if (name == nullptr) {
+                continue;
+            }
+            const std::string s(name);
+            bool keep = false;
+            for (const auto & k : keep_despite_prefix) {
+                if (s.rfind(k, 0) == 0) {
+                    keep = true;
+                    break;
+                }
+            }
+            if (!keep && s.rfind("v.", 0) == 0) {
+                total += gguf_get_tensor_size(ctx_gguf.get(), i);
+            }
+        }
+        return total;
     }
 
     void load_hparams(clip_model & model, clip_modality modality) {
@@ -1730,7 +1782,20 @@ struct clip_model_loader {
 
         // helper function
         std::unordered_set<std::string> loaded_tensor_names;
-        auto get_tensor = [&](const std::string & name, bool required = true) {
+        auto get_tensor = [&](const std::string & name, bool required = true) -> ggml_tensor * {
+            bool keep = false;
+            for (const auto & k : keep_despite_prefix) {
+                if (name.rfind(k, 0) == 0) {
+                    keep = true;
+                    break;
+                }
+            }
+            if (!skip_prefix.empty() && !keep && name.rfind(skip_prefix, 0) == 0) {
+                // Deliberately absent. Returning nullptr is safe as long as nothing reads it,
+                // which is what the caller promises by setting `skip_prefix`; the encode path
+                // refuses to touch the ggml graph when it did (see clip_image_batch_encode).
+                return nullptr;
+            }
             // Each tensor should only be loaded once; duplicates indicate a bug
             if (loaded_tensor_names.count(name)) {
                 throw std::runtime_error(string_format("%s: tensor already loaded: %s\n", __func__, name.c_str()));
@@ -2998,15 +3063,12 @@ struct clip_init_result clip_init(const char * fname, struct clip_context_params
         if (loader.has_vision) {
             ctx_vision = new clip_ctx(ctx_params);
             loader.load_hparams(ctx_vision->model, CLIP_MODALITY_VISION);
-            loader.load_tensors(*ctx_vision);
-            if (ctx_params.warmup) {
-                loader.warmup(*ctx_vision);
-            }
-            if (ctx_params.qnn_model_path && ctx_params.qnn_model_path[0] != '\0' &&
-                    ctx_vision->model.proj_type == PROJECTOR_TYPE_MINICPM_OCR_1_0) {
-                ctx_vision->qnn_model = clip_qnn_loadModel(ctx_params.qnn_model_path,
-                                                           ctx_params.qnn_skel_dir);
-            }
+
+            // Load the encoder before the ggml tensors, because its presence decides whether
+            // they are needed at all. The tower is about 1.0 GB and the encoder contains the
+            // same weights; holding both would waste the gigabyte for nothing, which matters
+            // most on the phones this runs on.
+            bool encoder_covers_tower = false;
 #if defined(ENABLE_COREML)
             // The encoder is only meaningful for the projector it was exported for;
             // loading it against another one would produce plausible-looking numbers
@@ -3034,12 +3096,58 @@ struct clip_init_result clip_init(const char * fname, struct clip_context_params
                         LOG_WRN("%s: encoder grid %d is not square; tiles left as the model "
                                 "resizes them, so the encoder may not be used\n", __func__, capacity);
                     }
+
+                    // The output width has to match the projector's, or the caller's buffer is
+                    // the wrong size. `projection_dim` comes from the metadata, so this is known
+                    // before any tensor is read — which is what makes skipping them safe.
+                    const int encoder_embd = clip_coreml_embed_dim(ctx_vision->coreml_model);
+                    int proj_dim = ctx_vision->model.hparams.projection_dim;
+                    if (proj_dim <= 0) {
+                        // not every architecture writes it into the metadata; ask the header
+                        loader.peek_u32(string_format(KEY_PROJ_DIM, "v"), proj_dim);
+                    }
+                    if (proj_dim > 0 && encoder_embd != proj_dim) {
+                        LOG_WRN("%s: encoder emits %d floats but the projector expects %d; "
+                                "not using it\n", __func__, encoder_embd, proj_dim);
+                        clip_coreml_closeModel(ctx_vision->coreml_model);
+                        ctx_vision->coreml_model = nullptr;
+                    } else {
+                        encoder_covers_tower = true;
+                    }
                 } else {
                     LOG_WRN("%s: could not load the CoreML encoder at %s; using ggml\n",
                             __func__, ctx_params.coreml_model_path);
                 }
             }
 #endif
+
+            // The tower's ggml copies are dropped when the encoder holds them; the small merger
+            // tensors stay so shape queries keep working.
+            if (encoder_covers_tower) {
+                loader.skip_prefix = "v.";
+                ctx_vision->ggml_vision_absent = true;
+            }
+            loader.load_tensors(*ctx_vision);
+            if (ctx_params.warmup && !encoder_covers_tower) {
+                // The ggml warm-up builds the graph that would read the tensors just skipped.
+                loader.warmup(*ctx_vision);
+            }
+            if (encoder_covers_tower) {
+                // Report what was actually allocated rather than what the file holds: the two
+                // differ now, and the allocated number is the one that matters on a phone.
+                size_t allocated = 0;
+                for (const auto & entry : ctx_vision->mem_usage) {
+                    allocated += entry.second;
+                }
+                LOG_INF("%s: encoder covers the vision tower; %.1f MB of ggml vision weights not "
+                        "loaded, %.1f MB allocated\n", __func__,
+                        1.0e-6 * (double) loader.vision_tensor_bytes(), 1.0e-6 * (double) allocated);
+            }
+            if (ctx_params.qnn_model_path && ctx_params.qnn_model_path[0] != '\0' &&
+                    ctx_vision->model.proj_type == PROJECTOR_TYPE_MINICPM_OCR_1_0) {
+                ctx_vision->qnn_model = clip_qnn_loadModel(ctx_params.qnn_model_path,
+                                                           ctx_params.qnn_skel_dir);
+            }
 
             // TODO: we don't support audio for Gemma 3N, but GGUF contains audio tensors
             // we can remove this check when we implement audio support for Gemma 3N
@@ -3572,12 +3680,19 @@ bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_ima
                                           pos, vec) == 0) {
                 return true;
             }
-            LOG_WRN("%s: CoreML encode failed, falling back to ggml\n", __func__);
+            LOG_WRN("%s: CoreML encode failed\n", __func__);
         } else {
-            LOG_WRN("%s: CoreML encoder takes %d patches (%d tokens), image has %d (%d); using ggml\n",
+            LOG_WRN("%s: CoreML encoder takes %d patches (%d tokens), image has %d (%d)\n",
                     __func__, clip_coreml_patch_capacity(ctx->coreml_model), model_tokens,
                     patches, expect_tokens);
         }
+        if (ctx->ggml_vision_absent) {
+            // There is no graph to fall back to: the tower's tensors were never loaded because
+            // the encoder was supposed to cover them. Say so instead of dereferencing null.
+            LOG_ERR("%s: no fallback available, the ggml vision tensors were skipped\n", __func__);
+            return false;
+        }
+        LOG_WRN("%s: falling back to ggml\n", __func__);
     }
 #endif
 

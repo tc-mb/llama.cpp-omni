@@ -7,6 +7,22 @@ earlier MiniCPM-V apps did it.
 
 ## Layout
 
+The encoder lives **beside the model it feeds**, not in a folder of its own: the two are
+useless apart, and a reader looking at `LCO-MiniCPM-V-4.7-35B-A3B-gguf/` should find
+everything that model needs in one place. Same file name in every model folder, so the app
+can derive the URL from the model it just downloaded:
+
+```
+LCO-MiniCPM-V-4.7-1B-gguf/
+    LCO-MiniCPM-V-4_7-1B-Q4_K_M.gguf
+    mmproj-model-f16.gguf
+    coreml_minicpmv47_vit_f16.aar       843,597,157   output width 1024
+LCO-MiniCPM-V-4.7-35B-A3B-gguf/
+    LCO-MiniCPM-V-4_7-35B-A3B-mix_q3gud_im.gguf
+    mmproj-model-f16.gguf
+    coreml_minicpmv47_vit_f16.aar       852,108,086   output width 2048
+```
+
 One encoder per **text model width**. The vision tower is identical between the 1B and 35B
 `mmproj` files (both 27 layers, dim 1152, ffn 4304); the only tensor that differs is the
 final merger's down-projection, 1024 against 2048. That width is the encoder's output width
@@ -21,7 +37,7 @@ and has to match the projector it feeds, so the two are separate artefacts:
 
 | | |
 |---|---|
-| ModelScope | `zerg13/LComni`, folder `vision-ane/` |
+| ModelScope | `zerg13/LComni`, inside each model's own folder |
 | format | AppleArchive (`.aar`), LZFSE |
 | 1B | 843,597,157 bytes, md5 `e0c5a3172cde000e7e42c0969afb4fea` |
 | 35B | 852,108,086 bytes, md5 `6c20c1555a5d582572ce6325b3a43ccf` |
@@ -30,7 +46,7 @@ URL form, the same `api/v1` spelling the GGUF downloads use (see `DownloadHost.u
 friendlier `resolve/master` path 404s for files inside a subdirectory):
 
 ```
-https://modelscope.cn/api/v1/models/zerg13/LComni/repo?Revision=master&FilePath=vision-ane%2F<name>
+https://modelscope.cn/api/v1/models/zerg13/LComni/repo?Revision=master&FilePath=<model-folder>%2Fcoreml_minicpmv47_vit_f16.aar
 ```
 
 Range requests work (verified 206 on a 1 KB range), so the downloader's resume path applies
@@ -129,13 +145,40 @@ A 28x40 grid is exactly what a square-only encoder rejects, and answering "3" fr
 the crop and the position gather are both right: cropped tokens are dropped by count, and the
 retained ones carry the positions of the grid they were cut from rather than a square grid's.
 
+## The tower is not loaded twice
+
+The ggml copies of the tower and the encoder are the same weights. Loading both would spend a
+gigabyte for nothing, which is most of the budget on the phones this runs on, so when the
+encoder covers the tower its ggml copies are skipped at load time.
+
+`clip_init` therefore loads the encoder **before** the tensors: the encoder's output width is
+compared against `clip.vision.projection_dim` from the metadata — known before any tensor is
+read, which is what makes skipping safe — and if they match, the tower is not read.
+
+Two things are deliberately kept, because the host half of the encoder path needs them:
+
+- `v.position_embd` (22.6 MB): the position table, gathered per tile;
+- everything under `mm.` : the merger, which shape queries such as `clip_n_mmproj_embd` read.
+
+Measured on the Mac, loading the 1B model:
+
+```
+encoder covers the vision tower; 1035.5 MB of ggml vision weights not loaded, 74.5 MB allocated
+```
+
+`ggml_vision_absent` records the decision, and the encode path refuses to fall back to ggml
+when it is set — the tensors a fallback would read are null, so falling back would be a crash
+rather than a slow path. A mismatched encoder (the 1B one against the 35B projector) is
+detected by width and simply not used, leaving the ggml path intact.
+
 ## Left to do
 
 - Device-side extraction (`AppleArchive` framework, or `compression_decode_buffer` for the
   LZFSE stream alone).
 - Move the bundled copy out of the app: `LComni/VisionCoreML/` should stop being shipped, and
   `LlamaEngine.coremlModelURL()` should look in the model's own directory first, the bundle
-  second, so a downloaded encoder and a bundled one both work during the transition.
+  second, so a downloaded encoder and a bundled one both work during the transition. Until
+  this is done the bundle can hold only one encoder, so the 35B model has no accelerator.
 - Pick the artefact by the loaded model's width, and fall back to the ggml graph when the
   matching one is not present. The engine already checks the width before calling CoreML and
   falls back, so a missing or mismatched encoder degrades instead of crashing.
