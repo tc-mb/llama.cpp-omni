@@ -3082,24 +3082,15 @@ struct clip_init_result clip_init(const char * fname, struct clip_context_params
                     LOG_INF("%s: CoreML vision encoder: %d patches -> %d tokens\n", __func__,
                             capacity, clip_coreml_output_tokens(ctx_vision->coreml_model));
 
-                    // The encoder bakes one input shape, so every tile has to be brought onto
-                    // its grid or it will never be used: the preprocessor's own grids are all a
-                    // few patches off (an aspect-ratio tile comes out 37x28 or 30x34, not 32x32),
-                    // and a mismatch falls back to ggml for every real photo. Letterboxing each
-                    // tile onto the encoder's grid is what makes the accelerator fire at all.
-                    const int grid = (int) std::lround(std::sqrt((double) capacity));
-                    if (grid * grid == capacity) {
-                        ctx_vision->model.hparams.fixed_slice_grid = grid;
-                        LOG_INF("%s: tiles forced to %dx%d patches (%d px) for the encoder\n",
-                                __func__, grid, grid, grid * ctx_vision->model.hparams.patch_size);
-                    } else {
-                        LOG_WRN("%s: encoder grid %d is not square; tiles left as the model "
-                                "resizes them, so the encoder may not be used\n", __func__, capacity);
-                    }
-
                     // The output width has to match the projector's, or the caller's buffer is
                     // the wrong size. `projection_dim` comes from the metadata, so this is known
                     // before any tensor is read — which is what makes skipping them safe.
+                    //
+                    // This check comes before the grid is touched on purpose: the preprocessor's
+                    // tiling is changed for the encoder's benefit, so if the encoder turns out
+                    // not to be usable the tiling has to stay as it was. Leaving it cropped would
+                    // silently change the ggml path's input, and the caller would see worse
+                    // pictures with no indication why.
                     const int encoder_embd = clip_coreml_embed_dim(ctx_vision->coreml_model);
                     int proj_dim = ctx_vision->model.hparams.projection_dim;
                     if (proj_dim <= 0) {
@@ -3113,6 +3104,23 @@ struct clip_init_result clip_init(const char * fname, struct clip_context_params
                         ctx_vision->coreml_model = nullptr;
                     } else {
                         encoder_covers_tower = true;
+
+                        // The encoder bakes one input shape, so every tile has to be brought onto
+                        // its grid or it will never be used: the preprocessor's own grids are all
+                        // a few patches off (an aspect-ratio tile comes out 37x28 or 30x34, not
+                        // 32x32), and a mismatch falls back to ggml for every real photo. Cropping
+                        // each tile onto the encoder's grid is what makes it fire at all — and it
+                        // is done here, only once the encoder is known to be the one in use, so a
+                        // rejected encoder cannot leave the tiling changed.
+                        const int grid = (int) std::lround(std::sqrt((double) capacity));
+                        if (grid * grid == capacity) {
+                            ctx_vision->model.hparams.fixed_slice_grid = grid;
+                            LOG_INF("%s: tiles forced to %dx%d patches (%d px) for the encoder\n",
+                                    __func__, grid, grid, grid * ctx_vision->model.hparams.patch_size);
+                        } else {
+                            LOG_WRN("%s: encoder grid %d is not square; tiles left as the model "
+                                    "resizes them\n", __func__, capacity);
+                        }
                     }
                 } else {
                     LOG_WRN("%s: could not load the CoreML encoder at %s; using ggml\n",
