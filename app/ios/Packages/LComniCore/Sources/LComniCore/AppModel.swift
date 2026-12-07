@@ -235,7 +235,11 @@ public final class AppModel {
         installed = Set(await modelStore.installed())
         await refreshPartials()
         if currentOptionID == nil || option(currentOptionID) == nil {
-            currentOptionID = (catalog.first { installed.contains($0.id) } ?? catalog.first { $0.isRecommended } ?? catalog.first)?.id
+            // Prefer a model the app itself offers: a leftover folder from development must not be
+            // chosen for the user, and must not be what gets loaded before the first frame.
+            currentOptionID = (catalog.first { $0.isListed && installed.contains($0.id) }
+                ?? catalog.first { $0.isRecommended }
+                ?? catalog.first)?.id
         }
         guard onboarded else {
             onboarding = .welcome
@@ -247,7 +251,12 @@ public final class AppModel {
             persistence.setLoadMarker(nil)
             return
         }
-        loadModel()
+        // Load without being asked only for a model the app offers. A folder discovered in the
+        // container is still selectable, but mapping gigabytes of someone's stale experiment before
+        // the first frame is not something to do on their behalf.
+        if currentOption?.isListed == true {
+            loadModel()
+        }
     }
 
     // MARK: Derived state
