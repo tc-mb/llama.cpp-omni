@@ -88,12 +88,17 @@ one product:
 - The **drawer has no title**: the search field takes the top slot, rows are grouped
   置顶 / 今天 / 更早, and the toggle rides the panel's trailing edge, outside it. A
   pin sits in front of the title rather than in a column of its own.
+- **A sent question can be edited.** The pencil appears under your bubble on hover —
+  the phone keeps the same action behind a long press. Saving drops everything after
+  that turn, because those replies no longer answer anything, and asks once before
+  doing it. The edit field grows with its text and Return breaks the line; ⌘/Ctrl+Return
+  saves. A vision turn degrades to its text: only the thumbnail survives a reload, so
+  there is no picture to send again, and the toast says so.
 - `prefers-reduced-motion` stops the caret and the download shimmer.
 
 ## Not in this version
 
 - A theme picker (celadon only; the other five themes are a token swap).
-- Editing a question that has already been sent (copy and regenerate are there).
 - Batch selection in the drawer (pin/rename/delete are per row).
 - The performance lab that the first prototype had; it needs its own design pass
   before it belongs in this shell.
