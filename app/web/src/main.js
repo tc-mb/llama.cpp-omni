@@ -555,16 +555,24 @@ function renderConversations() {
     return;
   }
 
-  // 今天 / 更早: a record of conversations reads better by day than as one
-  // undifferentiated list. (置顶 comes with pinning, which the web client has not.)
+  // 置顶 / 今天 / 更早: a record of conversations reads better by day than as one
+  // undifferentiated list. Pinned chats sit above both days and keep their own
+  // order, which is the only place recency does not decide.
   const midnight = new Date();
   midnight.setHours(0, 0, 0, 0);
+  const pinned = [];
   const today = [];
   const earlier = [];
   for (const conversation of list) {
-    (conversation.updatedAt >= midnight.getTime() ? today : earlier).push(conversation);
+    if (conversation.pinned) pinned.push(conversation);
+    else if (conversation.updatedAt >= midnight.getTime()) today.push(conversation);
+    else earlier.push(conversation);
   }
 
+  if (pinned.length) {
+    box.append(groupTitle('置顶'));
+    for (const conversation of pinned) box.append(conversationRow(conversation));
+  }
   if (today.length) {
     box.append(groupTitle('今天'));
     for (const conversation of today) box.append(conversationRow(conversation));
@@ -585,22 +593,43 @@ function groupTitle(text) {
 function conversationRow(conversation) {
   const row = document.createElement('div');
   row.className = 'conv';
+  row.classList.toggle('pinned', Boolean(conversation.pinned));
   row.tabIndex = 0;
   row.setAttribute('aria-current', String(conversation.id === state.currentId));
   row.innerHTML = `
-    <span class="text"><span class="title"></span><span class="when"></span></span>
+    <span class="text">
+      <span class="title-row">
+        <span class="pin-mark" aria-label="已置顶"><svg><use href="#i-pin"/></svg></span>
+        <span class="title"></span>
+      </span>
+      <span class="when"></span>
+    </span>
     <span class="current-mark" aria-label="当前对话">✓</span>
     <span class="row-actions">
-      <button type="button" aria-label="重命名" title="重命名"><svg><use href="#i-compose"/></svg></button>
-      <button type="button" aria-label="删除" title="删除"><svg><use href="#i-trash"/></svg></button>
+      <button class="pin" type="button"><svg><use href="#i-pin"/></svg></button>
+      <button class="rename" type="button" aria-label="重命名" title="重命名"><svg><use href="#i-compose"/></svg></button>
+      <button class="remove" type="button" aria-label="删除" title="删除"><svg><use href="#i-trash"/></svg></button>
     </span>
   `;
   row.querySelector('.title').textContent = conversation.title || '新对话';
   row.querySelector('.when').textContent = formatWhen(conversation.updatedAt);
 
-  const [rename, remove] = row.querySelectorAll('.row-actions button');
-  rename.addEventListener('click', event => { event.stopPropagation(); renameConversation(conversation, row); });
-  remove.addEventListener('click', event => { event.stopPropagation(); deleteConversation(conversation); });
+  // One control that reads as 置顶 or 取消置顶, labelled the same way for a
+  // screen reader as for a pointer.
+  const pinLabel = conversation.pinned ? '取消置顶' : '置顶';
+  const pin = row.querySelector('.row-actions .pin');
+  pin.title = pinLabel;
+  pin.setAttribute('aria-label', pinLabel);
+
+  pin.addEventListener('click', event => { event.stopPropagation(); togglePin(conversation); });
+  row.querySelector('.rename').addEventListener('click', event => {
+    event.stopPropagation();
+    renameConversation(conversation, row);
+  });
+  row.querySelector('.remove').addEventListener('click', event => {
+    event.stopPropagation();
+    deleteConversation(conversation);
+  });
 
   row.addEventListener('click', () => {
     if (state.sending) return toast('正在生成，先停止当前回答');
@@ -615,6 +644,14 @@ function conversationRow(conversation) {
   });
 
   return row;
+}
+
+/* Pinning is about where a conversation sits, not when it was last spoken to, so
+   `updatedAt` is left alone — otherwise pinning would also rewrite its timestamp. */
+function togglePin(conversation) {
+  conversation.pinned = !conversation.pinned;
+  persist();
+  toast(conversation.pinned ? '已置顶' : '已取消置顶');
 }
 
 function renameConversation(conversation, row) {
