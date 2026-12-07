@@ -54,13 +54,7 @@ extension AppModel {
 /// Command-line hooks so the engine and the downloader can be checked from
 /// `simctl launch --console-pty` without tapping through the UI.
 enum EngineSelfTest {
-    /// Whether any step logged a failure, so `-selftest-exit` can turn that into an exit status.
-    /// Every failure path in this type already writes a line beginning `FAIL`, so watching the
-    /// log is enough and no call site has to remember to set a flag.
-    nonisolated(unsafe) private(set) static var failureSeen = false
-
     private static func log(_ line: String) {
-        if line.hasPrefix("FAIL") { failureSeen = true }
         // fputs, not FileHandle: a closed stderr would throw an ObjC exception and abort the app.
         fputs("SELFTEST \(line)\n", stderr)
     }

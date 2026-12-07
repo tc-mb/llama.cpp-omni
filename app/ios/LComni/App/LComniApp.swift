@@ -74,16 +74,6 @@ struct LComniApp: App {
                         // DEBUG only: the body is compiled out, so Release never sees it.
                     } else if arguments.contains("-engine-selftest") {
                         await EngineSelfTest.run(arguments: arguments)
-                        // `-selftest-exit` makes the exit status the verdict. Without it the app
-                        // stays on screen after the test, so an automated run has to kill it and
-                        // every run looks like a failure — which happened twice before this.
-                        if arguments.contains("-selftest-exit") {
-                            // Let the log lines flush before the process goes away: the report is
-                            // the only output of a self-test.
-                            fflush(stdout)
-                            fflush(stderr)
-                            exit(EngineSelfTest.failureSeen ? 1 : 0)
-                        }
                     }
                 }
         }
