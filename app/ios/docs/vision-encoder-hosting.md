@@ -215,6 +215,29 @@ The 35B needs the LES packing in its GGUF (`les.moe.layout`) to stream at all; a
 non-LES copy of the same weights has to be mapped whole and does not fit, which is a
 property of the file, not of this encoder.
 
+## Heat
+
+Two 4-minute sustained runs on the iPad, same model, same image, `Power Profiler`
+attached; the encoder path against `-no-coreml`.
+
+**Both stayed at `Nominal` thermal state for the whole run**, so the tablet has enough
+headroom that this load does not throttle either way, and the coarse four-level thermal
+state cannot quantify a difference. The trace's power channels were also empty because the
+iPad was on USB and therefore not discharging — battery `%/hr` reads zero while charging,
+and `ProcessSubsystemPowerImpact` came back all zeros for the same reason.
+
+What the runs do establish is the time each path spends producing heat:
+
+| path | per tile | tiles in a 4-minute run |
+|---|---|---|
+| Neural Engine | 105 ms | about 2200 |
+| ggml / GPU | 213 ms | about 1100 |
+
+So the same number of images costs the GPU roughly twice the wall time, and at comparable
+power draw — the iPhone measurement was 34 against 36.5 %/hr — about twice the energy.
+To measure the iPad's own numbers rather than infer them, the device has to be off the
+charger, which needs a wireless `devicectl` pairing; not done here.
+
 ## Left to do
 
 - Device-side extraction (`AppleArchive` framework, or `compression_decode_buffer` for the
