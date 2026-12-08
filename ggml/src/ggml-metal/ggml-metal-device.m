@@ -831,9 +831,11 @@ ggml_metal_device_t ggml_metal_device_init(int device) {
                 }
             }
 
-            dev->props.use_residency_sets = true;
+            dev->props.use_residency_sets = false;
 #if defined(GGML_METAL_HAS_RESIDENCY_SETS)
-            dev->props.use_residency_sets = getenv("GGML_METAL_NO_RESIDENCY") == nil;
+            if (@available(macOS 15.0, iOS 18.0, tvOS 18.0, visionOS 2.0, *)) {
+                dev->props.use_residency_sets = getenv("GGML_METAL_NO_RESIDENCY") == nil;
+            }
 #endif
 
             dev->props.use_shared_buffers = dev->props.has_unified_memory;
@@ -1048,7 +1050,8 @@ void ggml_metal_device_event_synchronize(ggml_metal_device_t dev, ggml_metal_eve
 void ggml_metal_device_get_memory(ggml_metal_device_t dev, size_t * free, size_t * total) {
     if (@available(macOS 10.12, iOS 16.0, *)) {
         *total = dev->mtl_device.recommendedMaxWorkingSetSize;
-        *free  = *total - dev->mtl_device.currentAllocatedSize;
+        const size_t allocated = dev->mtl_device.currentAllocatedSize;
+        *free = *total > allocated ? *total - allocated : 0;
     } else {
         *free = 0;
         *total = 0;
@@ -1480,10 +1483,11 @@ static bool ggml_metal_buffer_rset_init(ggml_metal_buffer_t buf) {
         desc.label = @"ggml_metal";
         desc.initialCapacity = buf->n_buffers;
 
-        NSError * error;
+        NSError * error = nil;
         buf->rset = [buf->dev->mtl_device newResidencySetWithDescriptor:desc error:&error];
-        if (error) {
-            GGML_LOG_ERROR("%s: error: %s\n", __func__, [[error description] UTF8String]);
+        if (error || !buf->rset) {
+            GGML_LOG_ERROR("%s: error: %s\n", __func__,
+                error ? [[error description] UTF8String] : "failed to create residency set");
             [desc release];
             return false;
         }
@@ -1511,7 +1515,9 @@ static void ggml_metal_buffer_rset_free(ggml_metal_buffer_t buf) {
         if (buf->rset) {
             [buf->rset endResidency];
             [buf->rset removeAllAllocations];
+            [buf->rset commit];
             [buf->rset release];
+            buf->rset = nil;
         }
     }
 #else
@@ -1541,6 +1547,9 @@ static void * ggml_metal_host_malloc(size_t n) {
 
 ggml_metal_buffer_t ggml_metal_buffer_init(ggml_metal_device_t dev, size_t size, bool shared) {
     ggml_metal_buffer_t res = calloc(1, sizeof(struct ggml_metal_buffer));
+    if (!res) {
+        return NULL;
+    }
 
     res->dev = dev;
 
@@ -1591,7 +1600,7 @@ ggml_metal_buffer_t ggml_metal_buffer_init(ggml_metal_device_t dev, size_t size,
 
     if (size_aligned > 0 && (res->all_data == NULL || res->buffers[0].metal == nil)) {
         GGML_LOG_ERROR("%s: error: failed to allocate buffer, size = %8.2f MiB\n", __func__, size_aligned / 1024.0 / 1024.0);
-        free(res);
+        ggml_metal_buffer_free(res);
         return NULL;
     }
 
@@ -1599,7 +1608,7 @@ ggml_metal_buffer_t ggml_metal_buffer_init(ggml_metal_device_t dev, size_t size,
 
     if (!ggml_metal_buffer_rset_init(res)) {
         GGML_LOG_ERROR("%s: error: failed to initialize residency set\n", __func__);
-        free(res);
+        ggml_metal_buffer_free(res);
         return NULL;
     }
 
@@ -1612,6 +1621,9 @@ ggml_metal_buffer_t ggml_metal_buffer_init(ggml_metal_device_t dev, size_t size,
 
 ggml_metal_buffer_t ggml_metal_buffer_map(ggml_metal_device_t dev, void * ptr, size_t size, size_t max_tensor_size) {
     ggml_metal_buffer_t res = calloc(1, sizeof(struct ggml_metal_buffer));
+    if (!res) {
+        return NULL;
+    }
 
     res->dev = dev;
 
@@ -1651,7 +1663,7 @@ ggml_metal_buffer_t ggml_metal_buffer_map(ggml_metal_device_t dev, void * ptr, s
 
             if (res->buffers[res->n_buffers].metal == nil) {
                 GGML_LOG_ERROR("%s: error: failed to allocate buffer, size = %8.2f MiB\n", __func__, size_aligned / 1024.0 / 1024.0);
-                free(res);
+                ggml_metal_buffer_free(res);
                 return NULL;
             }
         }
@@ -1679,7 +1691,7 @@ ggml_metal_buffer_t ggml_metal_buffer_map(ggml_metal_device_t dev, void * ptr, s
 
                 if (res->buffers[res->n_buffers].metal == nil) {
                     GGML_LOG_ERROR("%s: error: failed to allocate buffer, size = %8.2f MiB\n", __func__, size_step_aligned / 1024.0 / 1024.0);
-                    free(res);
+                    ggml_metal_buffer_free(res);
                     return NULL;
                 }
             }
@@ -1698,7 +1710,7 @@ ggml_metal_buffer_t ggml_metal_buffer_map(ggml_metal_device_t dev, void * ptr, s
 
     if (!ggml_metal_buffer_rset_init(res)) {
         GGML_LOG_ERROR("%s: error: failed to initialize residency set\n", __func__);
-        free(res);
+        ggml_metal_buffer_free(res);
         return NULL;
     }
 
@@ -1709,14 +1721,13 @@ ggml_metal_buffer_t ggml_metal_buffer_map(ggml_metal_device_t dev, void * ptr, s
 
 void ggml_metal_buffer_free(ggml_metal_buffer_t buf) {
     ggml_metal_device_rsets_rm(buf->dev, buf->rset);
+    ggml_metal_buffer_rset_free(buf);
 
     for (int i = 0; i < buf->n_buffers; i++) {
         [buf->buffers[i].metal release];
     }
 
-    ggml_metal_buffer_rset_free(buf);
-
-    if (buf->is_shared && buf->owned) {
+    if (buf->is_shared && buf->owned && buf->all_data) {
 #if TARGET_OS_OSX
         vm_deallocate((vm_map_t)mach_task_self(), (vm_address_t)buf->all_data, buf->all_size);
 #else
@@ -1798,12 +1809,14 @@ bool ggml_metal_buffer_unpark(ggml_metal_buffer_t buf) {
         if (buf->buffers[i].metal == nil) {
             GGML_LOG_ERROR("%s: failed to rewrap buffer %d, size = %.2f MiB\n",
                     __func__, i, len / 1024.0 / 1024.0);
+            ggml_metal_buffer_park(buf);
             return false;
         }
     }
 
     if (!ggml_metal_buffer_rset_init(buf)) {
         GGML_LOG_ERROR("%s: failed to re-init residency set\n", __func__);
+        ggml_metal_buffer_park(buf);
         return false;
     }
     ggml_metal_device_rsets_add(buf->dev, buf->rset);
