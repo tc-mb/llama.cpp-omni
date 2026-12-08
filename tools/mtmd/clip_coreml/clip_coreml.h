@@ -30,24 +30,23 @@ extern "C" {
 /// does not change if the activation is rewritten, the projection is chunked or
 /// expressed as a 1x1 convolution, or a barrier is placed between them.
 ///
-/// What the Neural Engine buys is a free GPU. That matters when frames are encoded back to back
-/// while the LLM is generating, and not at all for a single image before decoding.
+/// The three options, measured on an iPad Pro M4 with the 35B encoder (one tile, full
+/// tower, sustained):
 ///
-/// Measured on an iPhone 18 Pro Max, full tower, 1024 patches, sustained:
+///   Neural Engine   105 ms   relative L2 3.7%    leaves the GPU free
+///   GPU             159 ms   relative L2 0.28%   competes with the LLM for the GPU
+///   ggml graph      213 ms   the reference
 ///
-///   Neural Engine       54 ms/frame, ~34 %/hr battery, idle 1.8
-///   ggml graph on Metal 124 ms/frame, ~36 %/hr battery, idle 1.8
+/// So the GPU option is not there to be faster than the accelerator — it is not — but to be
+/// accurate, and it is still quicker than falling back to the ggml graph. Pick it when a
+/// frame is encoded once and the extra accuracy matters more than leaving the GPU alone.
 ///
-/// Power draw is close, but energy per image is not: it finishes in 43% of the
-/// time at the same draw, so roughly 2.4x less energy per frame, and it does not take
-/// the GPU away from the LLM.
+/// A mismatch here was previously reported as a crash on the second prediction. That turned
+/// out to be two bugs elsewhere, both since fixed: the position input was being written at
+/// the embedding width instead of the tower's width, and the tiling was changed before the
+/// encoder had been accepted. Re-tested on iPad and Mac after the fixes, both complete five
+/// rounds and answer correctly.
 ///
-/// KNOWN ISSUE with CLIP_COREML_UNITS_GPU: on a device it returns a SIGSEGV on the second
-/// prediction. The first one succeeds (~237 ms, versus 134 ms for the ggml graph), so
-/// the model and the shape are fine; the likely cause is the bridge's zero-copy
-/// MLMultiArray, whose buffer a GPU-executed model does not read synchronously. Use
-/// CLIP_COREML_UNITS_NE, or fix the bridge before relying on GPU. To price the GPU path
-/// today, run the ggml graph instead: pass `-no-coreml` in the app.
 typedef enum clip_coreml_units {
     CLIP_COREML_UNITS_NE = 0, // CPU + Neural Engine: least contention, least accurate
     CLIP_COREML_UNITS_GPU = 1, // CPU + GPU: most accurate
@@ -75,12 +74,32 @@ void clip_coreml_closeModel(const void * model);
 /// The grid is fixed at `patch_h * patch_w` patches. An image with fewer patches is
 /// zero-padded at the end of the strip; a larger one is truncated. Returns 0 on
 /// success.
-int clip_coreml_encode(const void * model, const float * buf, int nx, int ny, float * vec);
+/// Encodes one tile.
+///
+/// `pos` holds `clip_coreml_patch_capacity * clip_coreml_pos_dim` floats: the gathered
+/// position rows for this tile, one per strip slot. Positions are
+/// `bucket = floor(70 * i / side)` per axis, so they follow the patch grid the tile was cut
+/// from rather than the fixed strip it was packed into.
+///
+/// They are computed on the host and passed in, rather than gathered inside the model. Both
+/// give the same answer, but an `index_select` in the graph stops CoreML from scheduling the
+/// model on the Neural Engine: measured on the full tower, 105 ms on the accelerator with
+/// the rows supplied against 177 ms when the model gathered them — worse than the 122 ms the
+/// same graph takes on the CPU alone. The upload costs nothing measurable.
+int clip_coreml_encode(const void * model, const float * buf, int nx, int ny,
+                       const float * pos, float * vec);
 
 /// Number of patches the loaded model was exported for, and the token count it emits.
 /// Lets the caller decide whether the image fits before paying for a padded run.
 int clip_coreml_patch_capacity(const void * model);
 int clip_coreml_output_tokens(const void * model);
+
+/// Width of the embedding the model emits. Must match the projector's, or the caller's
+/// output buffer is the wrong size.
+int clip_coreml_embed_dim(const void * model);
+
+/// Width of the position rows the model expects: the ViT width, which is not .
+int clip_coreml_pos_dim(const void * model);
 
 #if __cplusplus
 }

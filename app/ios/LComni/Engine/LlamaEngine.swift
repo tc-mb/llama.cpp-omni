@@ -43,12 +43,30 @@ actor LlamaEngine: Engine, ContextSizedEngine {
         return 0
     }
 
-    /// Where the compiled encoder lives, if this build shipped one.
+    /// Name of the compiled encoder as it sits beside a model and in the hub.
+    static let coremlFileName = "coreml_minicpmv47_vit_f16.mlmodelc"
+
+    /// Where the compiled encoder lives for the model being loaded.
     ///
-    /// `url(forResource:withExtension:)` is not reliable for a `.mlmodelc`: it is a
-    /// directory bundle, and the lookup sometimes only resolves real files. Falling back
-    /// to the resource path keeps the accelerator working instead of silently vanishing.
-    static func coremlModelURL() -> URL? {
+    /// Beside the model first, because that is where it belongs: the encoder is derived from
+    /// that model's own projector, it is 1 GB, and it differs between the 1B and the 35B (the
+    /// final merger emits 1024 against 2048). Shipping it in the bundle would mean picking one
+    /// of the two for everybody, and 1 GB in an install. The bundle is still checked last so a
+    /// build with a local copy keeps working.
+    ///
+    /// `url(forResource:withExtension:)` is not reliable for a `.mlmodelc`: it is a directory
+    /// bundle, and the lookup sometimes only resolves real files, hence the path check.
+    static func coremlModelURL(beside modelDir: URL?) -> URL? {
+        var candidates: [URL] = []
+        if let modelDir {
+            // both the spelled-out name and the fixed bundle-style one, so a hand-placed copy works
+            candidates.append(modelDir.appendingPathComponent(coremlFileName, isDirectory: true))
+            candidates.append(modelDir.appendingPathComponent("\(coremlModelName).mlmodelc", isDirectory: true))
+        }
+        for candidate in candidates
+        where FileManager.default.fileExists(atPath: candidate.path(percentEncoded: false)) {
+            return candidate
+        }
         if let url = Bundle.main.url(forResource: coremlModelName, withExtension: "mlmodelc") {
             return url
         }
@@ -414,7 +432,9 @@ actor LlamaEngine: Engine, ContextSizedEngine {
             // `-no-coreml`: leave the encoder off so the tower runs on the ggml graph. That is
             // the baseline the CoreML path is measured against, and the only way to price the
             // two on the same device with the same image.
-            if let url = Self.coremlModelURL(),
+            // the encoder is per model: it is derived from that model's projector, and the
+            // 1B and the 35B need different output widths
+            if let url = Self.coremlModelURL(beside: files.model.deletingLastPathComponent()),
                !ProcessInfo.processInfo.arguments.contains("-no-coreml") {
                 coremlPath = strdup(url.path(percentEncoded: false))
                 vparams.coreml_model_path = UnsafePointer(coremlPath)
@@ -835,8 +855,15 @@ actor LlamaEngine: Engine, ContextSizedEngine {
     // MARK: Teardown
 
     private func unloadNow() {
+        // The mtmd context keeps `coremlPath` as a bare `const char *`, so it has to outlive
+        // `mtmd_free` and be released after it. Nothing else frees it, which used to leak the
+        // string on every model switch.
         if let vision { mtmd_free(vision) }
         vision = nil
+        if let coremlPath {
+            free(coremlPath)
+            self.coremlPath = nil
+        }
         if let context { llama_free(context) }
         context = nil
         if let model { llama_model_free(model) }
