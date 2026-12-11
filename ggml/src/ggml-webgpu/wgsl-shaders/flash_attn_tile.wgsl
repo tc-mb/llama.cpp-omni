@@ -1,7 +1,19 @@
 enable f16;
 enable subgroups;
 
+// Storage layout follows whatever the graph holds; this must never be narrowed
+// independently of the data or the buffer stride would be misread.
 #ifdef Q_F16
+#define Q_STORAGE_TYPE f16
+#else
+#define Q_STORAGE_TYPE f32
+#endif
+
+// Shared-memory type for q. Under F16_DOT it is narrowed to f16 so both sides of
+// the score dot product stay packed; otherwise it mirrors the storage type.
+#ifdef F16_DOT
+#define Q_TYPE f16
+#elif defined(Q_F16)
 #define Q_TYPE f16
 #else
 #define Q_TYPE f32
@@ -62,7 +74,7 @@ struct Params {
     m1: f32,
 };
 
-@group(0) @binding(0) var<storage, read_write> Q: array<Q_TYPE>;
+@group(0) @binding(0) var<storage, read_write> Q: array<Q_STORAGE_TYPE>;
 #ifdef KV_OVERLAP
 @group(0) @binding(1) var<storage, read_write> K: array<vec4<KV_TYPE>>;
 #define V K
@@ -180,8 +192,8 @@ fn main(@builtin(workgroup_id) wg_id: vec3<u32>,
         let head_q_row = q_row_start + q_tile_row;
         let global_q_row_offset = q_head_offset + head_q_row * params.stride_q1;
         q_shmem[elem_idx] = select(
-            0.0,
-            Q_TYPE(Q[global_q_row_offset + q_col]) * params.scale,
+            Q_TYPE(0.0),
+            Q_TYPE(f32(Q[global_q_row_offset + q_col]) * params.scale),
             head_q_row < params.seq_len_q);
     }
 
@@ -244,7 +256,13 @@ fn main(@builtin(workgroup_id) wg_id: vec3<u32>,
                         kv_shmem[kv_off + 1u],
                         kv_shmem[kv_off + 2u],
                         kv_shmem[kv_off + 3u]);
+#ifdef F16_DOT
+                    // f16 dot returns f16; widen right away so the running sum
+                    // stays f32 and only the per-chunk product is rounded.
+                    dot_val += f32(dot(qv, kv));
+#else
                     dot_val += dot(vec4<f32>(qv), vec4<f32>(kv));
+#endif
                 }
 #ifdef LOGIT_SOFTCAP
                 dot_val = params.logit_softcap * tanh(dot_val);

@@ -2,14 +2,26 @@
 #define VEC_SIZE 4
 #define SHMEM_TYPE vec4<f16>
 #define DST_TYPE vec4<f32>
+#ifdef TYPE_BF16
+// One u32 holds two bf16 values, so a 4-element step covers two words and the
+// index maths stays in words instead of vec4 words.
+#define SRC0_TYPE u32
+#else
 #define SRC0_TYPE vec4<SRC0_INNER_TYPE>
+#endif
 #define SRC1_TYPE vec4<SRC1_INNER_TYPE>
 
 fn store_shmem(val: vec4<f16>, idx: u32) {
+#ifdef VEC_SHMEM
+    // shmem is an array of 4-wide chunks in this variant, so one store covers
+    // the whole step instead of four separate f16 writes.
+    shmem[idx / 4u] = val;
+#else
     shmem[idx] = val.x;
     shmem[idx + 1] = val.y;
     shmem[idx + 2] = val.z;
     shmem[idx + 3] = val.w;
+#endif
 }
 #endif // VEC
 
@@ -33,11 +45,35 @@ fn init_shmem_src0(thread_id: u32, batch_offset: u32, offset_m: u32, k_outer: u3
         let global_m = offset_m + tile_m;
         let global_k = k_outer + tile_k;
         let src0_idx = batch_offset + global_m * params.stride_01 + global_k;
+        // bf16 weights arrive as u32 words holding two values, so the word index
+        // is half the element index and the low bit picks the half.
+        let in_range = global_m < params.m && global_k < params.k;
+#ifdef TYPE_BF16
+    #ifdef VEC
+        // elem_idx is a multiple of 4, so these two words are exactly the four
+        // values this step stores.
+        let w0 = src0[src0_idx / 2u];
+        let w1 = src0[src0_idx / 2u + 1u];
+        let unpacked = vec4<f32>(
+            bf16_word_to_f32(w0, 0u),
+            bf16_word_to_f32(w0, 1u),
+            bf16_word_to_f32(w1, 0u),
+            bf16_word_to_f32(w1, 1u));
+        store_shmem(SHMEM_TYPE(select(vec4<f32>(0.0), unpacked, in_range)), elem_idx);
+    #else
+        let src0_val = select( // taking a slight performance hit to avoid oob
+            f32(0.0),
+            bf16_word_to_f32(src0[src0_idx / 2u], src0_idx & 1u),
+            in_range);
+        store_shmem(SHMEM_TYPE(src0_val), elem_idx);
+    #endif // VEC
+#else
         let src0_val = select( // taking a slight performance hit to avoid oob
             SRC0_TYPE(0.0),
             src0[src0_idx/VEC_SIZE],
-            global_m < params.m && global_k < params.k);
+            in_range);
         store_shmem(SHMEM_TYPE(src0_val), elem_idx);
+#endif // TYPE_BF16
     }
 }
 #endif // INIT_SRC0_SHMEM_FLOAT
