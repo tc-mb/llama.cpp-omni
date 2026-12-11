@@ -17,18 +17,28 @@
 #include <webgpu/webgpu_cpp.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <iostream>
+#ifdef GGML_WEBGPU_OP_PROFILE
+#    include <algorithm>
+#    include <chrono>
+#    include <unordered_map>
+#endif
 #ifdef GGML_WEBGPU_GPU_PROFILE
 #    include <iomanip>
 #endif
-#if defined(GGML_WEBGPU_DEBUG) || defined(GGML_WEBGPU_CPU_PROFILE) || defined(GGML_WEBGPU_GPU_PROFILE)
+#if defined(GGML_WEBGPU_DEBUG) || defined(GGML_WEBGPU_CPU_PROFILE) || defined(GGML_WEBGPU_GPU_PROFILE) || \
+    defined(GGML_WEBGPU_OP_PROFILE)
 #    include <iostream>
 #endif
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -205,6 +215,31 @@ struct webgpu_global_context_struct {
 
     std::string vendor;
 
+    // Bumped whenever a storage buffer is created or destroyed. Bind groups
+    // captured pointers to those buffers; a fresh buffer can land on a recycled
+    // address, so the bind group cache invalidates itself whenever this counter
+    // moves. Nothing changes during decode, so caching still pays off there.
+    uint64_t buffer_generation = 0;
+
+    // Self-accounting of device memory. WebGPU has no way to ask how much VRAM is
+    // actually free (gpuweb#5505), so maxBufferSize is all the adapter can report ¡ª
+    // it says nothing about what this process already took, or what other tabs and
+    // native programs are holding. Tracking our own allocations at least makes
+    // "how much are *we* using" observable, and lets us warn before the driver
+    // silently degrades or drops the device outright.
+    std::atomic<size_t> allocated_bytes{0};
+    std::atomic<size_t> peak_bytes{0};
+    // Warn once per threshold crossing instead of on every allocation.
+    std::atomic<bool>   warned_high{false};
+
+#ifdef GGML_WEBGPU_HOG_MB
+    // Instrumentation (see GGML_WEBGPU_HOG_MB in CMakeLists): a plain storage
+    // buffer that is never bound to any pipeline. If a resident vision
+    // projector only slows the text graph because it eats device memory, this
+    // dummy reservation has to slow it down by the same amount.
+    wgpu::Buffer hog_buf;
+#endif
+
     // TODO: We should rework the CPU profiling time handling to make it more useful. ref: https://github.com/ggml-org/llama.cpp/pull/22050
 #ifdef GGML_WEBGPU_CPU_PROFILE
     // Profiling: labeled CPU time in ms (total)
@@ -216,6 +251,30 @@ struct webgpu_global_context_struct {
 #ifdef GGML_WEBGPU_DEBUG
     wgpu::Buffer debug_host_buf;
     wgpu::Buffer debug_dev_buf;
+#endif
+
+#ifdef GGML_WEBGPU_OP_PROFILE
+    // Per-op CPU side cost of encoding a node (bind groups, params, pipeline
+    // lookup). The shader types live here so we can tell whether a slow graph
+    // is bound by host encoding or by the GPU itself.
+    struct op_profile_entry {
+        uint64_t count   = 0;
+        uint64_t kernels = 0;
+        double   cpu_ms  = 0.0;
+    };
+    std::unordered_map<std::string, op_profile_entry> op_profile;
+    uint64_t                                          op_profile_graphs  = 0;
+    uint64_t                                          op_profile_nodes   = 0;
+    uint64_t                                          op_profile_submits = 0;
+    uint64_t                                          op_profile_waits   = 0;
+    double                                            op_profile_submit_ms = 0.0;
+    // Split of the per-node host cost inside build_multi. The per-op totals show
+    // an even ~7 us on every node, which points at fixed per-node overhead
+    // rather than a heavy shader, so the three suspects get their own counters.
+    double   op_build_alloc_ms    = 0.0;
+    double   op_build_bindgroup_ms = 0.0;
+    double   op_build_writebuf_ms = 0.0;
+    uint64_t op_build_nodes       = 0;
 #endif
 
     ~webgpu_global_context_struct() {
@@ -250,6 +309,17 @@ struct webgpu_context_struct {
     std::unique_ptr<ggml_webgpu_shader_lib> shader_lib;
 
     webgpu_param_arena       param_arena;
+    // Creating a bind group turned out to cost ~6.6 us per node, which is most
+    // of the host time for a decode step (~9 ms of 13 ms). A decode graph is
+    // re-encoded identically every token -- same pipelines, same tensor
+    // buffers, and the param arena hands out the same slot order because it is
+    // reset between batches -- so the groups are cached and keyed on the exact
+    // binding set. Cache is scoped to one graph topology and dropped when that
+    // changes, which keeps it from growing across differently shaped prefills.
+    std::unordered_map<std::string, wgpu::BindGroup> bind_group_cache;
+    std::string                                      bind_group_key;
+    int                                              bind_group_cache_nodes      = -1;
+    uint64_t                                         bind_group_cache_generation = 0;
     wgpu::Buffer             set_rows_dev_error_buf;
     wgpu::Buffer             set_rows_host_error_buf;
     wgpu::CommandEncoder     active_command_encoder;
@@ -265,9 +335,15 @@ struct webgpu_context_struct {
     wgpu::Buffer                            profile_timestamp_host_buf;
     wgpu::QuerySet                          profile_timestamp_query_set;
     uint32_t                                profile_timestamp_query_count = 0;
+    uint32_t                                profile_graphs                = 0;
+    int                                     profile_last_nodes            = 0;
 #endif
 
     ~webgpu_context_struct() {
+        // Release cached groups before the buffers they reference are destroyed
+        // below; the cache outlives param_arena otherwise.
+        this->bind_group_cache.clear();
+        this->bind_group_key.clear();
 #ifdef GGML_WEBGPU_GPU_PROFILE
         if (this->profile_timestamp_host_buf) {
             this->profile_timestamp_host_buf.Destroy();
@@ -388,6 +464,18 @@ static size_t ggml_webgpu_tensor_binding_size(webgpu_context & ctx, ggml_tensor 
     return ROUNDUP_POW2(ggml_nbytes(t) + ggml_webgpu_tensor_misalignment(ctx, t), WEBGPU_STORAGE_BUF_BINDING_MULT);
 }
 
+// Two tensors sharing a buffer can be passed to a shader either as two bindings or,
+// when their ranges overlap, as one merged binding. Callers need to know which.
+static bool ggml_webgpu_tensor_binding_overlap(webgpu_context & ctx, ggml_tensor * a, ggml_tensor * b) {
+    if (a->buffer != b->buffer) {
+        return false;
+    }
+    const size_t a_offset = ggml_webgpu_tensor_align_offset(ctx, a);
+    const size_t b_offset = ggml_webgpu_tensor_align_offset(ctx, b);
+    return a_offset < b_offset + ggml_webgpu_tensor_binding_size(ctx, b) &&
+           b_offset < a_offset + ggml_webgpu_tensor_binding_size(ctx, a);
+}
+
 struct ggml_webgpu_merged_binding_range {
     size_t offset;
     size_t size;
@@ -471,6 +559,10 @@ static void ggml_backend_webgpu_wait_queue(webgpu_global_context & ctx) {
     wgpu::QueueWorkDoneStatus callback_status = wgpu::QueueWorkDoneStatus::Error;
     std::string               callback_message;
 
+#ifdef GGML_WEBGPU_OP_PROFILE
+    const auto profile_wait_start = std::chrono::high_resolution_clock::now();
+#endif
+
     const wgpu::WaitStatus wait_status = ctx->instance.WaitAny(
         ctx->queue.OnSubmittedWorkDone(
             wgpu::CallbackMode::AllowSpontaneous,
@@ -482,6 +574,12 @@ static void ggml_backend_webgpu_wait_queue(webgpu_global_context & ctx) {
 
     ggml_backend_webgpu_check_wait_status(wait_status, callback_status, wgpu::QueueWorkDoneStatus::Success,
                                           "Queue wait", "Queue work", callback_message.c_str());
+
+#ifdef GGML_WEBGPU_OP_PROFILE
+    ctx->op_profile_waits++;
+    ctx->op_profile_submit_ms +=
+        std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - profile_wait_start).count();
+#endif
 }
 
 static void ggml_backend_webgpu_map_buffer(webgpu_global_context & ctx,
@@ -514,6 +612,10 @@ static void ggml_backend_webgpu_submit_commands(webgpu_context &          ctx,
 
     ctx->global_ctx->queue.Submit(1, &commands);
     num_inflight_batches++;
+
+#ifdef GGML_WEBGPU_OP_PROFILE
+    ctx->global_ctx->op_profile_submits++;
+#endif
 }
 
 #ifdef GGML_WEBGPU_DEBUG
@@ -542,6 +644,10 @@ static webgpu_encoded_op ggml_backend_webgpu_build_multi(webgpu_context &       
     for (size_t i = 0; i < dispatches.size(); i++) {
         const webgpu_dispatch_desc & dispatch     = dispatches[i];
         const size_t                 param_size   = dispatch.params.size() * sizeof(uint32_t);
+
+#ifdef GGML_WEBGPU_OP_PROFILE
+        auto   build_t0 = std::chrono::high_resolution_clock::now();
+#endif
         const size_t                 param_offset = ctx->param_arena.alloc_slot(param_size);
 
         std::vector<wgpu::BindGroupEntry> entries            = dispatch.bind_group_entries;
@@ -549,19 +655,64 @@ static webgpu_encoded_op ggml_backend_webgpu_build_multi(webgpu_context &       
         entries.push_back(ggml_webgpu_make_bind_group_entry(params_binding_num, ctx->param_arena.buffer, param_offset,
                                                             ctx->param_arena.slot_size));
 
+        // Reuse the group when the exact same binding set was already built for
+        // this graph topology. The key covers the layout and every entry, so a
+        // hit is identical by construction rather than by shape guessing.
+        // Built before the profile timers so the measured bind group cost is the
+        // lookup/creation itself, not the key assembly.
+        std::string & key = ctx->bind_group_key;
+        key.clear();
+        const void * pipeline_ptr = (const void *) dispatch.pipeline.pipeline.Get();
+        key.append((const char *) &pipeline_ptr, sizeof(pipeline_ptr));
+        for (const wgpu::BindGroupEntry & entry : entries) {
+            const void * buffer_ptr = (const void *) entry.buffer.Get();
+            key.append((const char *) &entry.binding, sizeof(entry.binding));
+            key.append((const char *) &buffer_ptr, sizeof(buffer_ptr));
+            key.append((const char *) &entry.offset, sizeof(entry.offset));
+            key.append((const char *) &entry.size, sizeof(entry.size));
+        }
+
+#ifdef GGML_WEBGPU_OP_PROFILE
+        auto   build_t1 = std::chrono::high_resolution_clock::now();
+#endif
         wgpu::BindGroupDescriptor bind_group_desc;
         bind_group_desc.layout     = dispatch.pipeline.pipeline.GetBindGroupLayout(0);
         bind_group_desc.entryCount = entries.size();
         bind_group_desc.entries    = entries.data();
         bind_group_desc.label      = dispatch.pipeline.name.c_str();
-        bind_groups.push_back(ctx->global_ctx->device.CreateBindGroup(&bind_group_desc));
+
+        auto cached = ctx->bind_group_cache.find(key);
+        if (cached != ctx->bind_group_cache.end()) {
+            bind_groups.push_back(cached->second);
+        } else {
+            wgpu::BindGroup created = ctx->global_ctx->device.CreateBindGroup(&bind_group_desc);
+            // Store a key copy: the lookup string is reused for the next node.
+            ctx->bind_group_cache.emplace(key, created);
+            bind_groups.push_back(created);
+        }
         param_offsets.push_back(param_offset);
+
+#ifdef GGML_WEBGPU_OP_PROFILE
+        auto build_t2 = std::chrono::high_resolution_clock::now();
+        ctx->global_ctx->op_build_alloc_ms +=
+            std::chrono::duration<double, std::milli>(build_t1 - build_t0).count();
+        ctx->global_ctx->op_build_bindgroup_ms +=
+            std::chrono::duration<double, std::milli>(build_t2 - build_t1).count();
+        ctx->global_ctx->op_build_nodes++;
+#endif
     }
 
+#ifdef GGML_WEBGPU_OP_PROFILE
+    auto writebuf_t0 = std::chrono::high_resolution_clock::now();
+#endif
     for (size_t i = 0; i < param_offsets.size(); i++) {
         ctx->global_ctx->queue.WriteBuffer(ctx->param_arena.buffer, param_offsets[i], dispatches[i].params.data(),
                                            dispatches[i].params.size() * sizeof(uint32_t));
     }
+#ifdef GGML_WEBGPU_OP_PROFILE
+    ctx->global_ctx->op_build_writebuf_ms +=
+        std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - writebuf_t0).count();
+#endif
 
 #ifdef GGML_WEBGPU_GPU_PROFILE
     for (size_t i = 0; i < dispatches.size(); i++) {
@@ -656,6 +807,72 @@ static void ggml_backend_webgpu_buffer_memset(webgpu_global_context & ctx,
 
 /** End WebGPU Actions */
 
+#ifdef GGML_WEBGPU_OP_PROFILE
+// Cumulative per-op view of where the host spends its time encoding a graph.
+// Printed through std::cout, not GGML_LOG_INFO: the wasm glue only forwards log
+// lines that arrive through the llama log tee, and the op summary never showed
+// up there even with log_level=DEBUG. stdout already works for the GPU profile,
+// so use the same channel and stop guessing.
+static void ggml_backend_webgpu_report_op_profile(const webgpu_global_context & gc, const char * when) {
+    double total_cpu = 0.0;
+    for (const auto & kv : gc->op_profile) {
+        total_cpu += kv.second.cpu_ms;
+    }
+    std::cout << "[ggml_webgpu op profile " << when << "] graphs=" << gc->op_profile_graphs
+              << " nodes=" << gc->op_profile_nodes << " submits=" << gc->op_profile_submits
+              << " waits=" << gc->op_profile_waits << " encode_total=" << total_cpu << " ms"
+              << " wait_total=" << gc->op_profile_submit_ms << " ms\n";
+    if (gc->op_build_nodes > 0) {
+        char buf[256];
+        snprintf(buf, sizeof(buf),
+                 "[ggml_webgpu build split] nodes=%llu alloc+entries=%.1f ms (%.2f us/node) bindgroup=%.1f ms "
+                 "(%.2f us/node) writebuf=%.1f ms (%.2f us/node)\n",
+                 (unsigned long long) gc->op_build_nodes, gc->op_build_alloc_ms,
+                 gc->op_build_alloc_ms / (double) gc->op_build_nodes * 1000.0, gc->op_build_bindgroup_ms,
+                 gc->op_build_bindgroup_ms / (double) gc->op_build_nodes * 1000.0, gc->op_build_writebuf_ms,
+                 gc->op_build_writebuf_ms / (double) gc->op_build_nodes * 1000.0);
+        std::cout << buf;
+    }
+    std::vector<std::pair<std::string, webgpu_global_context_struct::op_profile_entry>> rows(gc->op_profile.begin(),
+                                                                                            gc->op_profile.end());
+    std::sort(rows.begin(), rows.end(),
+              [](const auto & a, const auto & b) { return a.second.cpu_ms > b.second.cpu_ms; });
+    for (const auto & kv : rows) {
+        char buf[256];
+        snprintf(buf, sizeof(buf), "ggml_webgpu: %-20s n=%-6llu kernels=%-6llu cpu=%8.1f ms (%5.1f%%) avg=%7.3f ms/op\n",
+                 kv.first.c_str(), (unsigned long long) kv.second.count, (unsigned long long) kv.second.kernels,
+                 kv.second.cpu_ms, total_cpu > 0.0 ? kv.second.cpu_ms / total_cpu * 100.0 : 0.0,
+                 kv.second.count > 0 ? kv.second.cpu_ms / (double) kv.second.count : 0.0);
+        std::cout << buf;
+    }
+    std::cout.flush();
+}
+#endif
+
+#ifdef GGML_WEBGPU_GPU_PROFILE
+// Cumulative per-shader GPU time, so the device-side cost is visible without
+// freeing the backend (the browser keeps the device alive for the whole tab).
+static void ggml_backend_webgpu_report_gpu_profile(const webgpu_context & ctx, const char * when) {
+    if (ctx->shader_gpu_time_ms.empty()) {
+        return;
+    }
+    const int last_nodes = ctx->profile_last_nodes;
+    double total_gpu = 0.0;
+    for (const auto & kv : ctx->shader_gpu_time_ms) {
+        total_gpu += kv.second;
+    }
+    GGML_LOG_INFO("[ggml_webgpu gpu profile %s] graphs=%llu last_nodes=%d pipelines=%llu gpu_total=%.1f ms\n", when,
+                  (unsigned long long) ctx->profile_graphs, last_nodes,
+                  (unsigned long long) ctx->shader_gpu_time_ms.size(), total_gpu);
+    std::vector<std::pair<std::string, double>> rows(ctx->shader_gpu_time_ms.begin(), ctx->shader_gpu_time_ms.end());
+    std::sort(rows.begin(), rows.end(), [](const auto & a, const auto & b) { return a.second > b.second; });
+    for (const auto & kv : rows) {
+        GGML_LOG_INFO("ggml_webgpu gpu: %-40s %8.1f ms (%5.1f%%)\n", kv.first.c_str(), kv.second,
+                      total_gpu > 0.0 ? kv.second / total_gpu * 100.0 : 0.0);
+    }
+}
+#endif
+
 /** GGML Backend Interface */
 
 static const char * ggml_backend_webgpu_name(ggml_backend_t backend) {
@@ -686,6 +903,10 @@ static void ggml_backend_webgpu_free(ggml_backend_t backend) {
         double pct = (total_cpu > 0.0) ? (kv.second / total_cpu * 100.0) : 0.0;
         std::cout << "ggml_webgpu:  " << kv.first << ": " << kv.second << " ms (" << pct << "%)\n";
     }
+#endif
+
+#ifdef GGML_WEBGPU_OP_PROFILE
+    ggml_backend_webgpu_report_op_profile(ctx->webgpu_ctx->global_ctx, "free");
 #endif
 
 #ifdef GGML_WEBGPU_GPU_PROFILE
@@ -974,6 +1195,132 @@ static webgpu_encoded_op ggml_webgpu_conv_2d(webgpu_context & ctx,
     uint32_t total_wg = CEIL_DIV((uint32_t) ggml_nelements(dst), decisions->wg_size);
     compute_2d_workgroups(total_wg, ctx->global_ctx->capabilities.limits.maxComputeWorkgroupsPerDimension, wg_x, wg_y);
 
+    return ggml_backend_webgpu_build(ctx, pipeline, params, entries, wg_x, wg_y);
+}
+
+static webgpu_encoded_op ggml_webgpu_conv_2d_dw(webgpu_context & ctx,
+                                                ggml_tensor *    src0,
+                                                ggml_tensor *    src1,
+                                                ggml_tensor *    dst) {
+    const int32_t s0 = ggml_get_op_params_i32(dst, 0);
+    const int32_t s1 = ggml_get_op_params_i32(dst, 1);
+    const int32_t p0 = ggml_get_op_params_i32(dst, 2);
+    const int32_t p1 = ggml_get_op_params_i32(dst, 3);
+    const int32_t d0 = ggml_get_op_params_i32(dst, 4);
+    const int32_t d1 = ggml_get_op_params_i32(dst, 5);
+
+    // Scalar params matching conv2d_dw.wgsl (weight src0 [KW,KH,1,C], input src1, output dst).
+    std::vector<uint32_t> params = {
+        (uint32_t) (ggml_webgpu_tensor_misalignment(ctx, src0) / ggml_type_size(src0->type)),
+        (uint32_t) (ggml_webgpu_tensor_misalignment(ctx, src1) / ggml_type_size(src1->type)),
+        (uint32_t) (ggml_webgpu_tensor_misalignment(ctx, dst) / ggml_type_size(dst->type)),
+
+        (uint32_t) ggml_nelements(dst),
+        (uint32_t) dst->ne[2],
+        (uint32_t) dst->ne[0],
+        (uint32_t) dst->ne[1],
+        (uint32_t) src1->ne[0],
+        (uint32_t) src1->ne[1],
+        (uint32_t) src0->ne[0],
+        (uint32_t) src0->ne[1],
+
+        (uint32_t) s0,
+        (uint32_t) s1,
+        (uint32_t) p0,
+        (uint32_t) p1,
+        (uint32_t) d0,
+        (uint32_t) d1,
+    };
+
+    std::vector<wgpu::BindGroupEntry> entries = {
+        ggml_webgpu_make_tensor_bind_group_entry(ctx, 0, src0),
+        ggml_webgpu_make_tensor_bind_group_entry(ctx, 1, src1),
+        ggml_webgpu_make_tensor_bind_group_entry(ctx, 2, dst),
+    };
+
+    ggml_webgpu_shader_lib_context shader_lib_ctx = {};
+    shader_lib_ctx.src0                           = src0;
+    shader_lib_ctx.src1                           = src1;
+    shader_lib_ctx.dst                            = dst;
+    shader_lib_ctx.max_wg_size = ctx->global_ctx->capabilities.limits.maxComputeInvocationsPerWorkgroup;
+
+    // Input layout: contiguous -> WHCN, contiguous-channels -> CWHN
+    const bool      whcn     = ggml_is_contiguous(src1);
+    webgpu_pipeline pipeline = ctx->shader_lib->get_conv2d_dw_pipeline(shader_lib_ctx, whcn);
+    auto *          decisions = static_cast<ggml_webgpu_generic_shader_decisions *>(pipeline.context.get());
+
+    uint32_t wg_x;
+    uint32_t wg_y;
+    uint32_t total_wg = CEIL_DIV((uint32_t) ggml_nelements(dst), decisions->wg_size);
+    compute_2d_workgroups(total_wg, ctx->global_ctx->capabilities.limits.maxComputeWorkgroupsPerDimension, wg_x, wg_y);
+
+    return ggml_backend_webgpu_build(ctx, pipeline, params, entries, wg_x, wg_y);
+}
+
+static webgpu_encoded_op ggml_webgpu_group_norm(webgpu_context & ctx, ggml_tensor * src, ggml_tensor * dst) {
+    const size_t          src_type_size = ggml_type_size(src->type);
+    const size_t          dst_type_size = ggml_type_size(dst->type);
+    const uint32_t        num_groups    = (uint32_t) ggml_get_op_params_i32(dst, 0);
+    std::vector<uint32_t> params        = {
+        (uint32_t) src->ne[0],
+        (uint32_t) src->ne[1],
+        (uint32_t) src->ne[2],
+        (uint32_t) src->ne[3],
+        num_groups,
+        ggml_webgpu_u32_from_f32(ggml_get_op_params_f32(dst, 1)),
+        (uint32_t) (src->nb[1] / src_type_size),
+        (uint32_t) (src->nb[0] / src_type_size),
+        (uint32_t) (src->nb[2] / src_type_size),
+        (uint32_t) (src->nb[3] / src_type_size),
+        (uint32_t) (dst->nb[1] / dst_type_size),
+        (uint32_t) (dst->nb[0] / dst_type_size),
+        (uint32_t) (dst->nb[2] / dst_type_size),
+        (uint32_t) (dst->nb[3] / dst_type_size),
+        (uint32_t) (ggml_webgpu_tensor_misalignment(ctx, src) / src_type_size),
+        (uint32_t) (ggml_webgpu_tensor_misalignment(ctx, dst) / dst_type_size),
+    };
+
+    ggml_webgpu_shader_lib_context shader_lib_ctx = {};
+    shader_lib_ctx.src0                           = src;
+    shader_lib_ctx.dst                            = dst;
+    shader_lib_ctx.max_wg_size = ctx->global_ctx->capabilities.limits.maxComputeInvocationsPerWorkgroup;
+    webgpu_pipeline pipeline   = ctx->shader_lib->get_group_norm_pipeline(shader_lib_ctx);
+    auto *          decisions  = static_cast<ggml_webgpu_generic_shader_decisions *>(pipeline.context.get());
+
+    std::vector<wgpu::BindGroupEntry> entries = { ggml_webgpu_make_tensor_bind_group_entry(ctx, 0, src) };
+    if (!decisions->inplace) {
+        entries.push_back(ggml_webgpu_make_tensor_bind_group_entry(ctx, 1, dst));
+    }
+    uint32_t wg_x;
+    uint32_t wg_y;
+    compute_2d_workgroups(num_groups * (uint32_t) src->ne[3],
+                          ctx->global_ctx->capabilities.limits.maxComputeWorkgroupsPerDimension, wg_x, wg_y);
+    return ggml_backend_webgpu_build(ctx, pipeline, params, entries, wg_x, wg_y);
+}
+
+static webgpu_encoded_op ggml_webgpu_arange(webgpu_context & ctx, ggml_tensor * dst) {
+    ggml_webgpu_shader_lib_context shader_lib_ctx = {};
+    shader_lib_ctx.max_wg_size = ctx->global_ctx->capabilities.limits.maxComputeInvocationsPerWorkgroup;
+
+    webgpu_pipeline pipeline  = ctx->shader_lib->get_arange_pipeline(shader_lib_ctx);
+    auto *          decisions = static_cast<ggml_webgpu_generic_shader_decisions *>(pipeline.context.get());
+
+    const uint32_t        ne     = (uint32_t) ggml_nelements(dst);
+    std::vector<uint32_t> params = {
+        ne,
+        (uint32_t) (ggml_webgpu_tensor_misalignment(ctx, dst) / ggml_type_size(dst->type)),
+        ggml_webgpu_u32_from_f32(ggml_get_op_params_f32(dst, 0)),
+        ggml_webgpu_u32_from_f32(ggml_get_op_params_f32(dst, 2)),
+    };
+
+    std::vector<wgpu::BindGroupEntry> entries = {
+        ggml_webgpu_make_tensor_bind_group_entry(ctx, 0, dst),
+    };
+
+    uint32_t wg_x;
+    uint32_t wg_y;
+    uint32_t total_wg = CEIL_DIV(ne, decisions->wg_size);
+    compute_2d_workgroups(total_wg, ctx->global_ctx->capabilities.limits.maxComputeWorkgroupsPerDimension, wg_x, wg_y);
     return ggml_backend_webgpu_build(ctx, pipeline, params, entries, wg_x, wg_y);
 }
 
@@ -1463,6 +1810,7 @@ static webgpu_encoded_op ggml_webgpu_mul_mat(webgpu_context & ctx,
     shader_lib_ctx.src1                     = src1;
     shader_lib_ctx.dst                      = dst;
     shader_lib_ctx.max_wg_size              = ctx->global_ctx->capabilities.limits.maxComputeInvocationsPerWorkgroup;
+    shader_lib_ctx.src0_misalignment        = ggml_webgpu_tensor_misalignment(ctx, src0);
     shader_lib_ctx.supports_subgroups       = ctx->global_ctx->capabilities.supports_subgroups;
     shader_lib_ctx.supports_subgroup_matrix = ctx->global_ctx->capabilities.supports_subgroup_matrix;
     shader_lib_ctx.sg_mat_m                 = ctx->global_ctx->capabilities.sg_mat_m;
@@ -2988,6 +3336,7 @@ static std::optional<webgpu_encoded_op> ggml_webgpu_encode(webgpu_context ctx,
         case GGML_OP_TRANSPOSE:
         case GGML_OP_RESHAPE:
             return std::nullopt;
+        case GGML_OP_DUP:
         case GGML_OP_CPY:
         case GGML_OP_CONT:
             return ggml_webgpu_cpy(ctx, src0, node);
@@ -3065,9 +3414,16 @@ static std::optional<webgpu_encoded_op> ggml_webgpu_encode(webgpu_context ctx,
             return ggml_webgpu_cumsum(ctx, src0, node);
         case GGML_OP_SUM:
         case GGML_OP_SUM_ROWS:
+        case GGML_OP_MEAN:
             return ggml_webgpu_sum_rows(ctx, src0, node);
         case GGML_OP_CONV_2D:
             return ggml_webgpu_conv_2d(ctx, src0, src1, node);
+        case GGML_OP_CONV_2D_DW:
+            return ggml_webgpu_conv_2d_dw(ctx, src0, src1, node);
+        case GGML_OP_GROUP_NORM:
+            return ggml_webgpu_group_norm(ctx, src0, node);
+        case GGML_OP_ARANGE:
+            return ggml_webgpu_arange(ctx, node);
         case GGML_OP_IM2COL:
             return ggml_webgpu_im2col(ctx, src0, src1, node);
         case GGML_OP_UPSCALE:
@@ -3141,7 +3497,27 @@ static ggml_status ggml_backend_webgpu_graph_compute(ggml_backend_t backend, str
 
     WEBGPU_CPU_PROFILE_TOTAL_START(graph_compute);
 
+#if defined(GGML_WEBGPU_GPU_PROFILE)
+    ctx->profile_graphs++;
+    ctx->profile_last_nodes = cgraph->n_nodes;
+#endif
+#ifdef GGML_WEBGPU_OP_PROFILE
+    ctx->global_ctx->op_profile_graphs++;
+#endif
+
     std::vector<webgpu_encoded_op> commands;
+
+    // The bind group cache only pays off for repeated encodings of one graph
+    // topology, so it is dropped as soon as the topology changes and is capped
+    // so long chats with many prefill shapes cannot grow it without bound. It is
+    // also dropped whenever a storage buffer came or went: cached groups hold
+    // buffer pointers, and a recycled address would make them silently stale.
+    if (ctx->bind_group_cache_nodes != cgraph->n_nodes || ctx->bind_group_cache.size() > 8192 ||
+        ctx->bind_group_cache_generation != ctx->global_ctx->buffer_generation) {
+        ctx->bind_group_cache.clear();
+        ctx->bind_group_cache_nodes      = cgraph->n_nodes;
+        ctx->bind_group_cache_generation = ctx->global_ctx->buffer_generation;
+    }
 
     uint32_t num_batched_kernels  = 0;
     uint32_t num_inflight_batches = 0;
@@ -3163,7 +3539,23 @@ static ggml_status ggml_backend_webgpu_graph_compute(ggml_backend_t backend, str
         if (cgraph->nodes[node_idx]->op == GGML_OP_SET_ROWS) {
             contains_set_rows = true;
         }
-        if (auto cmd = ggml_webgpu_encode(ctx, cgraph, node_idx, num_encoded_ops)) {
+#ifdef GGML_WEBGPU_OP_PROFILE
+        const auto profile_op_start = std::chrono::high_resolution_clock::now();
+        auto       cmd              = ggml_webgpu_encode(ctx, cgraph, node_idx, num_encoded_ops);
+        const auto profile_op_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - profile_op_start)
+                .count();
+        auto & profile_entry = ctx->global_ctx->op_profile[ggml_op_name(cgraph->nodes[node_idx]->op)];
+        profile_entry.count++;
+        profile_entry.cpu_ms += profile_op_ms;
+        if (cmd) {
+            profile_entry.kernels += cmd.value().num_kernels;
+        }
+        ctx->global_ctx->op_profile_nodes++;
+#else
+        auto cmd = ggml_webgpu_encode(ctx, cgraph, node_idx, num_encoded_ops);
+#endif
+        if (cmd) {
             commands.push_back(*cmd);
             num_batched_kernels += cmd.value().num_kernels;
 #ifdef GGML_WEBGPU_GPU_PROFILE
@@ -3225,6 +3617,22 @@ static ggml_status ggml_backend_webgpu_graph_compute(ggml_backend_t backend, str
     }
 
     WEBGPU_CPU_PROFILE_TOTAL_END(graph_compute, ctx->global_ctx);
+
+#ifdef GGML_WEBGPU_OP_PROFILE
+    // Also dump periodically so the numbers survive a session that never frees
+    // the backend (the browser keeps the device alive across reloads). The first
+    // few graphs print unconditionally: a run that only ever encodes a handful
+    // of graphs would otherwise fall through the modulo check entirely.
+    if (ctx->global_ctx->op_profile_graphs <= 3 || ctx->global_ctx->op_profile_graphs % 5 == 0) {
+        ggml_backend_webgpu_report_op_profile(ctx->global_ctx, "periodic");
+    }
+#endif
+#ifdef GGML_WEBGPU_GPU_PROFILE
+    // Every graph: the vision tower owns its own context, so five-graph buckets
+    // would almost never line up with a single image encode.
+    ggml_backend_webgpu_report_gpu_profile(ctx, "periodic");
+#endif
+
     return GGML_STATUS_SUCCESS;
 }
 
@@ -3336,10 +3744,22 @@ static ggml_backend_i ggml_backend_webgpu_i = {
 
 /* GGML Backend Buffer Interface */
 
+// Device-memory self-accounting (defined below, next to the buffer type
+// interface). Declared here because buffer freeing uses them.
+static void ggml_webgpu_account_alloc(webgpu_global_context & ctx, size_t bytes);
+static void ggml_webgpu_account_free(webgpu_global_context & ctx, size_t bytes);
+
 static void ggml_backend_webgpu_buffer_free_buffer(ggml_backend_buffer_t buffer) {
     ggml_backend_webgpu_buffer_context * ctx = static_cast<ggml_backend_webgpu_buffer_context *>(buffer->context);
     if (ctx != nullptr && ctx->buffer != nullptr) {
         ctx->buffer.Destroy();
+        // The address can be handed to the next allocation, so anything cached
+        // against this buffer must not be reused.
+        if (ctx->global_ctx) {
+            ctx->global_ctx->buffer_generation++;
+            // Undo the allocation counted in buffer_type_alloc_buffer (same padding).
+            ggml_webgpu_account_free(ctx->global_ctx, ROUNDUP_POW2(buffer->size, WEBGPU_STORAGE_BUF_BINDING_MULT));
+        }
         delete ctx;
     }
 }
@@ -3494,6 +3914,49 @@ static const char * ggml_backend_webgpu_buffer_type_get_name(ggml_backend_buffer
     return ctx->device_name.c_str();
 }
 
+// Device-memory self-accounting. See webgpu_global_ctx::allocated_bytes: WebGPU
+// cannot report free VRAM, so this only counts what *we* allocated on this device.
+static void ggml_webgpu_account_alloc(webgpu_global_context & ctx, size_t bytes) {
+    if (!ctx) {
+        return;
+    }
+    const size_t now = ctx->allocated_bytes.fetch_add(bytes) + bytes;
+    size_t       peak = ctx->peak_bytes.load();
+    while (now > peak && !ctx->peak_bytes.compare_exchange_weak(peak, now)) {
+    }
+#ifdef GGML_WEBGPU_MEM_WARN_MB
+    // Opt-in threshold (see CMakeLists). It is a measured number, not something the
+    // adapter reports: on the test machine the border where the driver starts
+    // degrading sits well below the adapter's maxBufferSize.
+    const size_t warn_at = (size_t) GGML_WEBGPU_MEM_WARN_MB * 1024ull * 1024ull;
+    if (warn_at > 0 && now > warn_at && !ctx->warned_high.exchange(true)) {
+        GGML_LOG_WARN("ggml_webgpu: this device now holds %.1f MiB of our allocations "
+                      "(warning threshold %.1f MiB). Other pages and native programs are not counted; "
+                      "past this point the driver may slow down or drop the device.\n",
+                      now / 1048576.0, warn_at / 1048576.0);
+    }
+#else
+    (void) ctx->warned_high;
+#endif
+    GGML_LOG_DEBUG("ggml_webgpu: device memory now %.1f MiB (peak %.1f MiB)\n", now / 1048576.0, peak / 1048576.0);
+}
+
+static void ggml_webgpu_account_free(webgpu_global_context & ctx, size_t bytes) {
+    if (!ctx) {
+        return;
+    }
+    const size_t prev = ctx->allocated_bytes.fetch_sub(bytes);
+    GGML_ASSERT(prev >= bytes);
+    if (prev == bytes) {
+        // Back to zero (model unloaded): report what this session peaked at and
+        // let the warning fire again next time.
+        ctx->warned_high = false;
+        GGML_LOG_INFO("ggml_webgpu: all device memory released; peak this session was %.1f MiB\n",
+                      ctx->peak_bytes.load() / 1048576.0);
+    }
+    GGML_LOG_DEBUG("ggml_webgpu: device memory now %.1f MiB\n", (prev - bytes) / 1048576.0);
+}
+
 static ggml_backend_buffer_t ggml_backend_webgpu_buffer_type_alloc_buffer(ggml_backend_buffer_type_t buft,
                                                                           size_t                     size) {
     static std::atomic<int> buffer_count;
@@ -3503,12 +3966,19 @@ static ggml_backend_buffer_t ggml_backend_webgpu_buffer_type_alloc_buffer(ggml_b
 
     ggml_backend_webgpu_device_context * ctx = static_cast<ggml_backend_webgpu_device_context *>(buft->device->context);
     wgpu::Buffer                         buf;
-    ggml_webgpu_create_buffer(ctx->webgpu_global_ctx->device, buf, ROUNDUP_POW2(size, WEBGPU_STORAGE_BUF_BINDING_MULT),
+    const size_t                         padded_size = ROUNDUP_POW2(size, WEBGPU_STORAGE_BUF_BINDING_MULT);
+    ggml_webgpu_create_buffer(ctx->webgpu_global_ctx->device, buf, padded_size,
                               wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc | wgpu::BufferUsage::CopyDst,
                               buf_name.c_str());
 
     ggml_backend_webgpu_buffer_context * buf_ctx =
         new ggml_backend_webgpu_buffer_context(buf, buf_name, ctx->webgpu_global_ctx);
+
+    // New storage may reuse a previously freed address, which would make cached
+    // bind groups stale, so every allocation retires the cache.
+    ctx->webgpu_global_ctx->buffer_generation++;
+
+    ggml_webgpu_account_alloc(ctx->webgpu_global_ctx, padded_size);
 
     return ggml_backend_buffer_init(buft, ggml_backend_webgpu_buffer_interface, buf_ctx, size);
 }
@@ -3678,8 +4148,20 @@ static void ggml_backend_webgpu_device_get_memory(ggml_backend_dev_t dev, size_t
         max_buffer_size = max_ptr_size;
     }
 #endif
-    *free  = static_cast<size_t>(max_buffer_size);
     *total = static_cast<size_t>(max_buffer_size);
+#ifdef GGML_WEBGPU_REPORT_USED
+    // Opt-in: subtract what this backend already allocated. Off by default because
+    // llama.cpp uses `free` to decide whether more layers fit on the GPU, and an
+    // under-reported value makes it conclude mid-load that the model does not fit
+    // and fall back to CPU ¡ª which on wasm is orders of magnitude slower. The
+    // adapter cannot give a true number anyway (gpuweb#5505), so a guessed "free"
+    // is worse than an honest "unknown".
+    const size_t used = ctx->webgpu_global_ctx->allocated_bytes.load();
+    *free = used < max_buffer_size ? static_cast<size_t>(max_buffer_size) - used : 0;
+#else
+    GGML_UNUSED(ctx);
+    *free = static_cast<size_t>(max_buffer_size);
+#endif
 }
 
 static enum ggml_backend_dev_type ggml_backend_webgpu_device_get_type(ggml_backend_dev_t dev) {
@@ -3868,6 +4350,25 @@ static bool create_webgpu_device(ggml_backend_webgpu_reg_context * ctx) {
                               "memset_params_buf");
     ctx->webgpu_global_ctx->queue = ctx->webgpu_global_ctx->device.GetQueue();
 
+#ifdef GGML_WEBGPU_HOG_MB
+    {
+        const size_t hog_bytes = (size_t) GGML_WEBGPU_HOG_MB * 1024ull * 1024ull;
+        if (hog_bytes > 0) {
+            ggml_webgpu_create_buffer(ctx->webgpu_global_ctx->device, ctx->webgpu_global_ctx->hog_buf, hog_bytes,
+                                      wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst, "hog_buf");
+            // Touch every page so the driver has to back the whole range with
+            // real device memory instead of deferring the allocation.
+            std::vector<uint8_t> zeros(1024 * 1024, 0);
+            for (size_t off = 0; off < hog_bytes; off += zeros.size()) {
+                const size_t n = std::min(zeros.size(), hog_bytes - off);
+                ctx->webgpu_global_ctx->queue.WriteBuffer(ctx->webgpu_global_ctx->hog_buf, off, zeros.data(), n);
+            }
+            ctx->webgpu_global_ctx->queue.Submit(0, nullptr);
+            GGML_LOG_INFO("ggml_webgpu: HOG reserved %zu MiB of device memory\n", hog_bytes / (1024ull * 1024ull));
+        }
+    }
+#endif
+
     GGML_LOG_INFO(
         "ggml_webgpu: adapter_info: vendor_id: %u | vendor: %s | architecture: %s | device_id: %u | name: %s | "
         "device_desc: %s\n",
@@ -3891,6 +4392,11 @@ static webgpu_context initialize_webgpu_context(ggml_backend_dev_t dev) {
     ggml_webgpu_create_buffer(webgpu_ctx->global_ctx->device, webgpu_ctx->set_rows_host_error_buf,
                               WEBGPU_SET_ROWS_ERROR_BUF_SIZE_BYTES,
                               wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead, "set_rows_host_error_buf");
+
+#ifdef GGML_WEBGPU_OP_PROFILE
+    GGML_LOG_INFO("%s: per-op CPU encode profiling enabled, summary prints when the backend is freed\n",
+                  __func__);
+#endif
 
 #ifdef GGML_WEBGPU_GPU_PROFILE
     webgpu_ctx->batch_compute_passes = false;
@@ -3994,6 +4500,60 @@ static bool ggml_webgpu_supported_qtype(ggml_type type) {
     }
 }
 
+// Why a node was left to another backend. supports_op is the single gate that
+// decides GPU placement, and a bare false here is invisible from the outside ¡ª
+// the only symptom is a graph split and a slow path. Rate-limited so that a
+// graph with hundreds of rejected nodes still yields a readable log.
+static void ggml_backend_webgpu_log_unsupported(const ggml_tensor *              op,
+                                                const ggml_tensor *              src0,
+                                                const ggml_tensor *              src1,
+                                                const ggml_tensor *              src2,
+                                                ggml_backend_webgpu_device_context * ctx,
+                                                const char *                     reason) {
+    struct entry {
+        const char * op_name;
+        int          count;
+    };
+    static entry seen[32];
+    static int   n_seen = 0;
+
+    // ggml_op_name returns a pointer into a static table, so pointer identity is
+    // enough to group by op.
+    const char * op_name = ggml_op_name(op->op);
+    bool         fresh   = true;
+    for (int i = 0; i < n_seen; i++) {
+        if (seen[i].op_name == op_name) {
+            fresh = false;
+            if (++seen[i].count > 3) {
+                return;
+            }
+            break;
+        }
+    }
+    if (fresh && n_seen < 32) {
+        seen[n_seen++] = { op_name, 1 };
+    }
+
+    auto describe = [](const ggml_tensor * t, char * buf, size_t len) {
+        if (t == nullptr) {
+            snprintf(buf, len, "null");
+            return;
+        }
+        snprintf(buf, len, "%s %lldx%lldx%lldx%lld %zuB", ggml_type_name(t->type), (long long) t->ne[0],
+                 (long long) t->ne[1], (long long) t->ne[2], (long long) t->ne[3], ggml_nbytes(t));
+    };
+
+    char dst_desc[128], s0_desc[128], s1_desc[128], s2_desc[128];
+    describe(op, dst_desc, sizeof(dst_desc));
+    describe(src0, s0_desc, sizeof(s0_desc));
+    describe(src1, s1_desc, sizeof(s1_desc));
+    describe(src2, s2_desc, sizeof(s2_desc));
+
+    GGML_LOG_WARN("webgpu: %s not supported (%s): dst=[%s] src0=[%s] src1=[%s] src2=[%s] limit=%zu\n", op_name,
+                  reason, dst_desc, s0_desc, s1_desc, s2_desc,
+                  ctx->webgpu_global_ctx->capabilities.limits.maxStorageBufferBindingSize);
+}
+
 static bool ggml_backend_webgpu_device_supports_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
     ggml_backend_webgpu_device_context * ctx = static_cast<ggml_backend_webgpu_device_context *>(dev->context);
 
@@ -4007,6 +4567,7 @@ static bool ggml_backend_webgpu_device_supports_op(ggml_backend_dev_t dev, const
          ggml_nbytes(src0) > ctx->webgpu_global_ctx->capabilities.limits.maxStorageBufferBindingSize) ||
         (src1 != nullptr &&
          ggml_nbytes(src1) > ctx->webgpu_global_ctx->capabilities.limits.maxStorageBufferBindingSize)) {
+        ggml_backend_webgpu_log_unsupported(op, src0, src1, src2, ctx, "tensor larger than maxStorageBufferBindingSize");
         return false;
     }
 
@@ -4035,6 +4596,7 @@ static bool ggml_backend_webgpu_device_supports_op(ggml_backend_dev_t dev, const
         case GGML_OP_REPEAT:
             supports_op = (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_I32 || src0->type == GGML_TYPE_I16);
             break;
+        case GGML_OP_DUP:
         case GGML_OP_CPY:
         case GGML_OP_CONT:
             supports_op = ((op->type == GGML_TYPE_F32 || op->type == GGML_TYPE_F16) &&
@@ -4060,12 +4622,21 @@ static bool ggml_backend_webgpu_device_supports_op(ggml_backend_dev_t dev, const
             {
                 switch (src1->type) {
                     case GGML_TYPE_F16:
-                        supports_op |= (src0->type == GGML_TYPE_F16);
+                        // bf16 weights with f16 activations also go through the
+                        // tiled matmul; single-row shapes fall back to the CPU.
+                        supports_op |= (src0->type == GGML_TYPE_F16 ||
+                                        (src0->type == GGML_TYPE_BF16 && op->ne[1] > 1));
                         break;
                     case GGML_TYPE_F32:
                         switch (src0->type) {
                             case GGML_TYPE_F32:
                             case GGML_TYPE_F16:
+                            case GGML_TYPE_BF16:
+                                // bf16 is only handled by the tiled matmul; a
+                                // single-row result goes through mat-vec, which
+                                // has no bf16 path.
+                                supports_op = (src0->type != GGML_TYPE_BF16 || op->ne[1] > 1);
+                                break;
                             case GGML_TYPE_Q1_0:
                             case GGML_TYPE_Q4_0:
                             case GGML_TYPE_Q4_1:
@@ -4287,6 +4858,20 @@ static bool ggml_backend_webgpu_device_supports_op(ggml_backend_dev_t dev, const
                           (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16) &&
                           (src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_F16);
             break;
+        case GGML_OP_CONV_2D_DW:
+            // same type constraints as CONV_2D; the shader has both input layouts
+            supports_op = (op->type == GGML_TYPE_F32 || op->type == GGML_TYPE_F16) &&
+                          (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16) &&
+                          (src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_F16);
+            break;
+        case GGML_OP_GROUP_NORM:
+            supports_op = (op->type == GGML_TYPE_F32 || op->type == GGML_TYPE_F16) &&
+                          (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16) &&
+                          ggml_is_contiguously_allocated(src0);
+            break;
+        case GGML_OP_ARANGE:
+            supports_op = op->type == GGML_TYPE_F32;
+            break;
         case GGML_OP_IM2COL:
             supports_op = (op->type == GGML_TYPE_F32 || op->type == GGML_TYPE_F16) &&
                           (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16);
@@ -4349,6 +4934,10 @@ static bool ggml_backend_webgpu_device_supports_op(ggml_backend_dev_t dev, const
         case GGML_OP_SUM_ROWS:
             supports_op = op->type == GGML_TYPE_F32 && src0->type == op->type && ggml_is_contiguous_rows(src0);
             break;
+        case GGML_OP_MEAN:
+            // same reduction as SUM_ROWS, divided by ne0 inside the shader
+            supports_op = op->type == GGML_TYPE_F32 && src0->type == op->type && ggml_is_contiguous_rows(src0);
+            break;
         case GGML_OP_UPSCALE:
             supports_op = (op->type == GGML_TYPE_F32 || op->type == GGML_TYPE_F16) &&
                           (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16);
@@ -4368,6 +4957,7 @@ static bool ggml_backend_webgpu_device_supports_op(ggml_backend_dev_t dev, const
     }
 
     if (!supports_op) {
+        ggml_backend_webgpu_log_unsupported(op, src0, src1, src2, ctx, "op or operand types not supported");
         WEBGPU_LOG_DEBUG("ggml_webgpu op not supported: "
                          << ggml_op_name(op->op) << " with types dst: " << ggml_type_name(op->type)
                          << ", src0: " << (op->src[0] ? ggml_type_name(op->src[0]->type) : "null")

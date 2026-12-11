@@ -34,6 +34,16 @@
 #define WEBGPU_MUL_MAT_REG_TILE_K_FLOAT 8
 #define WEBGPU_MUL_MAT_REG_TILE_K_QUANT 32
 
+// Float (f32/f16/bf16) register tiles. Quant sources spend most of the inner
+// loop dequantising, so their 4x4 tiles keep the register count low; plain
+// float sources only pay for shared-memory loads, and the wider 8x8 tiles with
+// a deeper K step cut those loads and barriers by roughly four times.
+#define WEBGPU_MUL_MAT_REG_FLOAT_TILE_M    8
+#define WEBGPU_MUL_MAT_REG_FLOAT_TILE_N    8
+#define WEBGPU_MUL_MAT_REG_FLOAT_WG_SIZE_M 8
+#define WEBGPU_MUL_MAT_REG_FLOAT_WG_SIZE_N 16
+#define WEBGPU_MUL_MAT_REG_FLOAT_TILE_K    32
+
 // Subgroup matrix parameters
 // The number of subgroups in the M dimension
 #define WEBGPU_MUL_MAT_SUBGROUP_M            2
@@ -86,6 +96,8 @@ struct ggml_webgpu_shader_lib_context {
 
     uint32_t max_wg_size;
     size_t   wg_mem_limit_bytes       = 0;
+    // left over alignment of src0, in bytes (params carry it divided by the type size)
+    size_t   src0_misalignment        = 0;
     bool     supports_subgroups       = false;
     bool     supports_subgroup_matrix = false;
     uint32_t sg_mat_m                 = 0;
@@ -344,6 +356,55 @@ struct ggml_webgpu_conv2d_pipeline_key_hash {
         ggml_webgpu_hash_combine(seed, key.weight_type);
         ggml_webgpu_hash_combine(seed, key.input_type);
         ggml_webgpu_hash_combine(seed, key.output_type);
+        return seed;
+    }
+};
+
+/** CONV 2D DW (depthwise) — backbone of the vision encoder */
+struct ggml_webgpu_conv2d_dw_pipeline_key {
+    ggml_type weight_type;
+    ggml_type input_type;
+    ggml_type output_type;
+    // input layout: contiguous -> WHCN, channels-contiguous -> CWHN
+    bool whcn;
+
+    bool operator==(const ggml_webgpu_conv2d_dw_pipeline_key & other) const {
+        return weight_type == other.weight_type && input_type == other.input_type && output_type == other.output_type &&
+               whcn == other.whcn;
+    }
+};
+
+struct ggml_webgpu_conv2d_dw_pipeline_key_hash {
+    size_t operator()(const ggml_webgpu_conv2d_dw_pipeline_key & key) const {
+        size_t seed = 0;
+        ggml_webgpu_hash_combine(seed, key.weight_type);
+        ggml_webgpu_hash_combine(seed, key.input_type);
+        ggml_webgpu_hash_combine(seed, key.output_type);
+        ggml_webgpu_hash_combine(seed, key.whcn);
+        return seed;
+    }
+};
+
+/** GROUP NORM */
+struct ggml_webgpu_group_norm_pipeline_key {
+    ggml_type src_type;
+    ggml_type dst_type;
+    bool      inplace;
+    uint32_t  wg_size;
+
+    bool operator==(const ggml_webgpu_group_norm_pipeline_key & other) const {
+        return src_type == other.src_type && dst_type == other.dst_type && inplace == other.inplace &&
+               wg_size == other.wg_size;
+    }
+};
+
+struct ggml_webgpu_group_norm_pipeline_key_hash {
+    size_t operator()(const ggml_webgpu_group_norm_pipeline_key & key) const {
+        size_t seed = 0;
+        ggml_webgpu_hash_combine(seed, key.src_type);
+        ggml_webgpu_hash_combine(seed, key.dst_type);
+        ggml_webgpu_hash_combine(seed, key.inplace);
+        ggml_webgpu_hash_combine(seed, key.wg_size);
         return seed;
     }
 };
@@ -1155,6 +1216,11 @@ class ggml_webgpu_shader_lib {
         conv2d_pipelines;
     std::unordered_map<ggml_webgpu_im2col_pipeline_key, webgpu_pipeline, ggml_webgpu_im2col_pipeline_key_hash>
         im2col_pipelines;
+    std::unordered_map<ggml_webgpu_conv2d_dw_pipeline_key, webgpu_pipeline, ggml_webgpu_conv2d_dw_pipeline_key_hash>
+        conv2d_dw_pipelines;
+    std::unordered_map<ggml_webgpu_group_norm_pipeline_key, webgpu_pipeline, ggml_webgpu_group_norm_pipeline_key_hash>
+        group_norm_pipelines;
+    std::unordered_map<int, webgpu_pipeline> arange_pipelines;      // key is fixed, no variants yet
 
     std::unordered_map<ggml_webgpu_rms_norm_mul_pipeline_key,
                        webgpu_pipeline,
@@ -1167,16 +1233,26 @@ class ggml_webgpu_shader_lib {
     ggml_webgpu_shader_lib(wgpu::Device device) { this->device = device; }
 
     webgpu_pipeline get_sum_rows_pipeline(const ggml_webgpu_shader_lib_context & context) {
-        auto it = sum_rows_pipelines.find(1);
+        // MEAN is the same reduction followed by a division by ne0, so it shares
+        // this shader behind a define rather than needing one of its own.
+        const bool mean = context.dst->op == GGML_OP_MEAN;
+        auto       it   = sum_rows_pipelines.find(mean);
         if (it != sum_rows_pipelines.end()) {
             return it->second;
         }
         std::vector<std::string> defines;
         defines.push_back(std::string("WG_SIZE=") + std::to_string(context.max_wg_size));
+        if (mean) {
+            defines.push_back("MEAN");
+        }
 
-        auto processed        = preprocessor.preprocess(wgsl_sum_rows, defines);
-        sum_rows_pipelines[1] = ggml_webgpu_create_pipeline(device, processed, "sum_rows");
-        return sum_rows_pipelines[1];
+        auto processed           = preprocessor.preprocess(wgsl_sum_rows, defines);
+        auto decisions           = std::make_shared<ggml_webgpu_generic_shader_decisions>();
+        decisions->wg_size       = context.max_wg_size;
+        webgpu_pipeline pipeline = ggml_webgpu_create_pipeline(device, processed, mean ? "mean" : "sum_rows");
+        pipeline.context         = decisions;
+        sum_rows_pipelines[mean] = pipeline;
+        return sum_rows_pipelines[mean];
     }
 
     webgpu_pipeline get_row_norm_pipeline(const ggml_webgpu_shader_lib_context & context) {
@@ -1843,6 +1919,11 @@ class ggml_webgpu_shader_lib {
                 defines.push_back("MUL_ACC_FLOAT");
                 variant += "_f16";
                 break;
+            case GGML_TYPE_BF16:
+                // Tiled matmul handles bf16, mat-vec does not. supports_op keeps
+                // single-row bf16 matmuls on the CPU so this stays unreachable.
+                GGML_ABORT("bf16 mat-vec is not supported by the WebGPU backend");
+                break;
             default:
                 {
                     // Quantized types: use helpers but accumulate in f16
@@ -1951,8 +2032,13 @@ class ggml_webgpu_shader_lib {
         ggml_webgpu_mul_mat_pipeline_key key = {};
         key.src0_type                        = context.src0->type;
         key.src1_type                        = context.src1->type;
+        // bf16 is loaded as u32 words holding two values, so the vectorized
+        // path needs the row start to stay word aligned.
+        const bool bf16_vec_aligned = context.src0->type != GGML_TYPE_BF16 || context.src0_misalignment % 8 == 0;
         key.vectorized                       = (context.src0->ne[0] % 4 == 0 && context.dst->ne[0] % 4 == 0 &&
-                          (context.src0->type == GGML_TYPE_F32 || context.src0->type == GGML_TYPE_F16)) ?
+                          bf16_vec_aligned &&
+                          (context.src0->type == GGML_TYPE_F32 || context.src0->type == GGML_TYPE_F16 ||
+                           context.src0->type == GGML_TYPE_BF16)) ?
                                                    1 :
                                                    0;
         key.use_subgroup_matrix              = context.supports_subgroup_matrix;
@@ -1999,6 +2085,17 @@ class ggml_webgpu_shader_lib {
                 defines.push_back("INIT_SRC1_SHMEM_FLOAT");
                 variant += "_f16";
                 break;
+            case GGML_TYPE_BF16:
+                // Read as u32 words; the shader widens each half with a shift.
+                // VEC_SIZE 4 rounds that up to two words per step.
+                defines.push_back("SRC0_INNER_TYPE=u32");
+                defines.push_back("TYPE_BF16");
+                defines.push_back("FLOAT");
+                defines.push_back("MUL_ACC_FLOAT");
+                defines.push_back("INIT_SRC0_SHMEM_FLOAT");
+                defines.push_back("INIT_SRC1_SHMEM_FLOAT");
+                variant += "_bf16";
+                break;
             default:
                 {
                     std::string type_upper = src0_name;
@@ -2041,18 +2138,33 @@ class ggml_webgpu_shader_lib {
         // VEC/SCALAR controls
         defines.push_back(key.vectorized ? "VEC" : "SCALAR");
 
-        const bool is_quant = ggml_is_quantized(context.src0->type);
+        const bool is_quant    = ggml_is_quantized(context.src0->type);
+        const bool float_tiles = !is_quant && !key.use_subgroup_matrix;
+        const uint32_t tile_m  = float_tiles ? WEBGPU_MUL_MAT_REG_FLOAT_TILE_M : WEBGPU_MUL_MAT_TILE_M;
+        const uint32_t tile_n  = float_tiles ? WEBGPU_MUL_MAT_REG_FLOAT_TILE_N : WEBGPU_MUL_MAT_TILE_N;
+        const uint32_t wg_size_m =
+            float_tiles ? WEBGPU_MUL_MAT_REG_FLOAT_WG_SIZE_M : WEBGPU_MUL_MAT_WG_SIZE_M;
+        const uint32_t wg_size_n =
+            float_tiles ? WEBGPU_MUL_MAT_REG_FLOAT_WG_SIZE_N : WEBGPU_MUL_MAT_WG_SIZE_N;
 
         uint32_t tile_k;
         if (key.use_subgroup_matrix) {
             tile_k = is_quant ? WEBGPU_MUL_MAT_SUBGROUP_TILE_K_QUANT : WEBGPU_MUL_MAT_SUBGROUP_TILE_K_FLOAT;
+        } else if (float_tiles) {
+            tile_k = WEBGPU_MUL_MAT_REG_FLOAT_TILE_K;
         } else {
             tile_k = is_quant ? WEBGPU_MUL_MAT_REG_TILE_K_QUANT : WEBGPU_MUL_MAT_REG_TILE_K_FLOAT;
         }
 
         // Tiles
-        defines.push_back("TILE_M=" + std::to_string(WEBGPU_MUL_MAT_TILE_M) + "u");
-        defines.push_back("TILE_N=" + std::to_string(WEBGPU_MUL_MAT_TILE_N) + "u");
+        defines.push_back("TILE_M=" + std::to_string(tile_m) + "u");
+        defines.push_back("TILE_N=" + std::to_string(tile_n) + "u");
+
+        if (key.vectorized && float_tiles) {
+            // Keep the shared memory tile in 4-wide chunks so the inner loop
+            // reads a whole k step per access.
+            defines.push_back("VEC_SHMEM");
+        }
 
         // Subgroup matrix specifics
         if (key.use_subgroup_matrix) {
@@ -2074,8 +2186,8 @@ class ggml_webgpu_shader_lib {
         }
 
         if (!key.use_subgroup_matrix) {
-            defines.push_back("WORKGROUP_SIZE_M=" + std::to_string(WEBGPU_MUL_MAT_WG_SIZE_M) + "u");
-            defines.push_back("WORKGROUP_SIZE_N=" + std::to_string(WEBGPU_MUL_MAT_WG_SIZE_N) + "u");
+            defines.push_back("WORKGROUP_SIZE_M=" + std::to_string(wg_size_m) + "u");
+            defines.push_back("WORKGROUP_SIZE_N=" + std::to_string(wg_size_n) + "u");
             defines.push_back("TILE_K=" + std::to_string(tile_k) + "u");
         }
 
@@ -2083,8 +2195,8 @@ class ggml_webgpu_shader_lib {
 
         auto decisions                 = std::make_shared<ggml_webgpu_mul_mat_shader_decisions>();
         decisions->tile_k              = tile_k;
-        decisions->tile_m              = WEBGPU_MUL_MAT_TILE_M;
-        decisions->tile_n              = WEBGPU_MUL_MAT_TILE_N;
+        decisions->tile_m              = tile_m;
+        decisions->tile_n              = tile_n;
         decisions->use_subgroup_matrix = key.use_subgroup_matrix;
         if (key.use_subgroup_matrix) {
             decisions->subgroup_m        = WEBGPU_MUL_MAT_SUBGROUP_M;
@@ -2093,9 +2205,9 @@ class ggml_webgpu_shader_lib {
             decisions->subgroup_matrix_n = WEBGPU_MUL_MAT_SUBGROUP_MATRIX_N;
             decisions->wg_size           = context.max_subgroup_size;
         } else {
-            decisions->wg_size_m       = WEBGPU_MUL_MAT_WG_SIZE_M;
-            decisions->wg_size_n       = WEBGPU_MUL_MAT_WG_SIZE_N;
-            decisions->wg_size         = WEBGPU_MUL_MAT_WG_SIZE_M * WEBGPU_MUL_MAT_WG_SIZE_N;
+            decisions->wg_size_m       = wg_size_m;
+            decisions->wg_size_n       = wg_size_n;
+            decisions->wg_size         = wg_size_m * wg_size_n;
             decisions->mul_mat_wg_size = WEBGPU_MUL_MAT_WG_SIZE;
         }
 
@@ -2745,6 +2857,13 @@ class ggml_webgpu_shader_lib {
             defines.push_back("KV_STAGE_STRIDE=" + std::to_string(std::max(key.head_dim_qk, key.head_dim_v)));
             variant += "_tile_sg" + std::to_string(context.min_subgroup_size) + "_" +
                        std::to_string(context.max_subgroup_size);
+            // With f16 K/V in shared memory the score dot can stay in f16 end to
+            // end instead of widening both sides to f32. Only the per-chunk
+            // product is rounded; the running sum across chunks is still f32.
+            if (key.kv_type == GGML_TYPE_F16) {
+                defines.push_back("F16_DOT");
+                variant += "_f16dot";
+            }
         } else {
             defines.push_back(std::string("SG_MAT_M=") + std::to_string(context.sg_mat_m));
             defines.push_back(std::string("SG_MAT_N=") + std::to_string(context.sg_mat_n));
@@ -3094,6 +3213,106 @@ class ggml_webgpu_shader_lib {
         pipeline.context         = decisions;
         conv2d_pipelines[key]    = pipeline;
         return conv2d_pipelines[key];
+    }
+
+    // Depthwise conv: the vision encoder's patch embedding runs through this, and
+    // without it the whole CLIP graph falls back to the CPU.
+    webgpu_pipeline get_conv2d_dw_pipeline(const ggml_webgpu_shader_lib_context & context, bool whcn) {
+        ggml_webgpu_conv2d_dw_pipeline_key key = {};
+        key.weight_type                        = context.src0->type;
+        key.input_type                         = context.src1->type;
+        key.output_type                        = context.dst->type;
+        key.whcn                               = whcn;
+
+        auto it = conv2d_dw_pipelines.find(key);
+        if (it != conv2d_dw_pipelines.end()) {
+            return it->second;
+        }
+
+        std::vector<std::string> defines;
+        std::string              variant = whcn ? "conv_2d_dw_whcn" : "conv_2d_dw_cwhn";
+
+        auto push_type_defines = [&](const char * prefix, ggml_type type) {
+            std::string s_prefix = prefix;
+            if (type == GGML_TYPE_F32) {
+                defines.push_back(s_prefix + "=f32");
+            } else if (type == GGML_TYPE_F16) {
+                defines.push_back(s_prefix + "=f16");
+            } else {
+                GGML_ABORT("Unsupported type for CONV_2D_DW shader");
+            }
+        };
+
+        push_type_defines("WEIGHT_TYPE", key.weight_type);
+        push_type_defines("INPUT_TYPE", key.input_type);
+        push_type_defines("OUTPUT_TYPE", key.output_type);
+
+        if (whcn) {
+            defines.push_back("WHCN");
+        }
+        defines.push_back(std::string("WG_SIZE=") + std::to_string(context.max_wg_size));
+
+        auto processed            = preprocessor.preprocess(wgsl_conv2d_dw, defines);
+        auto decisions            = std::make_shared<ggml_webgpu_generic_shader_decisions>();
+        decisions->wg_size        = context.max_wg_size;
+        webgpu_pipeline pipeline  = ggml_webgpu_create_pipeline(device, processed, variant);
+        pipeline.context          = decisions;
+        conv2d_dw_pipelines[key]  = pipeline;
+        return conv2d_dw_pipelines[key];
+    }
+
+    // Group norm: the other half of what the vision encoder needs.
+    webgpu_pipeline get_group_norm_pipeline(const ggml_webgpu_shader_lib_context & context) {
+        const ggml_webgpu_group_norm_pipeline_key key = {
+            context.src0->type,
+            context.dst->type,
+            ggml_webgpu_tensor_equal(context.src0, context.dst),
+            std::min(context.max_wg_size, 128u),
+        };
+        auto it = group_norm_pipelines.find(key);
+        if (it != group_norm_pipelines.end()) {
+            return it->second;
+        }
+
+        std::vector<std::string> defines = {
+            "WG_SIZE=" + std::to_string(key.wg_size),
+            key.src_type == GGML_TYPE_F16 ? "SRC_F16" : "SRC_F32",
+            key.dst_type == GGML_TYPE_F16 ? "DST_F16" : "DST_F32",
+        };
+        std::string variant =
+            std::string("group_norm_src_") + ggml_type_name(key.src_type) + "_dst_" + ggml_type_name(key.dst_type);
+        if (key.inplace) {
+            GGML_ASSERT(key.src_type == key.dst_type);
+            defines.push_back("INPLACE");
+            variant += "_inplace";
+        }
+
+        auto processed            = preprocessor.preprocess(wgsl_group_norm, defines);
+        auto decisions             = std::make_shared<ggml_webgpu_generic_shader_decisions>();
+        decisions->wg_size         = key.wg_size;
+        decisions->inplace         = key.inplace;
+        auto pipeline              = ggml_webgpu_create_pipeline(device, processed, variant);
+        pipeline.context           = decisions;
+        group_norm_pipelines[key]  = pipeline;
+        return pipeline;
+    }
+
+    webgpu_pipeline get_arange_pipeline(const ggml_webgpu_shader_lib_context & context) {
+        auto it = arange_pipelines.find(1);
+        if (it != arange_pipelines.end()) {
+            return it->second;
+        }
+
+        std::vector<std::string> defines;
+        defines.push_back(std::string("WG_SIZE=") + std::to_string(context.max_wg_size));
+
+        auto processed           = preprocessor.preprocess(wgsl_arange, defines);
+        auto decisions           = std::make_shared<ggml_webgpu_generic_shader_decisions>();
+        decisions->wg_size       = context.max_wg_size;
+        webgpu_pipeline pipeline = ggml_webgpu_create_pipeline(device, processed, "arange");
+        pipeline.context         = decisions;
+        arange_pipelines[1]      = pipeline;
+        return arange_pipelines[1];
     }
 
     webgpu_pipeline get_im2col_pipeline(const ggml_webgpu_shader_lib_context & context) {

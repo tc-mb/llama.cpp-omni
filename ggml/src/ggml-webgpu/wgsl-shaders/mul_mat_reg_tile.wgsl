@@ -53,7 +53,13 @@ const TOTAL_WORKGROUP_SIZE = WORKGROUP_SIZE_M * WORKGROUP_SIZE_N;
 const TILE_SRC0_SHMEM = TILE_K * WORKGROUP_SIZE_M * TILE_M;
 const TILE_SRC1_SHMEM = TILE_K * WORKGROUP_SIZE_N * TILE_N;
 
+#ifdef VEC_SHMEM
+// Chunked layout: every 4 consecutive k values live in one vec4 so the inner
+// loop can read a full step per shared memory access.
+var<workgroup> shmem: array<SHMEM_TYPE, (TILE_SRC0_SHMEM + TILE_SRC1_SHMEM) / VEC_SIZE>;
+#else
 var<workgroup> shmem: array<f16, TILE_SRC0_SHMEM + TILE_SRC1_SHMEM>;
+#endif
 
 @compute @workgroup_size(TOTAL_WORKGROUP_SIZE)
 fn main(@builtin(workgroup_id) wg_id: vec3<u32>,
@@ -112,6 +118,45 @@ fn main(@builtin(workgroup_id) wg_id: vec3<u32>,
 
         let k_end = min(TILE_K, params.k - k_outer);
 
+#ifdef VEC_SHMEM
+        // Main loop consumes one vec4 chunk per step: four k values per shared
+        // memory load and a 4-term dot product in registers.
+        var k_chunk = 0u;
+        while (k_chunk + VEC_SIZE <= k_end) {
+            var src0_vec: array<vec4<f32>, TILE_M>;
+            for (var tm = 0u; tm < TILE_M; tm++) {
+                let src0_m = local_m * TILE_M + tm;
+                src0_vec[tm] = vec4<f32>(shmem[(k_chunk + src0_m * TILE_K) / VEC_SIZE]);
+            }
+            for (var tn = 0u; tn < TILE_N; tn++) {
+                let src1_n = local_n * TILE_N + tn;
+                let src1_vec = vec4<f32>(shmem[(TILE_SRC0_SHMEM + src1_n * TILE_K + k_chunk) / VEC_SIZE]);
+                for (var tm = 0u; tm < TILE_M; tm++) {
+                    let a = src0_vec[tm];
+                    acc[tm][tn] += a.x * src1_vec.x + a.y * src1_vec.y + a.z * src1_vec.z + a.w * src1_vec.w;
+                }
+            }
+            k_chunk += VEC_SIZE;
+        }
+        // Tail when k is not a multiple of the chunk width.
+        while (k_chunk < k_end) {
+            var src0_tile: array<f16, TILE_M>;
+            for (var tm = 0u; tm < TILE_M; tm++) {
+                let src0_m = local_m * TILE_M + tm;
+                let src0_idx = k_chunk + src0_m * TILE_K;
+                src0_tile[tm] = shmem[src0_idx / VEC_SIZE][src0_idx % VEC_SIZE];
+            }
+            for (var tn = 0u; tn < TILE_N; tn++) {
+                let src1_n = local_n * TILE_N + tn;
+                let src1_idx = TILE_SRC0_SHMEM + src1_n * TILE_K + k_chunk;
+                let src1_val = shmem[src1_idx / VEC_SIZE][src1_idx % VEC_SIZE];
+                for (var tm = 0u; tm < TILE_M; tm++) {
+                    acc[tm][tn] += f32(src0_tile[tm]) * f32(src1_val);
+                }
+            }
+            k_chunk += 1u;
+        }
+#else
         for (var k_inner = 0u; k_inner < k_end; k_inner++) {
             var src0_tile: array<f16, TILE_M>;
             for (var tm = 0u; tm < TILE_M; tm++) {
@@ -128,6 +173,7 @@ fn main(@builtin(workgroup_id) wg_id: vec3<u32>,
                 }
             }
         }
+#endif
 
         workgroupBarrier();
     }
