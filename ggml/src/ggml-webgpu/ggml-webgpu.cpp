@@ -3706,6 +3706,16 @@ static ggml_guid_t ggml_backend_webgpu_guid(void) {
     return &guid;
 }
 
+// Set from the device-lost callback, which runs on a driver thread. 0 means either
+// "still alive" or "never created"; anything else is a wgpu::DeviceLostReason value.
+// Callers cannot ask WebGPU whether a device is still usable, so without this they
+// can only guess by string-matching an abort further downstream.
+static std::atomic<int> g_webgpu_device_lost_reason{ 0 };
+
+int ggml_backend_webgpu_device_lost_reason(void) {
+    return g_webgpu_device_lost_reason.load(std::memory_order_relaxed);
+}
+
 static void ggml_webgpu_init_memset_pipeline(webgpu_global_context & ctx) {
     // we use the maximum workgroup size for the memset pipeline
     size_t max_threads = ctx->capabilities.limits.maxComputeInvocationsPerWorkgroup * ctx->capabilities.limits.maxComputeWorkgroupsPerDimension;
@@ -3819,6 +3829,9 @@ static bool create_webgpu_device(ggml_backend_webgpu_reg_context * ctx) {
     dev_desc.SetDeviceLostCallback(
         wgpu::CallbackMode::AllowSpontaneous,
         [](const wgpu::Device & device, wgpu::DeviceLostReason reason, wgpu::StringView message) {
+            // Recorded before the early return so a Destroyed device is still queryable;
+            // callers that only care about accidental loss test reason != Destroyed (2).
+            g_webgpu_device_lost_reason.store(static_cast<int>(reason), std::memory_order_relaxed);
             if (reason == wgpu::DeviceLostReason::Destroyed) {
                 return;
             }
@@ -4439,11 +4452,19 @@ static ggml_backend_dev_t ggml_backend_webgpu_reg_get_device(ggml_backend_reg_t 
     return &device;
 }
 
+static void * ggml_backend_webgpu_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
+    GGML_UNUSED(reg);
+    if (strcmp(name, "ggml_backend_webgpu_device_lost_reason") == 0) {
+        return (void *) ggml_backend_webgpu_device_lost_reason;
+    }
+    return NULL;
+}
+
 static const struct ggml_backend_reg_i ggml_backend_webgpu_reg_i = {
     /* .get_name         = */ ggml_backend_webgpu_reg_get_name,
     /* .get_device_count = */ ggml_backend_webgpu_reg_get_device_count,
     /* .get_device       = */ ggml_backend_webgpu_reg_get_device,
-    /* .get_proc_address = */ NULL,
+    /* .get_proc_address = */ ggml_backend_webgpu_reg_get_proc_address,
 };
 
 /* End GGML Backend Registration Interface */
