@@ -17,6 +17,9 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstring>
+#include <deque>
+#include <unordered_map>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -148,6 +151,11 @@ struct clip_ctx {
 
     gguf_context_ptr ctx_gguf;
     ggml_context_ptr ctx_data;
+
+    /// True when the CoreML encoder holds the vision tower and its ggml copies were not loaded.
+    /// The encode path must then refuse to fall back to the ggml graph: the tensors it would
+    /// read are null, so a fallback would be a crash rather than a slow path.
+    bool ggml_vision_absent = false;
 
     std::vector<uint8_t> buf_compute_meta;
 
@@ -1031,6 +1039,15 @@ struct clip_model_loader {
 
     bool has_vision = false;
     bool has_audio  = false;
+    /// When a full-pipeline accelerator holds the tower, its ggml copies are dead weight:
+    /// around 1 GB of the same weights. Names beginning with this prefix are left unloaded.
+    ///
+    /// Two exceptions, both small and both needed by the host side of the encoder path: the
+    /// position table, which is gathered per tile (22 MB rather than the tower's linear layers),
+    /// and the merger tensors under `mm.`, which shape queries read. Everything else under `v.`
+    /// is a matrix the encoder already has.
+    std::string skip_prefix;  // empty: load everything, the default
+    std::vector<std::string> keep_despite_prefix = {"v.position_embd"};
 
     // TODO @ngxson : we should not pass clip_ctx here, it should be clip_model
     clip_model_loader(const char * fname, bool skip_tensors = false) : fname(fname) {
@@ -1091,6 +1108,44 @@ struct clip_model_loader {
                     __func__, i, ggml_n_dims(cur), cur->name, tensor_size, offset, cur->ne[0], cur->ne[1], cur->ne[2], cur->ne[3], ggml_type_name(type));
             }
         }
+    }
+
+    /// Reads a u32 metadata value without loading any tensor, for decisions that must be made
+    /// before the weights are read.
+    bool peek_u32(const std::string & key, int & output) const {
+        const int i = gguf_find_key(ctx_gguf.get(), key.c_str());
+        if (i < 0) {
+            return false;
+        }
+        output = (int) gguf_get_val_u32(ctx_gguf.get(), i);
+        return true;
+    }
+
+    /// Total size of the vision tensors in the file, for logging what skipping them saved.
+    ///
+    /// Counts every tensor whose name marks it as part of the tower (`v.` in the GGUF
+    /// vocabulary). Cheap: only the header is read.
+    size_t vision_tensor_bytes() const {
+        size_t total = 0;
+        const int64_t n = gguf_get_n_tensors(ctx_gguf.get());
+        for (int64_t i = 0; i < n; ++i) {
+            const char * name = gguf_get_tensor_name(ctx_gguf.get(), i);
+            if (name == nullptr) {
+                continue;
+            }
+            const std::string s(name);
+            bool keep = false;
+            for (const auto & k : keep_despite_prefix) {
+                if (s.rfind(k, 0) == 0) {
+                    keep = true;
+                    break;
+                }
+            }
+            if (!keep && s.rfind("v.", 0) == 0) {
+                total += gguf_get_tensor_size(ctx_gguf.get(), i);
+            }
+        }
+        return total;
     }
 
     void load_hparams(clip_model & model, clip_modality modality) {
@@ -1727,7 +1782,20 @@ struct clip_model_loader {
 
         // helper function
         std::unordered_set<std::string> loaded_tensor_names;
-        auto get_tensor = [&](const std::string & name, bool required = true) {
+        auto get_tensor = [&](const std::string & name, bool required = true) -> ggml_tensor * {
+            bool keep = false;
+            for (const auto & k : keep_despite_prefix) {
+                if (name.rfind(k, 0) == 0) {
+                    keep = true;
+                    break;
+                }
+            }
+            if (!skip_prefix.empty() && !keep && name.rfind(skip_prefix, 0) == 0) {
+                // Deliberately absent. Returning nullptr is safe as long as nothing reads it,
+                // which is what the caller promises by setting `skip_prefix`; the encode path
+                // refuses to touch the ggml graph when it did (see clip_image_batch_encode).
+                return nullptr;
+            }
             // Each tensor should only be loaded once; duplicates indicate a bug
             if (loaded_tensor_names.count(name)) {
                 throw std::runtime_error(string_format("%s: tensor already loaded: %s\n", __func__, name.c_str()));
@@ -2995,15 +3063,12 @@ struct clip_init_result clip_init(const char * fname, struct clip_context_params
         if (loader.has_vision) {
             ctx_vision = new clip_ctx(ctx_params);
             loader.load_hparams(ctx_vision->model, CLIP_MODALITY_VISION);
-            loader.load_tensors(*ctx_vision);
-            if (ctx_params.warmup) {
-                loader.warmup(*ctx_vision);
-            }
-            if (ctx_params.qnn_model_path && ctx_params.qnn_model_path[0] != '\0' &&
-                    ctx_vision->model.proj_type == PROJECTOR_TYPE_MINICPM_OCR_1_0) {
-                ctx_vision->qnn_model = clip_qnn_loadModel(ctx_params.qnn_model_path,
-                                                           ctx_params.qnn_skel_dir);
-            }
+
+            // Load the encoder before the ggml tensors, because its presence decides whether
+            // they are needed at all. The tower is about 1.0 GB and the encoder contains the
+            // same weights; holding both would waste the gigabyte for nothing, which matters
+            // most on the phones this runs on.
+            bool encoder_covers_tower = false;
 #if defined(ENABLE_COREML)
             // The encoder is only meaningful for the projector it was exported for;
             // loading it against another one would produce plausible-looking numbers
@@ -3013,15 +3078,84 @@ struct clip_init_result clip_init(const char * fname, struct clip_context_params
                 ctx_vision->coreml_model = clip_coreml_loadModel_units(
                     ctx_params.coreml_model_path, ctx_params.coreml_compute_units);
                 if (ctx_vision->coreml_model) {
+                    const int capacity = clip_coreml_patch_capacity(ctx_vision->coreml_model);
                     LOG_INF("%s: CoreML vision encoder: %d patches -> %d tokens\n", __func__,
-                            clip_coreml_patch_capacity(ctx_vision->coreml_model),
-                            clip_coreml_output_tokens(ctx_vision->coreml_model));
+                            capacity, clip_coreml_output_tokens(ctx_vision->coreml_model));
+
+                    // The output width has to match the projector's, or the caller's buffer is
+                    // the wrong size. `projection_dim` comes from the metadata, so this is known
+                    // before any tensor is read — which is what makes skipping them safe.
+                    //
+                    // This check comes before the grid is touched on purpose: the preprocessor's
+                    // tiling is changed for the encoder's benefit, so if the encoder turns out
+                    // not to be usable the tiling has to stay as it was. Leaving it cropped would
+                    // silently change the ggml path's input, and the caller would see worse
+                    // pictures with no indication why.
+                    const int encoder_embd = clip_coreml_embed_dim(ctx_vision->coreml_model);
+                    int proj_dim = ctx_vision->model.hparams.projection_dim;
+                    if (proj_dim <= 0) {
+                        // not every architecture writes it into the metadata; ask the header
+                        loader.peek_u32(string_format(KEY_PROJ_DIM, "v"), proj_dim);
+                    }
+                    if (proj_dim > 0 && encoder_embd != proj_dim) {
+                        LOG_WRN("%s: encoder emits %d floats but the projector expects %d; "
+                                "not using it\n", __func__, encoder_embd, proj_dim);
+                        clip_coreml_closeModel(ctx_vision->coreml_model);
+                        ctx_vision->coreml_model = nullptr;
+                    } else {
+                        encoder_covers_tower = true;
+
+                        // The encoder bakes one input shape, so every tile has to be brought onto
+                        // its grid or it will never be used: the preprocessor's own grids are all
+                        // a few patches off (an aspect-ratio tile comes out 37x28 or 30x34, not
+                        // 32x32), and a mismatch falls back to ggml for every real photo. Cropping
+                        // each tile onto the encoder's grid is what makes it fire at all — and it
+                        // is done here, only once the encoder is known to be the one in use, so a
+                        // rejected encoder cannot leave the tiling changed.
+                        const int grid = (int) std::lround(std::sqrt((double) capacity));
+                        if (grid * grid == capacity) {
+                            ctx_vision->model.hparams.fixed_slice_grid = grid;
+                            LOG_INF("%s: tiles forced to %dx%d patches (%d px) for the encoder\n",
+                                    __func__, grid, grid, grid * ctx_vision->model.hparams.patch_size);
+                        } else {
+                            LOG_WRN("%s: encoder grid %d is not square; tiles left as the model "
+                                    "resizes them\n", __func__, capacity);
+                        }
+                    }
                 } else {
                     LOG_WRN("%s: could not load the CoreML encoder at %s; using ggml\n",
                             __func__, ctx_params.coreml_model_path);
                 }
             }
 #endif
+
+            // The tower's ggml copies are dropped when the encoder holds them; the small merger
+            // tensors stay so shape queries keep working.
+            if (encoder_covers_tower) {
+                loader.skip_prefix = "v.";
+                ctx_vision->ggml_vision_absent = true;
+            }
+            loader.load_tensors(*ctx_vision);
+            if (ctx_params.warmup && !encoder_covers_tower) {
+                // The ggml warm-up builds the graph that would read the tensors just skipped.
+                loader.warmup(*ctx_vision);
+            }
+            if (encoder_covers_tower) {
+                // Report what was actually allocated rather than what the file holds: the two
+                // differ now, and the allocated number is the one that matters on a phone.
+                size_t allocated = 0;
+                for (const auto & entry : ctx_vision->mem_usage) {
+                    allocated += entry.second;
+                }
+                LOG_INF("%s: encoder covers the vision tower; %.1f MB of ggml vision weights not "
+                        "loaded, %.1f MB allocated\n", __func__,
+                        1.0e-6 * (double) loader.vision_tensor_bytes(), 1.0e-6 * (double) allocated);
+            }
+            if (ctx_params.qnn_model_path && ctx_params.qnn_model_path[0] != '\0' &&
+                    ctx_vision->model.proj_type == PROJECTOR_TYPE_MINICPM_OCR_1_0) {
+                ctx_vision->qnn_model = clip_qnn_loadModel(ctx_params.qnn_model_path,
+                                                           ctx_params.qnn_skel_dir);
+            }
 
             // TODO: we don't support audio for Gemma 3N, but GGUF contains audio tensors
             // we can remove this check when we implement audio support for Gemma 3N
@@ -3445,6 +3579,72 @@ bool clip_image_encode(struct clip_ctx * ctx, const int n_threads, clip_image_f3
     return clip_image_batch_encode(ctx, n_threads, &imgs, vec);
 }
 
+#if defined(ENABLE_COREML)
+// Gathered position rows for one grid, cached.
+//
+// The rows are `bucket = floor(70 * i / side)` along each axis, so they depend only on the
+// tile's patch grid and there are only a handful of grids in practice. Gathering them on the
+// host and caching the result keeps the gather out of the CoreML graph, where it costs the
+// Neural Engine: an `index_select` in the model made the full tower slower on the accelerator
+// (177 ms) than on the CPU (122 ms), while supplying the rows measures 105 ms, the same as
+// folding a single grid in as a constant.
+//
+// Returns nullptr if the projector has no position table, in which case the caller falls back.
+static const float * coreml_position_rows(clip_ctx * ctx, int capacity, int grid_w, int grid_h) {
+    // Bounded by bytes, not by count: one set of rows is n_patches * dim floats, so the budget
+    // is what actually matters and it scales with the model. 16 MB holds eight typical grids
+    // (1024 x 1152 floats is 4.7 MB) which covers the handful of aspect ratios a session sees
+    // before it starts evicting; the cost of a miss is one gather over a 70x70 table plus a
+    // memcpy per patch, far below an encode.
+    constexpr size_t kBudgetBytes = 16u * 1024u * 1024u;
+    static thread_local std::deque<std::pair<int, std::vector<float>>> cache;
+    static thread_local size_t cache_bytes = 0;
+
+    if (ctx->model.position_embeddings == nullptr || grid_w <= 0 || grid_h <= 0) {
+        return nullptr;
+    }
+    const int key = (grid_w << 8) | grid_h;
+    for (const auto & entry : cache) {
+        if (entry.first == key) {
+            return entry.second.data();
+        }
+    }
+
+    const int nps = (int) std::lround(std::sqrt((double) ctx->model.position_embeddings->ne[1]));
+    const int dim = (int) ctx->model.position_embeddings->ne[0];
+    if (nps * nps != (int) ctx->model.position_embeddings->ne[1]) {
+        return nullptr;
+    }
+    // the table lives in ggml; pull it once and index it on the host
+    std::vector<float> table((size_t) dim * nps * nps);
+    ggml_backend_tensor_get(ctx->model.position_embeddings, table.data(), 0,
+                            ggml_nbytes(ctx->model.position_embeddings));
+
+    const int side = (int) std::lround(std::sqrt((double) capacity));
+    std::vector<float> rows((size_t) capacity * dim, 0.0f);
+    for (int y = 0; y < side; ++y) {
+        for (int x = 0; x < side; ++x) {
+            if (x >= grid_w || y >= grid_h) {
+                continue; // cropped away, never read
+            }
+            const int bh = (int) std::floor((double) nps * y / grid_h);
+            const int bw = (int) std::floor((double) nps * x / grid_w);
+            std::memcpy(&rows[(size_t) (y * side + x) * dim],
+                        &table[(size_t) (bh * nps + bw) * dim],
+                        (size_t) dim * sizeof(float));
+        }
+    }
+    const size_t entry_bytes = rows.size() * sizeof(float);
+    cache.emplace_back(key, std::move(rows));
+    cache_bytes += entry_bytes;
+    while (cache.size() > 1 && cache_bytes > kBudgetBytes) {
+        cache_bytes -= cache.front().second.size() * sizeof(float);
+        cache.pop_front();
+    }
+    return cache.back().second.data();
+}
+#endif
+
 bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_image_f32_batch * imgs_c_ptr, float * vec) {
     const clip_image_f32_batch & imgs = *imgs_c_ptr;
     int batch_size = imgs.entries.size();
@@ -3469,18 +3669,38 @@ bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_ima
         // exactly before the accelerator is used at all.
         const int model_tokens = clip_coreml_output_tokens(ctx->coreml_model);
         const int expect_tokens = clip_n_output_tokens(ctx, img.get());
+        const int capacity = clip_coreml_patch_capacity(ctx->coreml_model);
         const int patches = (img->nx / ctx->model.hparams.patch_size) *
                             (img->ny / ctx->model.hparams.patch_size);
-        if (patches == clip_coreml_patch_capacity(ctx->coreml_model) && model_tokens == expect_tokens) {
-            if (clip_coreml_encode(ctx->coreml_model, img->buf.data(), img->nx, img->ny, vec) == 0) {
+        // The width matters as much as the count: the final merger writes one row per token,
+        // and writing `embed_dim` floats into a `vec` sized for a different width would run
+        // past its end.
+        const bool width_ok = clip_coreml_embed_dim(ctx->coreml_model) == clip_n_mmproj_embd(ctx);
+        if (patches == capacity && model_tokens == expect_tokens && width_ok) {
+            // Positions follow the grid the tile was cut from, which the preprocessor
+            // recorded before cropping it to the encoder's fixed strip.
+            const int src_w = img->src_nx > 0 ? img->src_nx : img->nx;
+            const int src_h = img->src_ny > 0 ? img->src_ny : img->ny;
+            const int grid_w = src_w / ctx->model.hparams.patch_size;
+            const int grid_h = src_h / ctx->model.hparams.patch_size;
+            const float * pos = coreml_position_rows(ctx, capacity, grid_w, grid_h);
+            if (pos && clip_coreml_encode(ctx->coreml_model, img->buf.data(), img->nx, img->ny,
+                                          pos, vec) == 0) {
                 return true;
             }
-            LOG_WRN("%s: CoreML encode failed, falling back to ggml\n", __func__);
+            LOG_WRN("%s: CoreML encode failed\n", __func__);
         } else {
-            LOG_WRN("%s: CoreML encoder takes %d patches (%d tokens), image has %d (%d); using ggml\n",
+            LOG_WRN("%s: CoreML encoder takes %d patches (%d tokens), image has %d (%d)\n",
                     __func__, clip_coreml_patch_capacity(ctx->coreml_model), model_tokens,
                     patches, expect_tokens);
         }
+        if (ctx->ggml_vision_absent) {
+            // There is no graph to fall back to: the tower's tensors were never loaded because
+            // the encoder was supposed to cover them. Say so instead of dereferencing null.
+            LOG_ERR("%s: no fallback available, the ggml vision tensors were skipped\n", __func__);
+            return false;
+        }
+        LOG_WRN("%s: falling back to ggml\n", __func__);
     }
 #endif
 

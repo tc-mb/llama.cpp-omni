@@ -213,7 +213,9 @@ nonisolated public struct LocalModelStore: ModelStore {
                 sizeGB: sizeGB,
                 memoryGB: sizeGB * 1.35 + 0.9,
                 isRecommended: false,
-                loadSeconds: max(2, Int(sizeGB * 2))
+                loadSeconds: max(2, Int(sizeGB * 2)),
+                // discovered in the container, not offered by the app
+                isListed: false
             )
         }
     }

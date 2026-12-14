@@ -73,7 +73,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 IOS_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 
 : "${COREML_TOOLS:=$HOME/code/project/ane/tools/convert}"
-: "${MODEL_DIR:=$HOME/model/MiniCPM/MiniCPM-V-4.7-35B-A3B-hf}"
+: "${MODEL_DIR:=$HOME/model/MiniCPM/MiniCPM-V-4.7-1B-gguf/mmproj-model-f16.gguf}"
 : "${PRECISION:=f16}"
 : "${SIDE:=32}"
 : "${PYTHON:=python3}"
@@ -84,7 +84,8 @@ EXPORTER="${COREML_TOOLS}/export_v47_ane.py"
 # multi-gigabyte derived artefacts, not source.
 COREML_ARCHIVE="${COREML_ARCHIVE:-$HOME/code/project/ane/ane/ane_v47}"
 # Where the app looks for it inside the bundle.
-OUT_DIR="${IOS_DIR}/LComni/VisionCoreML"
+# Outside `LComni/`: that folder is a synced group, so a file under it ships in the app.
+OUT_DIR="${IOS_DIR}/VisionCoreML"
 
 # Archive name follows the earlier models; the bundle copy is renamed to the fixed
 # name `LlamaEngine.coremlModelName` looks for, so the app does not care which
@@ -100,9 +101,10 @@ BUNDLE_NAME="MiniCPMV47Vision"
 
 # The index.json is the cheapest way to tell "weights present" from "a config-only
 # directory that was downloaded halfway".
-[[ -f "${MODEL_DIR}/model.safetensors.index.json" ]] || {
-    echo "error: ${MODEL_DIR} has no model.safetensors.index.json" >&2
-    echo "       the vision tensors live in shards 00002 and 00016 of that model" >&2
+
+[[ -f "${MODEL_DIR}" ]] || {
+    echo "error: ${MODEL_DIR} does not exist" >&2
+    echo "       point MODEL_DIR at an mmproj GGUF (the vision tower itself)" >&2
     exit 1
 }
 
@@ -113,7 +115,8 @@ echo "==> exporting ${PRECISION}, grid ${SIDE}x${SIDE}"
 FLAGS=()
 [[ "${PRECISION}" == "f32" ]] && FLAGS+=(--f32)
 "${PYTHON}" "${EXPORTER}" \
-    --model "${MODEL_DIR}" \
+    --mmproj "${MODEL_DIR}" \
+    --pos-mode input \
     --out "${WORK}/${NAME}.mlpackage" \
     --side "${SIDE}" \
     "${FLAGS[@]+"${FLAGS[@]}"}"
@@ -138,5 +141,5 @@ cp -R "${WORK}/${NAME}.mlmodelc" "${OUT_DIR}/${BUNDLE_NAME}.mlmodelc"
 echo "==> ${OUT_DIR}/${BUNDLE_NAME}.mlmodelc"
 du -sh "${OUT_DIR}/${BUNDLE_NAME}.mlmodelc"
 echo
-echo "Rebuild the app so the new resource is picked up:"
-echo "  ./app/ios/scripts/run.sh --device"
+echo "Not copied into the app: a derived gigabyte does not belong in an install. Ship it to"
+echo "the model folder on the device (or the hub) instead; see docs/vision-npu.md."

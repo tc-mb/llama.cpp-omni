@@ -9,6 +9,8 @@ thirdparty/
 xcuserdata/
 *.xcuserstate
 
-# Compiled CoreML vision encoder (about 1 GB). Generated from the HF weights by
-# scripts/build-vision-coreml.sh; the app falls back to the ggml graph without it.
-LComni/VisionCoreML/
+# Compiled CoreML vision encoder (about 1 GB). Generated from an mmproj GGUF by
+# scripts/build-vision-coreml.sh. Deliberately outside LComni/: that folder is a synced
+# group, so anything under it ships in the app, and a derived gigabyte does not belong in
+# an install. The app loads it from the model's own directory at run time.
+VisionCoreML/

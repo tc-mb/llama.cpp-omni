@@ -209,8 +209,17 @@ public struct ModelOption: Identifiable, Hashable, Sendable {
     /// `memoryGB` is the resident part plus the decode window — not `sizeGB` — and the engine has to
     /// read this particular packing of them.
     public var expertLayout: ExpertLayout?
+    /// Whether this model is one the app itself offers, as opposed to a folder that happens to be
+    /// in the container.
+    ///
+    /// Anything copied into `Models/` becomes selectable, which is how side-loading and the
+    /// `install-model.sh` path work. But a folder left over from development also becomes
+    /// selectable — and, without this flag, auto-loadable on every launch: a stale 11 GB test model
+    /// was being mapped before the first frame, which is what made startup slow. Only listed models
+    /// are loaded without being asked for.
+    public var isListed: Bool
 
-    public init(id: String, modelID: String, name: String, shortName: String, kind: ModelKind, capabilities: [Capability], specLabel: String, specTag: String, sizeGB: Double, memoryGB: Double, isRecommended: Bool, loadSeconds: Int, expertLayout: ExpertLayout? = nil) {
+    public init(id: String, modelID: String, name: String, shortName: String, kind: ModelKind, capabilities: [Capability], specLabel: String, specTag: String, sizeGB: Double, memoryGB: Double, isRecommended: Bool, loadSeconds: Int, expertLayout: ExpertLayout? = nil, isListed: Bool = true) {
         self.id = id
         self.modelID = modelID
         self.name = name
@@ -224,6 +233,7 @@ public struct ModelOption: Identifiable, Hashable, Sendable {
         self.isRecommended = isRecommended
         self.loadSeconds = loadSeconds
         self.expertLayout = expertLayout
+        self.isListed = isListed
     }
 }
 

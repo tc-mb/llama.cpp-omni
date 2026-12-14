@@ -45,6 +45,10 @@ struct LComniApp: App {
                         default: break
                         }
                     }
+                    // Every launch-argument hook below drives the engine with a canned prompt or
+                    // edits the container. None of it belongs in a shop build, so the whole block
+                    // is compiled out of Release rather than left reachable behind a flag.
+                    #if DEBUG
                     if arguments.contains("-dump-state") {
                         await EngineSelfTest.dumpState(model)
                     } else if let text = SelfTestPrompt.draft(arguments: arguments) {
@@ -67,14 +71,15 @@ struct LComniApp: App {
                     } else if arguments.contains("-les-selftest") {
                         await EngineSelfTest.lesProbe(arguments: arguments)
                     } else if await attachSelfTest(model, arguments: arguments) {
-                        // DEBUG only, same as the other self-tests below.
+                        // its own body is `#if DEBUG`
                     } else if await photoSelfTest(model, arguments: arguments) {
-                        // DEBUG only, same reason as the composer check below.
+                        // same
                     } else if await composerSelfTest(model, arguments: arguments) {
-                        // DEBUG only: the body is compiled out, so Release never sees it.
+                        // same
                     } else if arguments.contains("-engine-selftest") {
                         await EngineSelfTest.run(arguments: arguments)
                     }
+                    #endif
                 }
         }
     }
