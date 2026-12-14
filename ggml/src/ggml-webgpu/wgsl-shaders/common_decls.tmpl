@@ -8,6 +8,14 @@ fn get_byte_i32(value: u32, index: u32) -> i32 {
 }
 #endif
 
+// bf16 helpers: bf16 is the top half of an f32, so widening is a shift and a
+// bitcast. Weights stored as bf16 are read as u32 words holding two values.
+#if defined(TYPE_BF16) || defined(BF16)
+fn bf16_word_to_f32(word: u32, odd: u32) -> f32 {
+    return bitcast<f32>(select(word << 16u, word & 0xFFFF0000u, odd == 1u));
+}
+#endif
+
 #ifdef U32_DEQUANT_HELPERS
 #ifdef DECLARE_BYTE_LOADERS_SRC
 fn load_u16_at_src(byte_offset: u32) -> u32 {

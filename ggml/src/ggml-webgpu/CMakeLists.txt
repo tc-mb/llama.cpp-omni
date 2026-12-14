@@ -76,5 +76,36 @@ if (GGML_WEBGPU_GPU_PROFILE)
     target_compile_definitions(ggml-webgpu PRIVATE GGML_WEBGPU_GPU_PROFILE=1)
 endif()
 
+# Per-op CPU encode timings, cheap enough to leave in a throwaway profiling build.
+if (GGML_WEBGPU_OP_PROFILE)
+    target_compile_definitions(ggml-webgpu PRIVATE GGML_WEBGPU_OP_PROFILE=1)
+endif()
+
+# Instrumentation: park N MiB of device memory for the lifetime of the device.
+# Used to tell "a resident second context only costs bytes" apart from "a
+# resident second context costs something else" without loading a real model.
+set(GGML_WEBGPU_HOG_MB "" CACHE STRING "MiB of device memory to park at device init (diagnostic builds only)")
+if (GGML_WEBGPU_HOG_MB)
+    target_compile_definitions(ggml-webgpu PRIVATE GGML_WEBGPU_HOG_MB=${GGML_WEBGPU_HOG_MB})
+endif()
+
+# Device-memory accounting (see webgpu_global_ctx::allocated_bytes). WebGPU cannot
+# report free VRAM, so the backend tracks its own allocations: it logs running and
+# peak usage, and can warn once past a measured threshold.
+#   GGML_WEBGPU_MEM_WARN_MB  - warn when our allocations exceed N MiB (empty = off)
+#   GGML_WEBGPU_REPORT_USED  - make get_memory() subtract our allocations; off by
+#                              default because an under-reported "free" makes llama.cpp
+#                              think the model does not fit and fall back to CPU
+set(GGML_WEBGPU_MEM_WARN_MB "" CACHE STRING "Warn when our WebGPU allocations exceed N MiB (empty = off)")
+if (GGML_WEBGPU_MEM_WARN_MB)
+    target_compile_definitions(ggml-webgpu PRIVATE GGML_WEBGPU_MEM_WARN_MB=${GGML_WEBGPU_MEM_WARN_MB})
+endif()
+
+option(GGML_WEBGPU_REPORT_USED "Make get_memory() report maxBufferSize minus our own allocations" OFF)
+if (GGML_WEBGPU_REPORT_USED)
+    target_compile_definitions(ggml-webgpu PRIVATE GGML_WEBGPU_REPORT_USED)
+endif()
+
+
 target_include_directories(ggml-webgpu PRIVATE ${SHADER_OUTPUT_DIR})
 target_link_libraries(ggml-webgpu PRIVATE ${DawnWebGPU_TARGET})

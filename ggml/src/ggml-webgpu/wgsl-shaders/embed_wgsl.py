@@ -75,7 +75,7 @@ def main():
         out.write("// Auto-generated shader embedding\n")
         out.write("#include <string>\n\n")
         for fname in sorted(os.listdir(args.input_dir)):
-            if fname.endswith(".wgsl"):
+            if fname.endswith(".wgsl") and ".tmpl." not in fname:
                 shader_path = os.path.join(args.input_dir, fname)
                 shader_name = fname.replace(".wgsl", "")
 

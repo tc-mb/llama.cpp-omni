@@ -50,6 +50,10 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>,
     }
 
     if (lid.x == 0) {
+#ifdef MEAN
+        dst[params.offset_dst + wid.x] = shared_sum[0] / f32(params.ne0);
+#else
         dst[params.offset_dst + wid.x] = shared_sum[0];
+#endif
     }
 }
