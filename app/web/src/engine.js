@@ -1,8 +1,8 @@
 // The WebGPU path.
 //
-// llama.cpp runs inside the page as WebAssembly (wllama 3.13.0) and, when the
-// browser offers WebGPU, the transformer layers are pushed onto the GPU. Three
-// things have to line up:
+// llama.cpp-omni runs inside the page as WebAssembly and, when the browser
+// offers WebGPU, the transformer layers are pushed onto the GPU. Three things
+// have to line up:
 //
 //   1. crossOriginIsolated — WebGPU plus the pthread pool need COOP/COEP. Hosts
 //      that cannot set headers (GitHub Pages) get them from a Service Worker.
@@ -10,9 +10,15 @@
 //   3. A load with every layer offloaded, `offload_kqv` on and `mmproj_offload`
 //      on, so the vision projector rides the GPU too.
 //
+// The runtime in vendor/ is NOT the stock @wllama/wllama npm package: it is
+// wllama compiled against llama.cpp-omni (omni/build.json pins the commits,
+// tools/vendor.mjs verifies the hashes). Stock wllama tracks upstream llama.cpp
+// and would silently fall back to the CPU for the CLIP graph because the WebGPU
+// vision ops are missing.
+//
 // If the GPU refuses, the same weights load on the CPU and the UI is told which
-// one answered. Nothing binary is in the repository: `npm run setup` copies the
-// wasm out of node_modules into vendor/ (git-ignored).
+// one answered. Nothing binary is loose in the repository: `npm install` unpacks
+// omni/*.tgz and `tools/vendor.mjs` copies the verified wasm into vendor/.
 
 export const MODEL = {
   id: 'minicpm-v-4_7-1b',
@@ -37,6 +43,26 @@ const VENDOR_WASM = new URL('../vendor/wllama.wasm', import.meta.url).href;
 const VENDOR_MANIFEST = new URL('../vendor/manifest.json', import.meta.url).href;
 
 const SETUP_HINT = '缺少 vendor/wllama.js。请在 app/web 目录下先运行 npm install && npm run setup。';
+
+// One tab per GPU. Two tabs loading two copies of MiniCPM-V on the same card
+// still fit (measured ~6.1 GB of 8 GB) but each runs ~1.7x slower during
+// compute; an exclusive Web Lock turns that silent slowdown into a clear hint.
+const GPU_LOCK = 'lcomni:webgpu';
+
+// WebGPU drops the whole device when VRAM runs out; the error surfaces as
+// `(ABORT)` / `device lost` rather than a catchable OOM.
+export function isDeviceLoss(error) {
+  const s = `${error?.name ?? ''} ${error?.message ?? error ?? ''}`;
+  return /\(ABORT\)|device\s*lost|external instance|out of memory|\bOOM\b/i.test(s);
+}
+
+export function formatEngine(manifest) {
+  if (!manifest) return '—';
+  const short = ref => (ref ? String(ref).slice(0, 7) : '?');
+  const name = manifest.engine ?? 'llama.cpp-omni';
+  const binding = manifest.binding ? `${manifest.binding.split('/').pop()} ${manifest.version ?? ''}`.trim() : '';
+  return `${name} @ ${short(manifest.engineRef)}${binding ? ` · ${binding} @ ${short(manifest.bindingRef)}` : ''}`;
+}
 
 /** Add the COOP/COEP headers a static host cannot set, then reload once. */
 export async function ensureCrossOriginIsolation() {
@@ -120,16 +146,32 @@ export class Engine {
   #backend = 'cpu';
   #vision = false;
   #source = null;
+  #runtime = null;
   #log;
+  #gpuLockHeld = false;
+  #gpuLockRelease = null;
+  #deviceLost = false;
 
   constructor({ log } = {}) {
     this.#log = log ?? (() => {});
+    if (typeof window !== 'undefined') window.addEventListener('pagehide', () => this.release());
   }
 
   get ready() { return this.#ready; }
   get backend() { return this.#backend; }
   get vision() { return this.#vision; }
   get source() { return this.#source; }
+  get deviceLost() { return this.#deviceLost; }
+
+  async runtime() {
+    if (this.#runtime) return this.#runtime;
+    try {
+      this.#runtime = await (await fetch(VENDOR_MANIFEST, { cache: 'no-store' })).json();
+    } catch {
+      this.#runtime = null;
+    }
+    return this.#runtime;
+  }
 
   async #vendor() {
     if (this.#mod) return this.#mod;
@@ -139,15 +181,6 @@ export class Engine {
       throw new Error(SETUP_HINT);
     }
     return this.#mod;
-  }
-
-  async #compat() {
-    try {
-      const manifest = await (await fetch(VENDOR_MANIFEST, { cache: 'no-store' })).json();
-      return manifest?.compat ? manifest : null;
-    } catch {
-      return null;
-    }
   }
 
   /** Build an instance without loading weights — enough to ask about the cache. */
@@ -160,12 +193,52 @@ export class Engine {
 
     // The default compat build is for Safari/Firefox WebGPU. Only wire it up when
     // setup actually copied it; otherwise a missing file would break Chrome too.
-    const compat = await this.#compat();
-    instance.setCompat(compat ? {
+    const manifest = await this.runtime();
+    instance.setCompat(manifest?.compat ? {
       wasm: new URL('compat.wasm', VENDOR_MANIFEST).href,
       worker: new URL('compat.js', VENDOR_MANIFEST).href,
     } : null);
     return instance;
+  }
+
+  async #acquireGpuLock() {
+    if (!navigator.locks) return true;   // 老浏览器没有 Web Locks，只能放过
+    if (this.#gpuLockHeld) return true;
+    let got = false;
+    let ran;
+    const started = new Promise(resolve => { ran = resolve; });
+    this.#gpuLockRelease = null;
+    const request = navigator.locks.request(GPU_LOCK, { mode: 'exclusive', ifAvailable: true }, lock => {
+      ran();
+      if (!lock) return;                 // another tab holds it; callback returns at once
+      got = true;
+      this.#gpuLockHeld = true;
+      // Hold the lock for as long as this tab owns the model.
+      return new Promise(resolve => { this.#gpuLockRelease = resolve; });
+    });
+    request.catch(() => ran());
+    // The callback is scheduled asynchronously; yield until it has actually run.
+    await Promise.race([started, new Promise(resolve => setTimeout(resolve, 2000))]);
+    if (!got) this.#gpuLockRelease = null;
+    return got;
+  }
+
+  #releaseGpuLock() {
+    this.#gpuLockHeld = false;
+    const done = this.#gpuLockRelease;
+    this.#gpuLockRelease = null;
+    if (done) done();
+  }
+
+  /** Called after an inference error; turns a device loss into a state change. */
+  handleDeviceLoss(error) {
+    if (!isDeviceLoss(error)) return false;
+    this.#deviceLost = true;
+    this.#ready = false;
+    this.#backend = 'cpu';
+    this.#releaseGpuLock();
+    this.#wllama = null;   // the device is gone; only a page reload rebuilds it
+    return true;
   }
 
   async cachedBytes() {
@@ -198,12 +271,16 @@ export class Engine {
     onStage = () => {},
   } = {}) {
     if (this.#ready) return { backend: this.#backend, vision: this.#vision };
+    if (this.#deviceLost) throw new Error('显卡设备已被系统回收，刷新页面后才能重新加载模型。');
 
     onStage('isolate');
     const isolated = await ensureCrossOriginIsolation();
     if (!isolated) {
       throw new Error('这个页面无法启用跨源隔离（需要 Service Worker 与 HTTPS）。请用 Chrome / Edge 打开，或改用 npm start 的本地服务。');
     }
+
+    const runtime = await this.runtime();
+    this.#log('推理引擎', formatEngine(runtime));
 
     onStage('gpu');
     let useGpu = backend === 'gpu';
@@ -238,11 +315,19 @@ export class Engine {
       onStage('cached');
     }
 
+    // Match the configuration used by the LComni WebGPU client:
+    //   n_batch 2048 / n_ubatch 256 — 256 keeps the compute buffer at ~244 MiB
+    //     instead of ~489 MiB for 512, with the same prefill latency.
+    //   checkpoint_min_step 0 — keep hybrid-attention context checkpoints so
+    //     long conversations reuse the prefix instead of re-prefilling.
+    //   n_threads — half the cores, leaving the rest to the page/compositor.
+    const threads = Math.max(1, Math.floor((navigator.hardwareConcurrency || 4) / 2));
     const options = {
       n_ctx: ctx,
-      n_threads: 1,
+      n_threads: threads,
       n_batch: 2048,
-      n_ubatch: 512,
+      n_ubatch: 256,
+      checkpoint_min_step: 0,
       n_gpu_layers: useGpu ? 99999 : 0,
       offload_kqv: useGpu,
       mmproj_offload: useGpu,
@@ -250,6 +335,16 @@ export class Engine {
       reasoning: false,
       log_level: 2,
     };
+
+    let gpuLocked = false;
+    if (useGpu) {
+      if (!(await this.#acquireGpuLock())) {
+        const busy = new Error('另一个标签页正在用这块显卡跑模型。同一块显卡跑两份会明显变慢，关掉那个页面后再点重试。');
+        busy.code = 'GPU_BUSY';
+        throw busy;
+      }
+      gpuLocked = true;
+    }
 
     onStage('load');
     try {
@@ -262,8 +357,14 @@ export class Engine {
       onStage('fallback');
       try { await this.#wllama.exit(); } catch { /* already gone */ }
       this.#wllama = await this.#instance();
-      await this.#wllama.loadModel(entry, { ...options, n_gpu_layers: 0, offload_kqv: false, mmproj_offload: false });
+      try {
+        await this.#wllama.loadModel(entry, { ...options, n_gpu_layers: 0, offload_kqv: false, mmproj_offload: false });
+      } catch (cpuError) {
+        if (gpuLocked) this.#releaseGpuLock();
+        throw cpuError;
+      }
       this.#backend = 'cpu';
+      if (gpuLocked) this.#releaseGpuLock();   // on the CPU we do not hold the GPU
     }
 
     this.#vision = this.#wllama.supportInputModality('image');
@@ -276,7 +377,7 @@ export class Engine {
    * prefill counter while a picture is being read.
    */
   async ask({ messages, maxTokens = 512, signal, onDelta = () => {}, onProgress = () => {} }) {
-    if (!this.#ready) throw new Error('模型还没有加载。');
+    if (!this.#ready) throw new Error(this.#deviceLost ? '显卡设备已被系统回收，请刷新页面。' : '模型还没有加载。');
 
     const started = performance.now();
     let firstTokenAt = null;
@@ -320,6 +421,7 @@ export class Engine {
   }
 
   async release() {
+    this.#releaseGpuLock();   // synchronous: matters on pagehide
     if (!this.#wllama) return;
     try { await this.#wllama.exit(); } catch { /* already gone */ }
     this.#wllama = null;

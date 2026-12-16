@@ -1,0 +1,16 @@
+{
+  "engine": "llama.cpp-omni",
+  "engineRepo": "https://github.com/tc-mb/llama.cpp-omni",
+  "engineRef": "33133a558de2fe7b75b8f86fa062e522915eec71",
+  "binding": "@wllama/wllama",
+  "bindingVersion": "3.4.1",
+  "bindingRepo": "https://github.com/zhipeng-chen-d/wllama",
+  "bindingRef": "4af341a1e58941b80cd885dbf5497e64066cb2b0",
+  "bindingBranch": "feat/omni-backend",
+  "ciRun": "48729247609",
+  "built": "2026-12-11T06:33:29Z",
+  "sha256": {
+    "wllama.wasm": "c1676169d8b15935e78f6fe4ecb1fbe8da7b0291e8d8056ce30a3b1d61711a70",
+    "compat.wasm": "d9d2c9a6c5308647a3a8fb6dfa0e3a7c61d48b2ff1fa8b9ad94133b7b1addd0f"
+  }
+}
