@@ -5,7 +5,7 @@
 import { brandMark } from './brand.js';
 import { toHtml } from './markdown.js';
 import { prepareImage } from './image.js';
-import { Engine, MODEL, ensureCrossOriginIsolation, probeWebGPU } from './engine.js';
+import { Engine, MODEL, ensureCrossOriginIsolation, probeWebGPU, formatEngine } from './engine.js';
 import {
   loadConversations, saveConversations, createConversation, newMessage,
   titleFrom, formatWhen,
@@ -26,12 +26,25 @@ const SUGGESTIONS = [
 
 const SETTING_KEYS = ['source', 'backend', 'ctx', 'imageSize', 'maxTokens'];
 
+const clampNum = (raw, lo, hi, fallback) => {
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback;
+};
+const storedImageSize = (() => {
+  const raw = localStorage.getItem('minicpmv.imageSize');
+  if (raw === null) return 448;
+  const n = Number(raw);
+  return [0, 448, 896].includes(n) ? n : 448;
+})();
+
 const settings = {
-  source: localStorage.getItem('minicpmv.source') ?? 'modelscope',
-  backend: localStorage.getItem('minicpmv.backend') ?? 'auto',
-  ctx: Number(localStorage.getItem('minicpmv.ctx') ?? 4096),
-  imageSize: Number(localStorage.getItem('minicpmv.imageSize') ?? 448),
-  maxTokens: Number(localStorage.getItem('minicpmv.maxTokens') ?? 512),
+  source: ['modelscope', 'hfmirror'].includes(localStorage.getItem('minicpmv.source'))
+    ? localStorage.getItem('minicpmv.source') : 'modelscope',
+  backend: ['auto', 'gpu', 'cpu'].includes(localStorage.getItem('minicpmv.backend'))
+    ? localStorage.getItem('minicpmv.backend') : 'auto',
+  ctx: clampNum(localStorage.getItem('minicpmv.ctx') ?? 4096, 1024, 16384, 4096),
+  imageSize: storedImageSize,
+  maxTokens: clampNum(localStorage.getItem('minicpmv.maxTokens') ?? 512, 32, 2048, 512),
 };
 
 const state = {
@@ -532,19 +545,57 @@ function stopTurn(conversation, answer, body, live, fullText) {
 function failTurn(error, answer, body, live, node) {
   body.classList.remove('caret');
   body.classList.add('is-error');
-  body.textContent = `出错了：${error.message ?? error}`;
   live.remove();
+  if (engine.handleDeviceLoss(error)) {
+    body.textContent = '出错了：显卡设备被系统回收（多半是显存不够）。关掉占显卡的程序，再刷新页面。';
+    updateChrome();
+    toast('显卡设备被系统回收，刷新页面后可恢复', 6000);
+  } else {
+    body.textContent = `出错了：${error.message ?? error}`;
+  }
   log('生成失败', String(error.stack ?? error));
+}
+
+// A browser tab has no tokenizer, so budget the history with character counts.
+// Without this, a long conversation (or one long paste) overflows n_ctx and the
+// engine fails instead of simply dropping the oldest turns.
+const CJK_RE = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uff60\uffe0-\uffe6]/;
+function estimateTokens(text) {
+  let cjk = 0, other = 0;
+  for (const ch of String(text || '')) (CJK_RE.test(ch) ? cjk++ : other++);
+  return cjk * 0.6 + other / 3.6;
+}
+
+function fitHistory(history, budget) {
+  if (!(budget > 0)) return [];
+  let used = 0, keep = 0;
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const cost = estimateTokens(history[i].content) + 8;   // per-message template overhead
+    if (used + cost > budget) break;
+    used += cost;
+    keep += 1;
+  }
+  let start = history.length - keep;
+  // The retained suffix must start with a user turn, or the model sees half a pair.
+  while (start < history.length && history[start].role !== 'user') start += 1;
+  return history.slice(start);
 }
 
 /** Text history plus the picture, which only ever rides on the current turn. */
 function modelMessages(conversation, userText, imageData) {
   // The last two stored turns are the question being asked and the empty reply
   // streamAnswer has just appended, so the question must not be counted again.
-  const history = conversation.messages
+  const raw = conversation.messages
     .slice(0, -2)
-    .slice(-8)
     .map(m => ({ role: m.role, content: m.text }));
+
+  // Leave room for the reply and the picture (448 px ≈ 66 image tokens; scale the
+  // estimate up for larger settings). 32 tokens covers the chat template.
+  const imageEstimate = imageData
+    ? (settings.imageSize === 0 ? 2048 : settings.imageSize >= 896 ? 1024 : 640)
+    : 0;
+  const budget = settings.ctx - 32 - estimateTokens(userText) - imageEstimate - settings.maxTokens;
+  const history = fitHistory(raw, budget);
 
   const last = imageData
     ? [{ type: 'image', data: imageData }, { type: 'text', text: userText }]
@@ -837,10 +888,15 @@ function openSettings() {
   $('settings').setAttribute('aria-hidden', 'false');
   $('scrim').hidden = false;
   requestAnimationFrame(() => $('scrim').classList.add('open'));
+  engine.runtime().then(runtime => {
+    $('about-engine').textContent = formatEngine(runtime);
+  });
   probeWebGPU().then(probe => {
-    $('about-backend').textContent = engine.ready
-      ? (engine.backend === 'gpu' ? 'WebGPU' : 'CPU')
-      : (probe.ok ? `WebGPU 可用（${probe.name}）` : `不可用：${probe.reason}`);
+    $('about-backend').textContent = engine.deviceLost
+      ? '显卡设备已丢失（刷新页面恢复）'
+      : engine.ready
+        ? (engine.backend === 'gpu' ? 'WebGPU' : 'CPU')
+        : (probe.ok ? `WebGPU 可用（${probe.name}）` : `不可用：${probe.reason}`);
   });
 }
 
@@ -861,9 +917,10 @@ async function renderCounts() {
 function applySettings() {
   settings.source = $('sel-source').value;
   settings.backend = $('sel-backend').value;
-  settings.imageSize = Number($('sel-imgsize').value);
-  settings.ctx = Number($('num-ctx').value) || 4096;
-  settings.maxTokens = Number($('num-maxtok').value) || 512;
+  const imageSize = Number($('sel-imgsize').value);
+  settings.imageSize = [0, 448, 896].includes(imageSize) ? imageSize : 448;
+  settings.ctx = clampNum($('num-ctx').value, 1024, 16384, 4096);
+  settings.maxTokens = clampNum($('num-maxtok').value, 32, 2048, 512);
 
   for (const key of SETTING_KEYS) localStorage.setItem(`minicpmv.${key}`, String(settings[key]));
   // Engine options are baked in at load time; the honest way to apply them is a reload.
@@ -873,9 +930,11 @@ function applySettings() {
 // ---------- chrome ----------
 
 function updateChrome() {
-  $('footnote-backend').textContent = engine.ready
-    ? `后端：${engine.backend === 'gpu' ? 'WebGPU' : 'CPU'}`
-    : '模型：尚未加载';
+  $('footnote-backend').textContent = engine.deviceLost
+    ? '后端：显卡设备已丢失（刷新页面恢复）'
+    : engine.ready
+      ? `后端：${engine.backend === 'gpu' ? 'WebGPU' : 'CPU'}`
+      : '模型：尚未加载';
 }
 
 function nearEnd() {
