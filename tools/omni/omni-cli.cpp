@@ -336,7 +336,8 @@ int main(int argc, char ** argv) {
         vision_context_params vparams;
         vparams.use_gpu = true;
         vparams.verbosity = GGML_LOG_LEVEL_INFO;
-        vparams.coreml_model_path = nullptr;
+        vparams.coreml_model_path = vision_coreml_model_path.empty() ? nullptr
+                                                                     : vision_coreml_model_path.c_str();
         struct vision_ctx * ctx_v = vision_init(paths.vision.c_str(), vparams);
         if (!ctx_v) {
             fprintf(stderr, "Error: failed to init vision model\n");
