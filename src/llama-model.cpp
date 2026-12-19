@@ -2366,14 +2366,32 @@ int32_t llama_model::moe_prefetch_slots() const {
     if (!pimpl->moe_experts) {
         return 0;
     }
+    // This must mirror lookahead_expert_prefetch::init() exactly. Every `.dec` tensor is
+    // decode_window + moe_prefetch_slots() slots wide, and the runtime sizes its own window
+    // from the same depth; if the two disagree, bind() rejects the tensors and the decode
+    // window silently falls back to the shared bank, which is slower than not enabling it.
+    //
+    // The prefetch is on whenever experts stream, so the default has to be on here too.
+    // Only an explicit LLAMA_MOE_LOOKAHEAD_PREFETCH=0 turns it off.
     const char * s = std::getenv("LLAMA_MOE_LOOKAHEAD_PREFETCH");
-    const bool on = s && *s && *s != '0';
-    if (!on) {
+    if (s && s[0] == '0') {
         return 0;
     }
-    const char * d = std::getenv("LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH");
-    int32_t k = d ? atoi(d) : 8;
-    return std::max(0, std::min(k, 64));
+    int32_t k = 8;
+    if (const char * d = std::getenv("LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH")) {
+        const int v = atoi(d);
+        if (v >= 0 && v <= 16) {        // kMaxDepth; out of range keeps the default, as the runtime does
+            k = v;
+        }
+    }
+    // Same capacity guard as the runtime: it drops the depth to 0 when the per-layer view
+    // is narrower than 2*depth+8. Reproduce it so the tensor width follows.
+    const int32_t view = (hparams.n_expert > 0 && params.moe_slot_bank >= (int32_t) (2 * hparams.n_expert))
+                       ? (int32_t) hparams.n_expert : params.moe_slot_bank;
+    if (view > 0 && view < 2 * k + 8) {
+        return 0;
+    }
+    return k;
 }
 
 const llama_moe_experts_entry * llama_model::moe_experts_entry(const char * tensor_name) const {

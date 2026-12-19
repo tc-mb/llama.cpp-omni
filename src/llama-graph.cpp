@@ -1684,13 +1684,22 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     //   - prefill 是带宽受限（93% 时间在读），重叠延迟没有意义，反而多一次 matmul
     //   - prefill 走 mul_mm_id，它的 map0 kernel 只对特定 ne20 预编译
     //     （实测 ne20=7/5 编译失败），decode 走 mul_mv_id 没这个限制
-    if (moe_decode_phase &&
-        moe_slots && moe_slots->uses_layer(il) && moe_slots->matmul_split() > 0 &&
+    // Decode splits off the missing-expert tail; prefill splits top-k in two
+    // so the CPU can read the second batch while the GPU computes the first.
+    const int split_at = [&]() -> int {
+        if (!moe_slots || !moe_slots->uses_layer(il)) {
+            return 0;
+        }
+        if (moe_decode_phase) {
+            const int ms = moe_slots->matmul_split();
+            return (ms > 0 && (int) n_expert_used > ms) ? (int) n_expert_used - ms : 0;
+        }
+        return moe_slots->prefill_split_point((int) n_expert_used);
+    }();
+    if (split_at > 0 &&
         !weight_before_ffn && !gate_up_exps && gate_exps && up_exps && down_exps &&
         !up_exps_b && !gate_exps_b && !down_exps_b &&
-        !up_exps_s && !gate_exps_s && !down_exps_s &&
-        (int) n_expert_used > moe_slots->matmul_split()) {
-        const int split_at = (int) n_expert_used - moe_slots->matmul_split();
+        !up_exps_s && !gate_exps_s && !down_exps_s) {
         auto slice_ids = [&](ggml_tensor * t, int lo, int hi) {
             return ggml_view_2d(ctx0, t, hi - lo, n_tokens, t->nb[1], (size_t) lo * t->nb[0]);
         };
@@ -1711,20 +1720,29 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         ggml_tensor * d_b = build_lora_mm_id(down_exps, ggml_swiglu_split(ctx0, g_b, u_b), ids_b);
         cb(d_b, "ffn_moe_split_b", il);
 
-        ggml_tensor * cat = ggml_concat(ctx0, d_a, d_b, 1);   // [n_embd, n_expert_used, n_tokens]
-        ggml_tensor * wsum = ggml_mul(ctx0, cat, weights);
-        cb(wsum, "ffn_moe_weighted", il);
-        ggml_build_forward_expand(gf, wsum);
+        // Weight and accumulate both halves in original rank order (no concat).
+        ggml_tensor * wa = ggml_view_3d(ctx0, weights, 1, split_at, n_tokens,
+                                        weights->nb[1], weights->nb[2], 0);
+        ggml_tensor * wb = ggml_view_3d(ctx0, weights, 1, (int) n_expert_used - split_at, n_tokens,
+                                        weights->nb[1], weights->nb[2],
+                                        (size_t) split_at * weights->nb[1]);
+        ggml_tensor * wsum_a = ggml_mul(ctx0, d_a, wa);
+        ggml_tensor * wsum_b = ggml_mul(ctx0, d_b, wb);
+        cb(wsum_a, "ffn_moe_weighted_a", il);
+        cb(wsum_b, "ffn_moe_weighted_b", il);
 
-        ggml_tensor * out = nullptr;
-        for (uint32_t i = 0; i < (uint32_t) n_expert_used; ++i) {
-            ggml_tensor * ei = ggml_view_2d(ctx0, wsum, n_embd, n_tokens, wsum->nb[2], (size_t) i * wsum->nb[1]);
-            ggml_build_forward_expand(gf, ei);
-            out = out ? ggml_add(ctx0, out, ei) : ei;
-        }
-        if (n_expert_used == 1) {
-            out = ggml_cont(ctx0, out);
-        }
+        auto sum_rank = [&](ggml_tensor * t, int n, ggml_tensor * acc) {
+            for (int i = 0; i < n; ++i) {
+                ggml_tensor * ei = ggml_view_2d(ctx0, t, n_embd, n_tokens, t->nb[2],
+                                                (size_t) i * t->nb[1]);
+                ggml_build_forward_expand(gf, ei);
+                acc = acc ? ggml_add(ctx0, acc, ei) : ei;
+            }
+            return acc;
+        };
+        ggml_tensor * out = sum_rank(wsum_a, split_at, nullptr);
+        out = sum_rank(wsum_b, (int) n_expert_used - split_at, out);
+        out = ggml_cont(ctx0, out);
         cb(out, "ffn_moe_out", il);
         return out;
     }

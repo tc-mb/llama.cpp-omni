@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdarg>
+#include <deque>
 #include <cerrno>
 #include <chrono>
 #include <climits>
@@ -18,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <future>
 #include <mutex>
 #include <set>
 #include <stdexcept>
@@ -42,8 +44,10 @@ namespace {
 // read, not critical-path bytes), so whether the storage can serve more concurrent
 // reads decides whether raising this helps at all. It is a tunable rather than a
 // constant so it can be swept on device without a rebuild -- set
-// LLAMA_MOE_IO_THREADS. Defaults to 4, the value all earlier measurements used.
-constexpr int kLesIoThreadsDefault = 4;
+// LLAMA_MOE_IO_THREADS.
+//
+// Device sweep on iPhone 18 Pro Max (F_NOCACHE, cold 1008 KiB blocks): 8 threads peak ~4.99 GB/s.
+constexpr int kLesIoThreadsDefault = 8;
 
 static int les_io_threads() {
     static const int n = []() {
@@ -52,6 +56,29 @@ static int les_io_threads() {
         return (v > 0 && v <= 64) ? v : kLesIoThreadsDefault;
     }();
     return n;
+}
+
+// Default on unless explicitly set to 0.
+static bool moe_env_on(const char * name, bool default_on) {
+    const char * s = std::getenv(name);
+    if (!s || !*s) {
+        return default_on;
+    }
+    return s[0] != '0';
+}
+
+// Prefill prefetch concurrency, capped by the I/O thread count.
+static int moe_prefill_prefetch_concurrency() {
+    const int io = les_io_threads();
+    const char * s = std::getenv("LLAMA_MOE_PREFETCH_CONCURRENCY");
+    if (!s || !*s) {
+        return std::min(2, io);
+    }
+    const int v = std::atoi(s);
+    if (v <= 0) {
+        return std::min(2, io);
+    }
+    return std::max(1, std::min(v, io));
 }
 
 // slot_to_expert 的哨兵值。
@@ -68,6 +95,136 @@ constexpr int32_t kSlotPending = -2;
 // Kept as a named constant (rather than deleting the loop) so the cap stays explicit.
 constexpr int kLesIoChunk = 256;
 
+// Persistent worker pool for parallel preads (avoids per-layer thread creation).
+class LesIoPool {
+public:
+    static LesIoPool & get() {
+        static LesIoPool pool;
+        return pool;
+    }
+
+    template <typename Fn>
+    void run(int n, int n_th, Fn && fn) {
+        if (n <= 0) {
+            return;
+        }
+        n_th = std::max(1, std::min(n_th, n));
+        if (n_th == 1) {
+            for (int i = 0; i < n; ++i) {
+                fn(i);
+            }
+            return;
+        }
+
+        std::lock_guard<std::mutex> submit(submit_mtx);
+
+        ensure_workers(n_th - 1);
+
+        const int helpers = std::min(n_th - 1, (int) workers.size());
+        using FnT = std::remove_reference_t<Fn>;
+        cur_ctx     = (const void *) &fn;
+        cur_invoke  = &invoke_impl<FnT>;
+        cur_n      = n;
+        cur_next.store(0, std::memory_order_relaxed);
+        cur_left.store(helpers, std::memory_order_relaxed);
+
+        {
+            std::lock_guard<std::mutex> lk(go_mtx);
+            ++generation;
+            cur_active = helpers;
+        }
+        go_cv.notify_all();
+
+        work();
+
+        while (cur_left.load(std::memory_order_acquire) > 0) {
+            std::this_thread::yield();
+        }
+        cur_ctx    = nullptr;
+        cur_invoke = nullptr;
+    }
+
+    ~LesIoPool() {
+        {
+            std::lock_guard<std::mutex> lk(go_mtx);
+            stop = true;
+            ++generation;
+        }
+        go_cv.notify_all();
+        for (auto & t : workers) {
+            if (t.joinable()) {
+                t.join();
+            }
+        }
+    }
+
+private:
+    LesIoPool() = default;
+    LesIoPool(const LesIoPool &) = delete;
+    LesIoPool & operator=(const LesIoPool &) = delete;
+
+    template <typename Fn>
+    static void invoke_impl(const void * ctx, int i) {
+        (*static_cast<const std::remove_reference_t<Fn> *>(ctx))(i);
+    }
+
+    void ensure_workers(int want) {
+        while ((int) workers.size() < want) {
+            const int id = (int) workers.size();
+            workers.emplace_back([this, id] { worker_loop(id); });
+        }
+    }
+
+    void work() {
+        if (cur_invoke == nullptr) {
+            return;
+        }
+        for (;;) {
+            const int i = cur_next.fetch_add(1, std::memory_order_relaxed);
+            if (i >= cur_n) {
+                return;
+            }
+            cur_invoke(cur_ctx, i);
+        }
+    }
+
+    /// Workers have fixed ids; only ids < cur_active join the current run.
+    void worker_loop(int id) {
+        uint64_t seen = 0;
+        for (;;) {
+            int active = 0;
+            {
+                std::unique_lock<std::mutex> lk(go_mtx);
+                go_cv.wait(lk, [&] { return stop || generation != seen; });
+                if (stop) {
+                    return;
+                }
+                seen   = generation;
+                active = cur_active;
+            }
+            if (id >= active) {
+                continue;   // not needed this round
+            }
+            work();
+            cur_left.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    }
+
+    std::mutex              submit_mtx;
+    std::mutex              go_mtx;
+    std::condition_variable go_cv;
+    uint64_t                generation = 0;
+    bool                    stop       = false;
+    int                     cur_active = 0;
+
+    const void * cur_ctx    = nullptr;
+    void (*cur_invoke)(const void *, int) = nullptr;
+    int              cur_n  = 0;
+    std::atomic<int> cur_next{0};
+    std::atomic<int> cur_left{0};
+
+    std::vector<std::thread> workers;
+};
 static int64_t now_ns() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -431,36 +588,42 @@ struct lookahead_expert_prefetch {
             }
             const int32_t base = bank_base(bank);
             const int n_th = std::max(1, std::min(les_io_threads(), n));
-            std::atomic<int> next{0};
-            auto read_one = [&]() {
-                for (;;) {
-                    const int k = next.fetch_add(1, std::memory_order_relaxed);
-                    if (k >= n) {
-                        break;
+            auto read_at = [&](int k) {
+                if (k < 0 || k >= n) {
+                    return;
+                }
+                if (ex[k] < 0) {
+                    return;
+                }
+                try {
+                    // Window mode: let the target layer LRU pick the slot.
+                    if (read_fn(layer, ex[k], window_mode ? -1 : (base + k), keep)) {
+                        n_pred_read.fetch_add(1, std::memory_order_relaxed);
+                        n_pred_published.fetch_add(1, std::memory_order_relaxed);
                     }
-                    if (ex[k] < 0) {
-                        continue;
-                    }
-                    try {
-                        // 窗口模式传 -1：让 impl 按目标层的窗口 LRU 挑 slot。
-                        // 预读写进**目标层自己的窗口**，而不是尾部乒乓区 ——
-                        // 这样预读成果直接变成那层的缓存命中，不需要再搬一次。
-                        if (read_fn(layer, ex[k], window_mode ? -1 : (base + k), keep)) {
-                            n_pred_read.fetch_add(1, std::memory_order_relaxed);
-                            n_pred_published.fetch_add(1, std::memory_order_relaxed);
-                        }
-                    } catch (...) {
-                        ex[k] = -1;
-                    }
+                } catch (...) {
+                    ex[k] = -1;
                 }
             };
             if (n_th == 1) {
-                read_one();
+                for (int k = 0; k < n; ++k) {
+                    read_at(k);
+                }
             } else {
+                // Do not use LesIoPool here: lock ordering would deadlock with layer locks.
+                std::atomic<int> next{0};
                 std::vector<std::thread> helpers;
                 helpers.reserve((size_t) n_th);
                 for (int t = 0; t < n_th; ++t) {
-                    helpers.emplace_back(read_one);
+                    helpers.emplace_back([&]() {
+                        for (;;) {
+                            const int k = next.fetch_add(1, std::memory_order_relaxed);
+                            if (k >= n) {
+                                break;
+                            }
+                            read_at(k);
+                        }
+                    });
                 }
                 for (auto & h : helpers) {
                     h.join();
@@ -475,6 +638,21 @@ struct lookahead_expert_prefetch {
                 job_running = false;
             }
             cv_done.notify_all();
+        }
+    }
+};
+
+// Access is serialized by the model mutex. A new context must fence writes into
+// the shared tensors even if its own private decode windows are disabled.
+struct llama_model::moe_window_group {
+    bool exclusive = true;
+    std::future<void> prefill_reads;
+    std::atomic<bool> stop_prefill{false};
+
+    void drain_prefill() {
+        if (prefill_reads.valid()) {
+            stop_prefill.store(true, std::memory_order_relaxed);
+            prefill_reads.wait();
         }
     }
 };
@@ -515,6 +693,9 @@ struct llama_moe_slot_runtime::impl {
 
         // decode 专用的一套（每层独立窗口，ne[2] = c）。prefill 用上面那套。
         bool dec_pack_ok = false;
+        bool same_window_pack = false;
+        int32_t previous_prefill_rows = 0;
+        std::vector<int32_t> ranked_experts;
         size_t dec_pack_base = 0;
         size_t dec_pack_stride = 0;
         std::string dec_pack_path;
@@ -538,6 +719,7 @@ struct llama_moe_slot_runtime::impl {
     struct pending_install {
         int32_t expert = -1;
         int32_t slot = -1;
+        int32_t window_slot = -1;
     };
 
     struct install_timing {
@@ -643,10 +825,11 @@ struct llama_moe_slot_runtime::impl {
             auto & state = layers[il];
             const auto & layer = model.layers[il];
 
-            bind(state, layer.ffn_gate_up_exps, n_slots);
-            bind(state, layer.ffn_gate_exps,    n_slots);
-            bind(state, layer.ffn_up_exps,      n_slots);
-            bind(state, layer.ffn_down_exps,    n_slots);
+            // expect_slots=0: derive the slot count from the tensor ne[2].
+            bind(state, layer.ffn_gate_up_exps, 0);
+            bind(state, layer.ffn_gate_exps,    0);
+            bind(state, layer.ffn_up_exps,      0);
+            bind(state, layer.ffn_down_exps,    0);
 
             if (state.bindings.empty()) {
                 continue;
@@ -714,7 +897,12 @@ struct llama_moe_slot_runtime::impl {
             (int) n_expert, les_io_threads(), stride0,
             park_window_enabled() ? "on" : "off");
 
-        lookahead.init((int32_t) n_slots, n_expert, last_moe_layer,
+        // Paged layout disables lookahead: each layer has its own cache.
+        const bool pf_layout = view_width() < n_slots;
+        if (pf_layout) {
+            moe_log("lookahead-prefetch: off (split layout: per-layer cache covers decode reuse)");
+        } else {
+        lookahead.init(view_width(), n_expert, last_moe_layer,
             [this](int layer, int expert, int slot, const std::vector<int32_t> & keep) {
                 if (slot < 0) {
                     return install_prefetch_into_window(layer, expert, keep);
@@ -722,6 +910,7 @@ struct llama_moe_slot_runtime::impl {
                 read_expert_directv(layers[(size_t) layer], expert, slot);
                 return true;
             });
+        }
         resolve_decode_window();
         {
             const char * e = std::getenv("LLAMA_MOE_MATMUL_SPLIT");
@@ -775,6 +964,10 @@ struct llama_moe_slot_runtime::impl {
                 if (fail.empty()) {
                     finalize_pack(state.dec_bindings, state.dec_pack_order, state.dec_pack_ok,
                                   state.dec_pack_base, state.dec_pack_stride, state.dec_pack_path);
+                    state.same_window_pack = state.pack_ok && state.dec_pack_ok &&
+                        state.pack_order.size() == state.dec_pack_order.size() &&
+                        std::equal(state.pack_order.begin(), state.pack_order.end(), state.dec_pack_order.begin(),
+                            [&](size_t a, size_t b) { return state.bindings[a].entry == state.dec_bindings[b].entry; });
                     n_dec++;
                     n_dec_pack_ok += state.dec_pack_ok;
                 }
@@ -782,8 +975,14 @@ struct llama_moe_slot_runtime::impl {
             if (!fail.empty()) {
                 // 绑不上就退回共享 bank（那是正确路径），但必须**大声**报出来 ——
                 // 静默回退会让人以为窗口生效了，测出来的数是假的。
+                // Model and runtime widths must agree (decode_window + prefetch slots).
                 moe_log("decode-cache: 绑定失败，回退到共享 bank（窗口关闭）。原因: %s",
                         fail.c_str());
+                moe_log("decode-cache: expected width %d = decode_window %d + prefetch %d; "
+                        "mismatch with tensor ne2 means LLAMA_MOE_DECODE_WINDOW / "
+                        "LLAMA_MOE_LOOKAHEAD_PREFETCH[_DEPTH] differ between model load and runtime",
+                        (int) (decode_window + prefetch_slots), (int) decode_window,
+                        (int) prefetch_slots);
                 for (auto & st : layers) {
                     st.dec_bindings.clear();
                     st.dec_pack_order.clear();
@@ -796,7 +995,29 @@ struct llama_moe_slot_runtime::impl {
             }
         }
         sweep_init();
+        if (shared_bank) {
+            std::lock_guard<std::mutex> lock(model.moe_window_users_mutex);
+            window_users = model.moe_window_users.lock();
+            if (window_users) {
+                window_users->drain_prefill();
+                window_users->exclusive = false;
+            } else {
+                window_users = std::make_shared<llama_model::moe_window_group>();
+                model.moe_window_users = window_users;
+            }
+        }
         prewarm_init();
+        pf_init();
+        if (lookahead.enabled) {
+            // Prefill lookahead is only valid with a shared bank (pf_k < 2).
+            const bool prefill_pf = shared_bank && decode_window > 0 && pf_k < 2 && lookahead.read_n > 0;
+            moe_log("lookahead-split: read=%d predict=%d prefill_conc=%d prefill_prefetch=%s io_threads=%d",
+                    (int) lookahead.read_n,
+                    moe_env_on("LLAMA_MOE_PREFETCH_PREDICT", true) ? 1 : 0,
+                    moe_prefill_prefetch_concurrency(),
+                    prefill_pf ? "on" : "off",
+                    les_io_threads());
+        }
     }
 
     /// 预读专用：把一个 expert 读进**目标层自己的窗口**（按窗口 LRU 挑 slot）。
@@ -940,23 +1161,8 @@ struct llama_moe_slot_runtime::impl {
 
     /// ── 缓存预热（LLAMA_MOE_PREWARM）───────────────────────────────────
     ///
-    /// 每轮生成开始时各层窗口都是空的（进窗口模式时整表清空 / park 后又清）。
-    /// 预热把一张**静态表**（每层若干专家 id）读进各层 decode 窗口，让第一步不再是
-    /// 「全 miss」。
-    ///
-    /// 关键：decode 窗口与 prefill 段**物理分离**（见 qwen35moe.cpp 的 base 布局），
-    /// 所以只要在 prefill 之前把数据读进去，prefill 不会覆盖它，阶段切换时只需
-    /// **重新发布映射**（`publish_prewarm_placed`，纯整数操作），不必重读盘。
-    /// 这就是 App 侧「mmproj 卸载后、prefill 之前」调用 `prewarm_experts()` 的意义：
-    /// 那笔读完全离开首 token 的关键路径。
-    ///
-    /// 三段式（与 install_prefetch_into_window 同构，但批量做）：
-    ///   1. 认领：逐层持锁，给每个专家在**缓存区**找空位 / 淘汰最老的；
-    ///   2. 读盘：不持任何层锁，用 io_threads 个线程并行读；
-    ///   3. 发布：逐层持锁，并记下落位（层,专家,slot）供阶段切换重挂。
-    ///
-    /// `cur_layer` 的锁**已被调用方（process）持有**时传该层号；从公开 API 调用
-    /// （此时不持任何层锁）传 -1。`std::mutex` 不可重入，再锁会自死锁。
+    // Shared-model runtimes reattach prewarmed slots after prefill. The caller
+    // holds cur_layer's mutex when cur_layer is nonnegative.
     void prewarm_windows(int cur_layer) {
         if (!prewarm_enabled || decode_window <= 0) {
             return;
@@ -999,37 +1205,28 @@ struct llama_moe_slot_runtime::impl {
         }
         const int n = (int) q.size();
         const int n_th = std::max(1, std::min(les_io_threads(), n));
-        std::atomic<int> next{0};
         std::atomic<int> n_read{0};
         std::atomic<int64_t> n_bytes{0};
-        auto read_one = [&]() {
-            for (;;) {
-                const int i = next.fetch_add(1, std::memory_order_relaxed);
-                if (i >= n) {
-                    break;
-                }
-                auto & st = layers[(size_t) q[i].layer];
-                try {
-                    read_expert_directv(st, q[i].expert, q[i].slot, true);
-                    n_read.fetch_add(1, std::memory_order_relaxed);
-                    n_bytes.fetch_add((int64_t) st.pack_bytes, std::memory_order_relaxed);
-                } catch (...) {
-                    q[i].slot = -1;
-                }
+        auto read_at = [&](int i) {
+            if (i < 0 || i >= n) {
+                return;
+            }
+            auto & st = layers[(size_t) q[i].layer];
+            try {
+                read_expert_directv(st, q[i].expert, q[i].slot, true);
+                n_read.fetch_add(1, std::memory_order_relaxed);
+                n_bytes.fetch_add((int64_t) st.pack_bytes, std::memory_order_relaxed);
+            } catch (...) {
+                q[i].slot = -1;
             }
         };
         if (n > 0) {
             if (n_th == 1) {
-                read_one();
+                for (int i = 0; i < n; ++i) {
+                    read_at(i);
+                }
             } else {
-                std::vector<std::thread> th;
-                th.reserve((size_t) n_th);
-                for (int t = 0; t < n_th; ++t) {
-                    th.emplace_back(read_one);
-                }
-                for (auto & h : th) {
-                    h.join();
-                }
+                LesIoPool::get().run(n, n_th, read_at);
             }
         }
 
@@ -1255,7 +1452,181 @@ struct llama_moe_slot_runtime::impl {
                 (int) n_slots);
     }
 
+    // Cross-layer prefill page warming workers.
+    void pf_init() {
+        pf_state_n = (int) layers.size();
+        pf_state = std::make_unique<std::atomic<int>[]>(pf_state_n);
+        pf_remain = std::make_unique<std::atomic<int>[]>(pf_state_n);
+        for (int i = 0; i < pf_state_n; ++i) {
+            pf_state[i].store(0, std::memory_order_relaxed);
+            pf_remain[i].store(0, std::memory_order_relaxed);
+        }
+        pf_k = (n_expert > 0 && n_slots > 0) ? (int) (n_slots / n_expert) : 1;
+        if (pf_k < 1) {
+            pf_k = 1;
+        }
+        // View width follows the bank layout (split into n_expert sub-segments when pf_k >= 2).
+        pf_view_width = (pf_k >= 2) ? n_expert : n_slots;
+        if (pf_k < 2) {
+            pf_enabled = false;
+            if (n_slots > 0) {
+                moe_log("prefill-ahead: off (bank=%d < 2 x experts=%d; need --moe-slot-bank >= %d)",
+                        (int) n_slots, (int) n_expert, (int) (2 * n_expert));
+            }
+            return;
+        }
+        const char * d = std::getenv("LLAMA_MOE_PREFILL_AHEAD");
+        // Off by default: full-layer reads cost ~2.4x more I/O than needed.
+        const bool want_pf = d && (*d == '1' || *d == '2');
+        if (!want_pf) {
+            pf_enabled = false;
+            return;
+        }
+        if (last_moe_layer < 1) {
+            pf_enabled = false;
+            return;
+        }
+        pf_enabled = true;
+        // AHEAD=2 enables the layout path without starting workers.
+        if (*d == '2') {
+            moe_log("prefill-ahead: layout-only (no worker) k=%d view=%d",
+                    pf_k, pf_view_width);
+            return;
+        }
+        // 8 workers keep enough NVMe requests in flight.
+        pf_n_workers = 8;
+        for (int i = 0; i < pf_n_workers; ++i) {
+            pf_workers.emplace_back([this]() { pf_worker(); });
+        }
+        moe_log("prefill-ahead: on k=%d bank=%d experts=%d workers=%d (warm page cache %d layer(s) ahead)",
+                pf_k, (int) n_slots, (int) n_expert, pf_n_workers, pf_k - 1);
+    }
+
+    void pf_stop() {
+        if (!pf_enabled && pf_workers.empty()) {
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lk(pf_mtx);
+            pf_quit = true;
+            pf_queue.clear();
+        }
+        pf_go.notify_all();
+        for (auto & t : pf_workers) {
+            if (t.joinable()) {
+                t.join();
+            }
+        }
+        pf_workers.clear();
+        pf_enabled = false;
+    }
+
+    /// Worker thread: pread one expert into thread-local scratch to warm the page cache.
+    ///
+    /// Only touches page cache, never slot buffers or GPU-visible memory.
+    void pf_worker() {
+        std::vector<uint8_t> buf;
+        for (;;) {
+            pf_req r;
+            {
+                std::unique_lock<std::mutex> lk(pf_mtx);
+                pf_go.wait(lk, [this]() { return pf_quit || !pf_queue.empty(); });
+                if (pf_queue.empty()) {
+                    if (pf_quit) {
+                        return;
+                    }
+                    continue;
+                }
+                r = pf_queue.front();
+                pf_queue.pop_front();
+            }
+            if (r.len == 0 || r.fd < 0) {
+                continue;
+            }
+            if (buf.size() < r.len) {
+                buf.resize(r.len);
+            }
+            size_t done = 0;
+            while (done < r.len) {
+                const ssize_t got = ::pread(r.fd, buf.data() + done, r.len - done,
+                                            (off_t) (r.off + done));
+                if (got <= 0) {
+                    break;
+                }
+                done += (size_t) got;
+            }
+            pf_warmed_bytes.fetch_add(done, std::memory_order_relaxed);
+            if (r.layer >= 0 && r.layer < pf_state_n) {
+                // Last expert of the layer done: mark the layer ready.
+                if (pf_remain[r.layer].fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                    pf_state[r.layer].store(2, std::memory_order_release);
+                    pf_armed_layers.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        }
+    }
+
+    /// Queue all experts of layers [from, to) for page-cache warming.
+    void pf_arm(int from, int to) {
+        if (!pf_enabled || pf_workers.empty()) {
+            return;
+        }
+        if (from < 0) from = 0;
+        if (to > last_moe_layer + 1) to = last_moe_layer + 1;
+        if (from >= to) {
+            return;
+        }
+        std::vector<pf_req> batch;
+        for (int l = from; l < to; ++l) {
+            auto & st = layers[(size_t) l];
+            if (!st.enabled || !st.pack_ok || st.pack_order.empty()) {
+                continue;
+            }
+            int expect = 0;
+            if (!pf_state[l].compare_exchange_strong(expect, 1)) {
+                continue;   // already warmed or taken over
+            }
+            const int n = (int) st.pack_order.size();
+            if (n <= 0 || n > 8) {
+                pf_state[l].store(0, std::memory_order_release);
+                continue;
+            }
+            size_t nbytes = 0;
+            for (int i = 0; i < n; ++i) {
+                nbytes += st.bindings[st.pack_order[(size_t) i]].entry->bytes_per_expert;
+            }
+            if (nbytes == 0) {
+                pf_state[l].store(0, std::memory_order_release);
+                continue;
+            }
+            const int fd = fd_for(st.pack_path);
+            pf_remain[l].store((int) n_expert, std::memory_order_relaxed);
+            for (int32_t e = 0; e < n_expert; ++e) {
+                batch.push_back({ fd, st.pack_base + (size_t) e * st.pack_stride, nbytes, l });
+            }
+        }
+        if (batch.empty()) {
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lk(pf_mtx);
+            if (pf_quit) {
+                return;
+            }
+            for (auto & r : batch) {
+                pf_queue.push_back(r);
+            }
+        }
+        pf_go.notify_all();
+    }
+
+    /// Non-blocking: the main path reads normally if warming is incomplete.
+    void pf_wait_ready(int layer) {
+        GGML_UNUSED(layer);
+    }
+
     ~impl() {
+        pf_stop();
         if (cur.n_layers > 0) {
             flush_ubatch(cur.n_tokens <= 1 ? "decode" : "prefill",
                 cur.n_tokens <= 1 ? n_decode_step : n_prefill_ubatch);
@@ -1296,6 +1667,29 @@ struct llama_moe_slot_runtime::impl {
         }
     }
 
+    /// Actual slots per layer view (n_expert when the bank is split into sub-segments).
+    int prefill_split_point(int n_used) const {
+        if (decode_window > 0 || matmul_split > 0 || n_expert <= 0) {
+            return 0;
+        }
+        static const bool on = [] {
+            const char * e = std::getenv("LLAMA_MOE_PREFILL_SPLIT");
+            // Off by default: concurrent GPU compute and CPU slot writes race.
+            return e && std::strcmp(e, "1") == 0;
+        }();
+        if (!on) {
+            return 0;
+        }
+        if (n_used < 4 || (n_used % 2) != 0) {
+            return 0;
+        }
+        return n_used / 2;
+    }
+
+    int32_t view_width() const {
+        return (n_expert > 0 && n_slots >= 2 * n_expert) ? n_expert : n_slots;
+    }
+
     void bind(layer_state & state, ggml_tensor * tensor, int32_t expect_slots,
               std::vector<binding> * out = nullptr) {
         if (!tensor) {
@@ -1305,8 +1699,10 @@ struct llama_moe_slot_runtime::impl {
         if (!entry) {
             throw std::runtime_error(format("missing experts entry for tensor '%s'", ggml_get_name(tensor)));
         }
-        if (tensor->ne[2] != expect_slots ||
-            ggml_nbytes(tensor) != entry->bytes_per_expert * (size_t) expect_slots) {
+        // expect_slots <= 0: use the tensor ne[2] as the slot count.
+        const int32_t slots = expect_slots > 0 ? expect_slots : (int32_t) tensor->ne[2];
+        if (tensor->ne[2] != slots ||
+            ggml_nbytes(tensor) != entry->bytes_per_expert * (size_t) slots) {
             throw std::runtime_error(format("invalid virtual slot tensor '%s'", ggml_get_name(tensor)));
         }
         (out ? *out : state.bindings).push_back({ tensor, entry });
@@ -1372,7 +1768,11 @@ struct llama_moe_slot_runtime::impl {
     static int nocache_mode() {
         static const int m = [] {
             const char * e = std::getenv("LLAMA_MOE_F_NOCACHE");
-            if (!e || !*e || std::strcmp(e, "0") == 0) {
+            // auto: bypass page cache in prefill, use it in decode.
+            if (!e || !*e) {
+                return -1;   // auto
+            }
+            if (std::strcmp(e, "0") == 0) {
                 return 0;
             }
             return std::strcmp(e, "auto") == 0 ? -1 : 1;
@@ -1632,9 +2032,17 @@ struct llama_moe_slot_runtime::impl {
     // Hand layer `target`'s predicted experts to the lookahead machinery (decode only).
     // Called from the layer-(target-1) CPU op: process() for a MoE layer, or the
     // prediction-only op of a leading dense layer (map_custom_lookahead_only).
-    void arm_lookahead(int32_t target, const std::vector<int32_t> & pred) {
+    void arm_lookahead(int32_t target, const std::vector<int32_t> & pred_in) {
         if (target < 0 || (size_t) target >= layers.size()) {
             return;
+        }
+        // Truncate the prediction to this layer decode top-k.
+        std::vector<int32_t> pred = pred_in;
+        if ((uint32_t) target < model.hparams.n_layer) {
+            const int32_t k = model.hparams.moe_expert_prun[(size_t) target];
+            if (k > 0 && (int) pred.size() > k) {
+                pred.resize((size_t) k);
+            }
         }
         // 「缓存 + 预测」的结合点（零 I/O）：把预测留给**目标层**，
         // 它下一步淘汰时可以避开这些条目。不是预读 —— 不读任何字节。
@@ -1680,8 +2088,7 @@ struct llama_moe_slot_runtime::impl {
     //   1. slot 也连号 → 可以直接用一组 iovec 覆盖整段，**零拷贝**、syscall 数减到 1/段长
     //   2. slot 不连号 → 得先读进 scratch 再散写到各 slot，多一次内存拷贝
     //
-    // 共享 bank 的 prefill 里 LRU 每层清空、slot 从 0 顺序分配，而 pending 又是按
-    // expert 升序压入的，所以 1 类应该占绝大多数。这个统计就是来验证这一点的。
+    // Count adjacent file reads in install order; private-window copies require no file access.
     static run_stats accumulate_runs(const std::vector<pending_install> & pending) {
         run_stats st;
         const size_t n = pending.size();
@@ -1690,8 +2097,12 @@ struct llama_moe_slot_runtime::impl {
         }
         size_t i = 0;
         while (i < n) {
-            size_t j = i + 1;   // 只按 expert 连号扩展，slot 单独判
-            while (j < n && pending[j].expert == pending[j - 1].expert + 1) {
+            if (pending[i].window_slot >= 0) {
+                ++i;
+                continue;
+            }
+            size_t j = i + 1;
+            while (j < n && pending[j].window_slot < 0 && pending[j].expert == pending[j - 1].expert + 1) {
                 ++j;
             }
             const int run_len = (int) (j - i);
@@ -1729,18 +2140,32 @@ struct llama_moe_slot_runtime::impl {
         dst.scatter_ex += src.scatter_ex;
     }
 
-    install_timing install_pending(layer_state & state, const std::vector<pending_install> & pending,
-                                   bool window_mode) {
+    static void order_prefill_reads(std::vector<pending_install> & pending, size_t band) {
+        for (size_t start = 0; start < pending.size(); start += band) {
+            const auto end = pending.begin() + std::min(start + band, pending.size());
+            std::sort(pending.begin() + start, end, [](const pending_install & a, const pending_install & b) {
+                const bool file_a = a.window_slot < 0;
+                const bool file_b = b.window_slot < 0;
+                return file_a != file_b ? file_a : a.expert < b.expert;
+            });
+        }
+    }
+
+    install_timing install_pending(layer_state & state, std::vector<pending_install> & pending, bool window_mode) {
         install_timing total;
         const int n = (int) pending.size();
         if (n <= 0) {
             return total;
         }
+        if (!window_mode) {
+            // Order prefill reads by file offset for sequential access.
+            order_prefill_reads(pending, pending.size());
+        }
         for (int offset = 0; offset < n; offset += kLesIoChunk) {
             const int n_wave = std::min(kLesIoChunk, n - offset);
             std::vector<pending_install> wave(
                 pending.begin() + offset, pending.begin() + offset + n_wave);
-            const install_timing t = install_packed_wave(state, wave, window_mode);
+            const install_timing t = install_packed_wave(state, wave, window_mode, les_io_threads());
             total.n += t.n;
             total.n_th = std::max(total.n_th, t.n_th);
             total.pack = true;
@@ -1752,27 +2177,76 @@ struct llama_moe_slot_runtime::impl {
         return total;
     }
 
-    install_timing install_packed_wave(layer_state & state, const std::vector<pending_install> & pending,
-                                       bool window_mode) {
+    install_timing install_packed_wave(layer_state & state, std::vector<pending_install> & pending,
+                                       bool window_mode, int readers, const std::atomic<bool> * stop = nullptr) {
         install_timing t;
         const int n = (int) pending.size();
         if (n <= 0) {
             return t;
         }
 
-        t.n = n;
         t.pack = true;
-        t.bytes = (size_t) n * state.pack_bytes;
         std::vector<std::string> errs((size_t) n);
         std::vector<int64_t> dts((size_t) n, 0);
         auto read_one = [&](int i) {
             try {
-                dts[(size_t) i] = read_expert_directv(
-                    state, pending[(size_t) i].expert, pending[(size_t) i].slot, window_mode);
+                const auto & item = pending[(size_t) i];
+                if (item.window_slot >= 0) {
+                    // The layer lock pins published window slots until this wave has joined.
+                    for (size_t k = 0; k < state.pack_order.size(); ++k) {
+                        const binding & dst = state.bindings[state.pack_order[k]];
+                        const binding & src = state.dec_bindings[state.dec_pack_order[k]];
+                        const size_t bytes = dst.entry->bytes_per_expert;
+                        std::memcpy((uint8_t *) dst.tensor->data + item.slot * bytes,
+                                    (const uint8_t *) src.tensor->data + item.window_slot * bytes, bytes);
+                    }
+                } else {
+                    dts[(size_t) i] = read_expert_directv(state, item.expert, item.slot, window_mode);
+                }
             } catch (const std::exception & e) {
                 errs[(size_t) i] = e.what();
             }
         };
+
+        // Speculative reads (stop != nullptr): stop before claiming new experts.
+        if (stop) {
+            t.n_th = std::max(1, std::min(readers, n));
+            const int64_t wall0 = now_ns();
+            std::atomic<int> next{0};
+            auto read = [&]() {
+                while (!stop->load(std::memory_order_relaxed)) {
+                    const int i = next.fetch_add(1, std::memory_order_relaxed);
+                    if (i >= n) {
+                        break;
+                    }
+                    read_one(i);
+                }
+            };
+            if (t.n_th == 1) {
+                read();
+            } else {
+                std::vector<std::thread> threads;
+                threads.reserve((size_t) t.n_th);
+                for (int th = 0; th < t.n_th; ++th) {
+                    threads.emplace_back(read);
+                }
+                for (auto & th : threads) {
+                    th.join();
+                }
+            }
+            t.wall_ns = now_ns() - wall0;
+            pending.resize((size_t) std::min(n, next.load(std::memory_order_relaxed)));
+            for (size_t i = 0; i < pending.size(); ++i) {
+                t.n += pending[i].window_slot < 0;
+                if (!errs[(size_t) i].empty()) {
+                    throw std::runtime_error(errs[(size_t) i]);
+                }
+                t.pread_sum_ns += dts[(size_t) i];
+                t.pread_max_ns = std::max(t.pread_max_ns, dts[(size_t) i]);
+            }
+            t.bytes = (size_t) t.n * state.pack_bytes;
+            return t;
+        }
 
         t.n_th = std::max(1, std::min(les_io_threads(), n));
         const int64_t wall0 = now_ns();
@@ -1783,38 +2257,115 @@ struct llama_moe_slot_runtime::impl {
         // 单线程还有个副作用：pending 是按 expert id 升序构建的，而 experts 是
         // expert-major（offset = base + expert * stride），所以单线程等于**严格
         // 顺序读文件**，可能接近顺序读速率（实测比 4 线程的随机交织快）。
-        if (t.n_th == 1) {
-            for (int i = 0; i < n; ++i) {
-                read_one(i);
-            }
-        } else {
-            std::atomic<int> next{0};
-            std::vector<std::thread> threads;
-            threads.reserve((size_t) t.n_th);
-            for (int th = 0; th < t.n_th; ++th) {
-                threads.emplace_back([&]() {
-                    for (;;) {
-                        const int i = next.fetch_add(1, std::memory_order_relaxed);
-                        if (i >= n) {
-                            break;
-                        }
-                        read_one(i);
-                    }
-                });
-            }
-            for (auto & th : threads) {
-                th.join();
-            }
-        }
+        //
+        // Main reads use the persistent pool and run to completion.
+        LesIoPool::get().run(n, t.n_th, [&](int i) { read_one(i); });
         t.wall_ns = now_ns() - wall0;
-        for (int i = 0; i < n; ++i) {
+        for (size_t i = 0; i < pending.size(); ++i) {
+            t.n += pending[i].window_slot < 0;
             if (!errs[(size_t) i].empty()) {
                 throw std::runtime_error(errs[(size_t) i]);
             }
             t.pread_sum_ns += dts[(size_t) i];
             t.pread_max_ns = std::max(t.pread_max_ns, dts[(size_t) i]);
         }
+        t.bytes = (size_t) t.n * state.pack_bytes;
         return t;
+    }
+
+    // Current-batch votes take precedence. Historical rank breaks ties and
+    // supplies additional candidates only after the predicted experts.
+    std::vector<int32_t> rank_prefill_experts(const std::vector<int32_t> & ids,
+                                             const std::vector<int32_t> & history) const {
+        std::vector<int64_t> score(n_expert, 0);
+        for (size_t i = 0; i < history.size(); ++i) {
+            score[history[i]] = history.size() - i;
+        }
+        for (int32_t expert : ids) {
+            score.at(expert) += int64_t(n_expert) + 1;
+        }
+        std::vector<int32_t> ranked;
+        for (int32_t expert = 0; expert < n_expert; ++expert) {
+            if (score[expert]) { ranked.push_back(expert); }
+        }
+        std::stable_sort(ranked.begin(), ranked.end(), [&](int32_t a, int32_t b) { return score[a] > score[b]; });
+        return ranked;
+    }
+
+    // Slot i occupies the same range in all views of a shared family. Different
+    // bytes per expert have separate backing tensors (see qwen35moe.cpp).
+    std::vector<int32_t> map_prefill(int layer, int32_t rows, bool predict, const std::vector<int32_t> & experts,
+            const std::vector<int32_t> & request_index, std::vector<int32_t> & slots,
+            std::vector<pending_install> & pending) {
+        auto & state = layers[layer];
+        std::vector<int32_t> assigned(n_expert, -1);
+        std::vector<bool> occupied(n_slots);
+        if (predict && prefill_target == layer) {
+            for (const auto & read : prefill_batch) {
+                if (request_index[read.expert] >= 0) {
+                    assigned[read.expert] = read.slot;
+                    occupied[read.slot] = true;
+                }
+            }
+        }
+        std::vector<int32_t> free_slots;
+        free_slots.reserve(n_slots);
+        for (int s = n_slots - 1; s >= 0; --s) {
+            if (!occupied[s]) { free_slots.push_back(s); }
+        }
+        for (size_t i = 0; i < experts.size(); ++i) {
+            const int e = experts[i];
+            if (assigned[e] < 0) {
+                assigned[e] = free_slots.back();
+                free_slots.pop_back();
+                pending.push_back({e, assigned[e], state.same_window_pack ? state.expert_to_slot[e] : -1});
+            }
+            slots[i] = assigned[e];
+        }
+        if (!predict) { return {}; }
+        state.ranked_experts = rank_prefill_experts(experts, {});
+        state.previous_prefill_rows = rows;
+        return free_slots;
+    }
+
+    void prefetch_next(int layer, int32_t rows, std::vector<int32_t> & free_slots, const ggml_tensor * prediction) {
+        prefill_target = -1;
+        if (free_slots.empty() || layer > last_moe_layer) { return; }
+        auto & target = layers[layer];
+        if (!prediction && target.previous_prefill_rows != rows) { return; }
+        std::vector<int32_t> predicted;
+        if (prediction) {
+            read_i32_ids(prediction, predicted);
+            const std::vector<int32_t> no_history;
+            const auto & history = target.previous_prefill_rows == rows ? target.ranked_experts : no_history;
+            predicted = rank_prefill_experts(predicted, history);
+        }
+        const auto & ranked = prediction ? predicted : target.ranked_experts;
+        prefill_batch.clear();
+        {
+            std::lock_guard<std::mutex> lock(target.mutex);
+            for (int e : ranked) {
+                if (target.same_window_pack && target.expert_to_slot[e] >= 0) { continue; }
+                prefill_batch.push_back({e, free_slots.back(), -1});
+                free_slots.pop_back();
+                if (free_slots.empty() || prefill_batch.size() == 64) { break; }
+            }
+        }
+        if (prefill_batch.empty()) { return; }
+        window_users->stop_prefill.store(false, std::memory_order_relaxed);
+        window_users->prefill_reads = std::async(std::launch::async, [this, layer]() {
+            // Keep likely hits early, with sequential file offsets within each band.
+            order_prefill_reads(prefill_batch, 16);
+            install_packed_wave(layers[layer], prefill_batch, false, moe_prefill_prefetch_concurrency(),
+                                &window_users->stop_prefill);
+        });
+        prefill_target = layer;
+    }
+
+    void fence_prefill() {
+        std::lock_guard<std::mutex> lock(model.moe_window_users_mutex);
+        if (window_users) { window_users->drain_prefill(); }
+        prefill_target = -1;
     }
 
     static double ms_of(int64_t ns) {
@@ -1936,6 +2487,14 @@ struct llama_moe_slot_runtime::impl {
             avg_run,
             cur.runs.max,
             cur.runs.experts > 0 ? 100.0 * (double) cur.runs.ok_ex / (double) cur.runs.experts : 0.0);
+        if (pf_enabled) {
+            // Page-warming counters.
+            moe_log("prefill-ahead: warm_layers=%llu warmed=%.0fMiB waits=%llu wait_total=%.1fms",
+                    (unsigned long long) pf_armed_layers.load(std::memory_order_relaxed),
+                    mib_of(pf_warmed_bytes.load(std::memory_order_relaxed)),
+                    (unsigned long long) pf_wait_count.load(std::memory_order_relaxed),
+                    ms_of(pf_wait_ns.load(std::memory_order_relaxed)));
+        }
         cur = ubatch_acc{};
     }
 
@@ -1970,6 +2529,11 @@ struct llama_moe_slot_runtime::impl {
             pread_ns / 1e6);
     }
 
+    std::shared_ptr<llama_model::moe_window_group> window_users;
+    std::vector<pending_install> prefill_batch;
+    int32_t prefill_target = -1;
+
+    bool reused_windows = false;
     const llama_model & model;
     int32_t n_expert;
     int32_t n_slots;
@@ -2032,6 +2596,37 @@ struct llama_moe_slot_runtime::impl {
     lookahead_expert_prefetch lookahead;
     ggml_tensor * lookahead_pending = nullptr;
 
+    // Cross-layer prefill page warming.
+    bool pf_enabled = false;
+    int  pf_k = 1;                       // sub-segment count (matches pf_layers)
+    int  pf_view_width = 0;              // actual slots per prefill layer view
+    struct pf_req {
+        int    fd  = -1;
+        size_t off = 0;
+        size_t len = 0;
+        int    layer = -1;
+    };
+    std::thread pf_thread;
+    std::mutex pf_mtx;
+    std::condition_variable pf_go;
+    std::deque<pf_req> pf_queue;
+    std::atomic<int> pf_inflight{0};
+    std::unique_ptr<std::atomic<int>[]> pf_remain;   // experts remaining per layer
+    bool pf_quit = false;
+    bool pf_job = false;
+    int  pf_job_lo = 0;
+    int  pf_job_hi = 0;
+    std::vector<std::thread> pf_workers;
+    int pf_n_workers = 0;
+    // Layer state: 0=idle, 1=warming, 2=ready, 3=main path took over (CAS guards one reader).
+    std::unique_ptr<std::atomic<int>[]> pf_state;
+    int pf_state_n = 0;
+    std::atomic<uint64_t> pf_armed_layers{0};
+    std::atomic<uint64_t> pf_warmed_bytes{0};
+    std::atomic<uint64_t> pf_used_layers{0};
+    std::atomic<uint64_t> pf_wait_count{0};
+    std::atomic<int64_t>  pf_wait_ns{0};
+
     // predictor_state(): the previous token's ffn_norm per routed layer, two banks so a graph
     // reads one while writing the other (see llama_moe_slot_runtime::predictor_state).
     ggml_context_ptr        pred_ctx;
@@ -2060,12 +2655,8 @@ struct llama_moe_slot_runtime::impl {
     std::vector<std::vector<int32_t>> prewarm_table;
     bool prewarm_enabled = false;
 
-    /// 预热读入后的落位记录（层、专家、窗口内 slot 下标）。
-    /// 阶段切换时用它「重新发布」映射 —— 数据没被 prefill 碰（物理分离），只有映射被清。
     struct prewarm_place { int32_t layer; int32_t expert; int32_t slot; };
     std::vector<prewarm_place> prewarm_placed;
-    /// 是否已读入且尚未被阶段切换消费。consumed 时置回 false（一次性），
-    /// park（每轮结束）也会清掉 —— 下一轮必须重新 prewarm_experts()。
     bool prewarm_ready = false;
 
     void prewarm_init() {
@@ -2162,10 +2753,18 @@ struct llama_moe_slot_runtime::impl {
         if (!sweep_fp || n_tokens <= 0) {
             return;
         }
-        const int32_t * last = ids + (size_t) (n_tokens - 1) * n_ids;
+        // Write the unique union over the whole batch.
+        std::vector<int32_t> uniq;
+        uniq.reserve((size_t) n_ids * (size_t) n_tokens);
+        const size_t total = (size_t) n_ids * (size_t) n_tokens;
+        for (size_t i = 0; i < total; ++i) {
+            uniq.push_back(ids[i]);
+        }
+        std::sort(uniq.begin(), uniq.end());
+        uniq.erase(std::unique(uniq.begin(), uniq.end()), uniq.end());
         fprintf(sweep_fp, "P%d E:", layer);
-        for (int i = 0; i < n_ids; ++i) {
-            fprintf(sweep_fp, "%s%d", i ? "," : "", last[i]);
+        for (size_t i = 0; i < uniq.size(); ++i) {
+            fprintf(sweep_fp, "%s%d", i ? "," : "", uniq[i]);
         }
         fprintf(sweep_fp, "\n");
     }
@@ -2198,6 +2797,7 @@ struct llama_moe_slot_runtime::impl {
         if (!park_window_enabled()) {
             return;
         }
+        fence_prefill();
         lookahead.drain();
         std::lock_guard<std::mutex> lk(park_mutex);
         if (parked.load(std::memory_order_relaxed)) {
@@ -2294,6 +2894,10 @@ int llama_moe_slot_runtime::matmul_split() const {
     return pimpl->matmul_split;
 }
 
+int llama_moe_slot_runtime::prefill_split_point(int n_used) const {
+    return pimpl ? pimpl->prefill_split_point(n_used) : 0;
+}
+
 /// A2 的 phase B 节点：把 slot_ids 拷一份作为输出（这样本节点自然依赖 phase A），
 /// 同时依赖前段专家的 matmul 输出 `b` —— 于是调度器会把它排在前段算完之后、
 /// 后段 matmul 之前执行。
@@ -2317,6 +2921,21 @@ ggml_tensor * llama_moe_slot_runtime::build_deferred_trigger(
 
 void llama_moe_slot_runtime::add_process_ns(int64_t ns) {
     pimpl->process_ns.fetch_add(ns, std::memory_order_relaxed);
+}
+
+int llama_moe_slot_runtime::routing_prediction_width(int64_t rows) const {
+    if (rows == 1) { return lookahead_prefetch_depth(); }
+    // Disable per-batch routing prediction; prefill prefetch still uses the last frame.
+    if (!moe_env_on("LLAMA_MOE_PREFETCH_PREDICT", true)) {
+        return 0;
+    }
+    // Split layout (pf_k >= 2) disables prefill lookahead.
+    if (!pimpl->lookahead.enabled || pimpl->lookahead.read_n == 0 || !pimpl->shared_bank ||
+        !pimpl->decode_window || pimpl->pf_k >= 2 || rows <= pimpl->window_max_rows) {
+        return 0;
+    }
+    std::lock_guard<std::mutex> lock(pimpl->model.moe_window_users_mutex);
+    return pimpl->window_users->exclusive ? pimpl->model.hparams.n_expert_used : 0;
 }
 
 bool llama_moe_slot_runtime::lookahead_prefetch_enabled() const {
@@ -2513,22 +3132,46 @@ void llama_moe_slot_runtime::process(
         pimpl->lookahead.take(layer, ignored);
     }
 
+    // Wait for the previous layer speculative read before allocating slots.
+    std::unique_lock<std::mutex> owner(pimpl->model.moe_window_users_mutex, std::defer_lock);
+    if (pimpl->window_users) {
+        owner.lock();
+        if (pimpl->window_users->prefill_reads.valid()) {
+            const int64_t start = now_ns();
+            pimpl->window_users->stop_prefill.store(true, std::memory_order_relaxed);
+            try {
+                pimpl->window_users->prefill_reads.get();
+            } catch (const std::runtime_error &) {
+                // Speculative read failed; treat as a miss.
+                pimpl->prefill_target = -1;
+            }
+            pimpl->install_ns.fetch_add(now_ns() - start, std::memory_order_relaxed);
+        } else {
+            pimpl->prefill_target = -1;
+        }
+        if (!pimpl->window_users->exclusive || pimpl->decode_window == 0) {
+            owner.unlock();
+        }
+    }
+    const bool reuse_windows = owner.owns_lock();
+    const bool separate_prefill = reuse_windows && !window_mode && pimpl->pf_k < 2;
+    const bool predict_prefill = separate_prefill && pimpl->lookahead.enabled && pimpl->lookahead.read_n > 0;
+    if (!predict_prefill) {
+        pimpl->prefill_target = -1;
+    }
+
+    // Prefill: ensure this layer page warming is done (non-blocking).
+    if (!window_mode && n_tokens_ub >= 8) {
+        pimpl->pf_wait_ready(layer);
+    }
+
     std::lock_guard<std::mutex> lock(state.mutex);
 
     // 阶段切换：prefill 用的是整块 bank / prefill 共享视图，与每层窗口在物理上可能
     // 落在同一块内存，所以**进入窗口阶段时**必须把每层的映射整表清空。
-    //
-    // 只清窗口内那 W 个 slot 是不够的：prefill 留下的 `expert_to_slot` 里还有大量
-    // 指向**窗口之外**的陈旧映射，那些专家会被 process() 误判成「已在内存」而跳过安装，
-    // 于是 matmul 读到的是别的专家权重 —— 输出错但不报错。（这是实际踩到的 bug。）
     if (window_mode && !pimpl->was_window) {
         for (auto & st : pimpl->layers) {
-            if (!st.enabled) {
-                continue;
-            }
-            // 当前层（layer 0）的 mutex 已经被上面那个 lock_guard 持有了，
-            // 再锁一次会**自死锁**（std::mutex 不可重入）。它由下面那段直接清。
-            if (&st == &state) {
+            if (!st.enabled || &st == &state) {
                 continue;
             }
             std::lock_guard<std::mutex> lk(st.mutex);
@@ -2536,6 +3179,11 @@ void llama_moe_slot_runtime::process(
         }
         // 当前层自己在锁内清（不用再锁）
         llama_moe_slot_runtime::impl::clear_layer_cache(state);
+
+        // Invalidate warming state along with the mapping table.
+        for (int i = 0; i < pimpl->pf_state_n; ++i) {
+            pimpl->pf_state[i].store(0, std::memory_order_release);
+        }
 
         // 缓存预热：窗口刚开、缓存刚清空（每轮生成都会走到这里一次）。
         //
@@ -2557,7 +3205,8 @@ void llama_moe_slot_runtime::process(
     // 清空，跨轮复用无从谈起（实测那样会让窗口命中率归零）。
     pimpl->was_window = window_mode;
 
-    if (pimpl->shared_bank && !window_mode) {
+    if (pimpl->shared_bank && !window_mode && !separate_prefill) {
+        // Clear per-layer cache each round: views may alias across layers.
         llama_moe_slot_runtime::impl::clear_layer_cache(state);
     }
     std::vector<int32_t> experts;
@@ -2568,7 +3217,8 @@ void llama_moe_slot_runtime::process(
     }
     const size_t count = experts.size();
     std::vector<int32_t> slots(count);
-    std::vector<uint8_t> requested(pimpl->n_expert, 0);
+    std::vector<int32_t> request_index(pimpl->n_expert, -1);
+    int32_t n_unique = 0;
 
     // 诊断：这个 token 里哪些**位置**会 miss（该位置还不在缓存里）。
     // 注意此时槽位分配还没做，所以只用 expert_to_slot 判断「已驻留」。
@@ -2586,7 +3236,9 @@ void llama_moe_slot_runtime::process(
         if (experts[i] < 0 || experts[i] >= pimpl->n_expert) {
             throw std::runtime_error("MoE expert id is out of range");
         }
-        requested[experts[i]] = 1;
+        if (request_index[experts[i]] < 0) {
+            request_index[experts[i]] = n_unique++;
+        }
     }
 
     if (pimpl->lookahead.enabled && !decode) {
@@ -2601,7 +3253,7 @@ void llama_moe_slot_runtime::process(
             if (h.expert < 0 || h.expert >= pimpl->n_expert) {
                 continue;
             }
-            if (!requested[(size_t) h.expert] || state.expert_to_slot[h.expert] >= 0) {
+            if (request_index[(size_t) h.expert] < 0 || state.expert_to_slot[h.expert] >= 0) {
                 continue;
             }
             state.slot_to_expert[h.slot] = h.expert;
@@ -2626,6 +3278,12 @@ void llama_moe_slot_runtime::process(
             ? state.window_width : (pimpl->decode_window + pimpl->prefetch_slots);
         alloc_hi = state.window_start + w_il -
                    (pimpl->prefetch_unified ? 0 : pimpl->prefetch_slots);
+    } else if (pimpl->pf_k >= 2) {
+        // Paged layout: restrict allocation to this layer view.
+        alloc_hi = pimpl->pf_view_width;
+        if (lookahead_step) {
+            alloc_hi = std::min(alloc_hi, pimpl->lookahead.slot_floor());
+        }
     } else if (lookahead_step) {
         alloc_hi = pimpl->lookahead.slot_floor();
     }
@@ -2674,10 +3332,30 @@ void llama_moe_slot_runtime::process(
     auto & defer_list = pimpl->deferred[(size_t) layer];
     defer_list.clear();
     const int32_t n_used_row = (int32_t) expert_ids->ne[0];
-    const int32_t split_at   = n_used_row - pimpl->matmul_split;
-    const bool defer_by_rank = window_mode && pimpl->matmul_split > 0 && split_at > 0;
+    // Split point must match build_moe_ffn in llama-graph.cpp.
+    const int32_t pf_split_pt = !window_mode ? pimpl->prefill_split_point(n_used_row) : 0;
+    const int32_t split_at   = pf_split_pt > 0 ? pf_split_pt : (n_used_row - pimpl->matmul_split);
+    // Diagnostic: split compute without deferring reads.
+    static const bool no_defer = [] {
+        const char * e = std::getenv("LLAMA_MOE_PREFILL_NO_DEFER");
+        return e && *e && *e != '0';
+    }();
+    const bool defer_by_rank = !no_defer && split_at > 0 &&
+                               (pf_split_pt > 0 || (window_mode && pimpl->matmul_split > 0));
 
-    for (size_t pos = 0; pos < count; ++pos) {
+    const auto bank_full = [&]() {
+        return std::runtime_error(format(
+            "layer %d requires more than %d unique experts in one graph; reduce ubatch or increase --moe-slot-bank",
+            layer, alloc_hi - alloc_lo));
+    };
+    if (separate_prefill && n_unique > alloc_hi) {
+        throw bank_full();
+    }
+    std::vector<int32_t> free_for_next;
+    if (separate_prefill) {
+        free_for_next = pimpl->map_prefill(layer, n_rows, predict_prefill, experts, request_index, slots, pending);
+    }
+    for (size_t pos = 0; !separate_prefill && pos < count; ++pos) {
         const int32_t expert = experts[pos];
         if (state.expert_to_slot[expert] >= 0) {
             slots[pos] = state.expert_to_slot[expert];   // 已驻留，无需读取
@@ -2707,7 +3385,7 @@ void llama_moe_slot_runtime::process(
                     if (pass == 0 && !keep.empty() && keep[(size_t) resident]) {
                         continue;   // 预测下一步要用，先不动它
                     }
-                    if (!requested[resident] && state.slot_age[candidate] < oldest) {
+                    if (request_index[resident] < 0 && state.slot_age[candidate] < oldest) {
                         oldest = state.slot_age[candidate];
                         slot = candidate;
                     }
@@ -2724,9 +3402,7 @@ void llama_moe_slot_runtime::process(
             }
         }
         if (slot < 0) {
-            throw std::runtime_error(format(
-                "layer %d requires more than %d unique experts in one graph; reduce ubatch or increase --moe-slot-bank",
-                layer, alloc_hi - alloc_lo));
+            throw bank_full();
         }
 
         const int32_t evicted = state.slot_to_expert[slot];
@@ -2739,7 +3415,10 @@ void llama_moe_slot_runtime::process(
             (int32_t) (pos % (size_t) n_used_row) >= split_at;
         if (defer_this) {
             // 延后：槽位标 kSlotPending 占住（别处不会动它），phase B 读完再发布。
+            //
+            // Mark the deferred slot pending and record its mapping before phase B.
             state.slot_to_expert[slot] = kSlotPending;
+            state.expert_to_slot[expert] = slot;
             defer_list.push_back({ expert, slot });
         } else {
             state.slot_to_expert[slot] = expert;
@@ -2748,17 +3427,14 @@ void llama_moe_slot_runtime::process(
         }
     }
 
-    int n_unique = 0;
-    for (int32_t expert = 0; expert < pimpl->n_expert; ++expert) {
-        if (requested[expert]) {
-            n_unique++;
-        }
-    }
     pimpl->unique_sum.fetch_add(n_unique, std::memory_order_relaxed);
 
     const llama_moe_slot_runtime::impl::install_timing timing =
         pimpl->install_pending(state, pending, window_mode);
     pimpl->install_ns.fetch_add(timing.wall_ns, std::memory_order_relaxed);
+    if (predict_prefill) {
+        pimpl->prefetch_next(layer + 1, n_rows, free_for_next, lookahead_pred);
+    }
 
     if (!pending.empty()) {
         // 仅统计，不影响读取路径。按层取增量，避免 cur 累计后重复计数。
@@ -2782,7 +3458,7 @@ void llama_moe_slot_runtime::process(
             std::vector<int32_t> used;
             used.reserve(32);
             for (int32_t e = 0; e < pimpl->n_expert; ++e) {
-                if (requested[e]) {
+                if (request_index[e] >= 0) {
                     used.push_back(e);
                 }
             }
@@ -2795,7 +3471,7 @@ void llama_moe_slot_runtime::process(
 
     const int n_tokens = (int) expert_ids->ne[1];
     const int n_used = (int) expert_ids->ne[0];
-    const int n_miss = (int) pending.size();
+    const int n_miss = timing.n;
     const int n_hit = n_unique - n_miss;
 
     // ubatch 级的记账与阶段判定都以**第一个 MoE 层**为起点，不是 layer 0：
@@ -2876,6 +3552,30 @@ void llama_moe_slot_runtime::process(
         pimpl->write_i32_ids(slot_ids, slots);
         pimpl->writeids_ns.fetch_add(now_ns() - t0, std::memory_order_relaxed);
     }
+
+    // Optional eager deferred read for diagnostics.
+    if (!pimpl->deferred[(size_t) layer].empty()) {
+        static const bool eager = [] {
+            const char * e = std::getenv("LLAMA_MOE_PREFILL_DEFER_EAGER");
+            return e && *e && *e != '0';
+        }();
+        if (eager) {
+            auto & dlist = pimpl->deferred[(size_t) layer];
+            for (const auto & d : dlist) {
+                pimpl->read_expert_directv(state, d.expert, d.slot, window_mode);
+            }
+            for (const auto & d : dlist) {
+                state.slot_to_expert[(size_t) d.slot] = d.expert;
+                state.expert_to_slot[(size_t) d.expert] = d.slot;
+            }
+            dlist.clear();
+        }
+    }
+
+    // Prefetch the next layers while the GPU processes this one; depth must stay below pf_k.
+    if (pimpl->pf_enabled && !window_mode && n_tokens_ub >= 8) {
+        pimpl->pf_arm(layer + 1, layer + pimpl->pf_k);
+    }
 }
 
 /// A2 的 phase B：把 phase A 里被延后的缺失专家读进来，并发布到窗口。
@@ -2899,8 +3599,10 @@ void llama_moe_slot_runtime::process_deferred(int layer) {
         return;
     }
 
+    // Select the tensor group from the recorded phase.
+    const bool window_mode = pimpl->was_window;
     for (const auto & d : list) {
-        pimpl->read_expert_directv(st, d.expert, d.slot, true);
+        pimpl->read_expert_directv(st, d.expert, d.slot, window_mode);
     }
     {
         std::lock_guard<std::mutex> lk(st.mutex);
