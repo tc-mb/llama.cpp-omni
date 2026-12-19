@@ -3256,6 +3256,13 @@ struct ggml_tensor * ggml_mul_mat(
     return result;
 }
 
+void ggml_mul_mat_set_f16_tiles(struct ggml_tensor * op, struct ggml_tensor * tiles) {
+    GGML_ASSERT(op->op == GGML_OP_MUL_MAT && op->src[0]->type == GGML_TYPE_F32 && ggml_is_matrix(op->src[0]));
+    GGML_ASSERT(tiles->type == GGML_TYPE_F16 && ggml_is_contiguous(tiles));
+    GGML_ASSERT(tiles->ne[0]*tiles->ne[2] == op->src[0]->ne[0] && tiles->ne[1]*tiles->ne[3] == op->src[0]->ne[1]);
+    op->src[2] = tiles;
+}
+
 void ggml_mul_mat_set_prec(
         struct ggml_tensor * a,
         enum ggml_prec       prec) {
