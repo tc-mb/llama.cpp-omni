@@ -194,6 +194,19 @@ int main(int argc, char ** argv) {
             return;
         }
 
+        // Vision encoder backend: "metal" (default) or "coreml" (ANE).
+        {
+            std::string vision_backend = data.value("vision_backend", std::string("metal"));
+            if (vision_backend == "coreml") {
+                std::string vpm_dir = params.vpm_model.substr(0, params.vpm_model.find_last_of('/'));
+                std::string vision_coreml = data.value("vision_coreml_model_path",
+                                                        vpm_dir + "/coreml_minicpmo45_vit_all_f16.mlmodelc");
+                params.vision_coreml_model_path = vision_coreml;
+            } else {
+                params.vision_coreml_model_path = "";
+            }
+        }
+
         if (!check_file("LLM",    params.model.path) ||
             !check_file("vision", params.vpm_model)  ||
             !check_file("audio",  params.apm_model)  ||

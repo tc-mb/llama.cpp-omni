@@ -208,6 +208,40 @@ inline std::string omni_resolve_model_file(const std::string & dir, const std::s
 #endif
 }
 
+// Find the CoreML vision encoder shipped beside a model bundle, trying canonical
+// O5/O4.5 names first and falling back to any *.mlmodelc in the directory.
+inline std::string omni_resolve_vision_coreml(const std::string & dir) {
+    for (const char * name : { "coreml_minicpmo5_vit_f16_44x24.mlmodelc",
+                               "coreml_minicpmo5_vit_f16_28x36.mlmodelc",
+                               "coreml_minicpmo5_vit_f16.mlmodelc",
+                               "coreml_minicpmo45_vit_all_f16.mlmodelc" }) {
+        const std::string path = dir + "/" + name;
+        if (FILE * f = fopen(path.c_str(), "rb")) {
+            fclose(f);
+            return path;
+        }
+    }
+#if defined(__unix__) || (defined(__APPLE__) && defined(__MACH__))
+    std::string best;
+    if (DIR * d = opendir(dir.c_str())) {
+        while (struct dirent * ent = readdir(d)) {
+            const std::string name = ent->d_name;
+            if (name.size() < 10 || name.compare(name.size() - 10, 10, ".mlmodelc") != 0) {
+                continue;
+            }
+            if (best.empty() || name < best) {
+                best = name;
+            }
+        }
+        closedir(d);
+    }
+    if (!best.empty()) {
+        return dir + "/" + best;
+    }
+#endif
+    return dir + "/coreml_minicpmo45_vit_all_f16.mlmodelc";
+}
+
 struct omni_context {
     omni::OmniVersion version = omni::OmniVersion::O45;
 
