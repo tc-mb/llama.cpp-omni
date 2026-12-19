@@ -1403,6 +1403,10 @@ struct ggml_backend_cuda_context {
     cublasHandle_t cublas_handles[GGML_CUDA_MAX_DEVICES] = {nullptr};
 
     int curr_stream_no = 0;
+    // Per-call bypass for eager final steps.
+    bool disable_graphs = false;
+    uint64_t graph_captures = 0;
+    uint64_t graph_replays = 0;
 
 #ifdef USE_CUDA_GRAPH
     // Map from first_node_ptr to cuda_graph - allows multiple graphs per context
@@ -1437,6 +1441,9 @@ struct ggml_backend_cuda_context {
     // Check if any CUDA graph is enabled for this context (used by kernels that need to know
     // if graphs are in use without having access to the specific graph key)
     bool any_cuda_graph_enabled() const {
+        if (disable_graphs) {
+            return false;
+        }
         for (const auto & [key, graph] : cuda_graphs) {
             if (graph && graph->is_enabled()) {
                 return true;
@@ -1583,4 +1590,3 @@ static __inline__ void ggml_cuda_kernel_launch(Kernel kernel, const ggml_cuda_ke
     kernel<<<launch_params.block_nums, launch_params.block_dims, launch_params.shmem, launch_params.stream>>>(std::forward<Args>(args)... );
     CUDA_CHECK(cudaGetLastError());
 }
-
