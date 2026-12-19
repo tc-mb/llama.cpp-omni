@@ -10357,6 +10357,25 @@ static bool duplex_do_prefill_one_fused(omni_context * ctx_omni, common_params *
         "[prof] llm prefill (fused) n_past=%d->%d tokens=%d ms=%.1f\n",
         n_past_0, ctx_omni->n_past,
         ctx_omni->n_past - n_past_0, ms);
+    // Optional logits fingerprint for bitwise A/B checks.
+    if (const char * h = std::getenv("OMNI_LOGIT_FINGERPRINT"); h && *h && *h != '0') {
+        const float * lg = llama_get_logits_ith(ctx_omni->ctx_llama, -1);
+        if (lg) {
+            const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(
+                llama_get_model(ctx_omni->ctx_llama)));
+            double sum = 0.0, wsum = 0.0;
+            int amax = 0;
+            float vmax = -INFINITY;
+            for (int i = 0; i < n_vocab; ++i) {
+                sum  += (double) lg[i];
+                wsum += (double) lg[i] * (double) (i + 1);
+                if (lg[i] > vmax) { vmax = lg[i]; amax = i; }
+            }
+            fprintf(stderr, "[logit-fp] n=%d argmax=%d max=%.6f sum=%.6f wsum=%.6f\n",
+                    n_vocab, amax, (double) vmax, sum, wsum);
+            fflush(stderr);
+        }
+    }
     return true;
 }
 
