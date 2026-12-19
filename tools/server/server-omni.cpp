@@ -68,13 +68,13 @@ static bool ensure_omni_model_paths_from_llm(common_params & params) {
         return false;
     }
     if (params.vpm_model.empty()) {
-        params.vpm_model = root + "/vision/MiniCPM-o-4_5-vision-F16.gguf";
+        params.vpm_model = omni_resolve_model_file(root + "/vision", "MiniCPM-o-4_5-vision-F16.gguf", /*want_projector=*/false);
     }
     if (params.apm_model.empty()) {
-        params.apm_model = root + "/audio/MiniCPM-o-4_5-audio-F16.gguf";
+        params.apm_model = omni_resolve_model_file(root + "/audio", "MiniCPM-o-4_5-audio-F16.gguf", /*want_projector=*/false);
     }
     if (params.tts_model.empty()) {
-        params.tts_model = root + "/tts/MiniCPM-o-4_5-tts-F16.gguf";
+        params.tts_model = omni_resolve_model_file(root + "/tts", "MiniCPM-o-4_5-tts-F16.gguf", /*want_projector=*/false);
     }
     if (params.tts_bin_dir.empty()) {
         params.tts_bin_dir = root + "/tts";
@@ -362,6 +362,7 @@ int main(int argc, char ** argv) {
                 // send done
                 static const std::string ev_done = "data: [DONE]\n\n";
                 sink.write(ev_done.data(), ev_done.size());
+                sink.done();
                 return true;
             });
     });
@@ -413,7 +414,7 @@ int main(int argc, char ** argv) {
             std::lock_guard<std::mutex> octx_lock(state.octx_mutex);
             auto * closing = state.session_mgr.get(session_id);
             if (closing && closing->octx) {
-                closing->octx->break_event = true;
+                omni_abort_audio(closing->octx);
                 {
                     std::lock_guard<std::mutex> lk(closing->octx->text_mtx);
                     closing->octx->text_queue.clear();

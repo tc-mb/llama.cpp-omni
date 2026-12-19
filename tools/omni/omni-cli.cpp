@@ -65,6 +65,7 @@ static void show_usage(const char * prog_name) {
         "  -ngl <n>            Number of GPU layers (default: 99)\n"
         "  --no-tts            Disable TTS output\n"
         "  --omni              Enable omni mode (audio + vision, media_type=2)\n"
+        "  --o5                Force the MiniCPM-o 5 pipeline (auto-detected by default)\n"
         "  --vision-backend <mode>  Vision compute backend: 'metal' (default), 'coreml' (ANE) or 'trt' (TensorRT)\n"
         "  --vision-coreml <path>   Path to CoreML model (.mlmodelc), required when backend=coreml\n"
         "  --vision-trt <path>      Path to TensorRT vision engine (.plan). Use 'auto' or leave empty with\n"
@@ -157,10 +158,10 @@ static OmniModelPaths resolve_model_paths(const std::string & llm_path) {
     paths.base_dir = get_parent_dir(llm_path);
     
     // 自动推断其他模型路径
-    paths.vision = paths.base_dir + "/vision/MiniCPM-o-4_5-vision-F16.gguf";
-    paths.audio = paths.base_dir + "/audio/MiniCPM-o-4_5-audio-F16.gguf";
-    paths.tts = paths.base_dir + "/tts/MiniCPM-o-4_5-tts-F16.gguf";
-    paths.projector = paths.base_dir + "/tts/MiniCPM-o-4_5-projector-F16.gguf";
+    paths.vision = omni_resolve_model_file(paths.base_dir + "/vision", "MiniCPM-o-4_5-vision-F16.gguf", /*want_projector=*/false);
+    paths.audio = omni_resolve_model_file(paths.base_dir + "/audio", "MiniCPM-o-4_5-audio-F16.gguf", /*want_projector=*/false);
+    paths.tts = omni_resolve_model_file(paths.base_dir + "/tts", "MiniCPM-o-4_5-tts-F16.gguf", /*want_projector=*/false);
+    paths.projector = omni_resolve_model_file(paths.base_dir + "/tts", "MiniCPM-o-4_5-projector-F16.gguf", /*want_projector=*/true);
     paths.vision_coreml = paths.base_dir + "/vision/coreml_minicpmo45_vit_all_f16.mlmodelc";
     
     return paths;
@@ -239,6 +240,7 @@ int main(int argc, char ** argv) {
     bool use_tts = true;
     bool run_test = false;
     bool vision_batch_encode = false;  // 多 slice 批量编码优化（默认关闭）
+    bool o5_mode = false;
     std::string test_audio_prefix;
     int test_count = 0;
     
@@ -279,6 +281,9 @@ int main(int argc, char ** argv) {
         }
         else if (arg == "--omni") {
             media_type = 2;
+        }
+        else if (arg == "--o5") {
+            o5_mode = true;
         }
         else if (arg == "--vision-backend" && i + 1 < argc) {
             vision_backend = argv[++i];
@@ -460,7 +465,10 @@ int main(int argc, char ** argv) {
     }
     
     // 🔧 Token2Wav 使用 GPU（Metal），已用 ggml_add+ggml_repeat 替代不支持的 ggml_add1
-    auto ctx_omni = omni_init(&params, media_type, use_tts, tts_bin_dir, -1, "gpu:0");
+    auto ctx_omni = omni_init(&params, media_type, use_tts, tts_bin_dir, -1, "gpu:0",
+                              /*duplex_mode*/ false, /*existing_model*/ nullptr, /*existing_ctx*/ nullptr,
+                              "./tools/omni/output",
+                              /*version_request*/ o5_mode ? omni::OmniVersion::O5 : omni::OmniVersion::Auto);
     if (ctx_omni == nullptr) {
         fprintf(stderr, "Error: Failed to initialize omni context\n");
         return 1;

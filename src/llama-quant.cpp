@@ -1263,7 +1263,10 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
             }
         }
 
-        std::string layout = "{\"layout\":\"expert_major_packed\",\"layers\":[";
+        std::string layout = format(
+                "{\"layout\":\"expert_major_packed\",\"alignment\":%zu,"
+                "\"defaults\":{\"n_expert_used\":%lld},\"layers\":[",
+                align, (long long) n_expert_used);
         bool first_layer = true;
 
         for (auto & plan_it : les_plan) {
@@ -1350,6 +1353,11 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
         layout += "]}";
 
         gguf_set_val_u32(ctx_outs[0].get(), "les.moe.version", 1);
+        gguf_set_val_str(ctx_outs[0].get(), "les.moe.pipeline", "LES1.0");
+        {
+            static const char * requires[] = { "moe.expert_major_packed_v1" };
+            gguf_set_arr_str(ctx_outs[0].get(), "les.moe.requires", requires, 1);
+        }
         gguf_set_val_str(ctx_outs[0].get(), "les.moe.layout", layout.c_str());
 
         LLAMA_LOG_INFO("%s: LES: %zu expert regions, %zu bytes of layout metadata\\n",
