@@ -50,7 +50,11 @@ int main(int argc, char ** argv) {
     const int n_tokens  = clip_coreml_output_tokens(model);
     std::vector<float> out((size_t) n_tokens * 2048, 0.0f);
 
-    if (clip_coreml_encode(model, img.data(), nx, ny, out.data()) != 0) {
+    const int capacity = clip_coreml_patch_capacity(model);
+    const int pos_dim  = clip_coreml_pos_dim(model);
+    std::vector<float> pos((size_t) capacity * (size_t) pos_dim, 0.0f);
+
+    if (clip_coreml_encode(model, img.data(), nx, ny, pos.data(), out.data()) != 0) {
         fprintf(stderr, "FAIL encode\n");
         clip_coreml_closeModel(model);
         return 1;

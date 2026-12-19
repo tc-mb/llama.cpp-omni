@@ -4319,6 +4319,7 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
         const char * vision_path = ctx_omni->params->vpm_model.c_str();
         print_with_timestamp("=== omni_init: loading VPM from %s (before: rss check)\n", vision_path);
         std::fflush(stdout);
+        const std::string & coreml_path = ctx_omni->params->vision_coreml_model_path;
         {
 #if defined(__APPLE__) && TARGET_OS_IPHONE
             struct task_vm_info info;
@@ -4332,7 +4333,12 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
             std::fflush(stdout);
 #endif
         }
-        auto * ctx_vision = vision_init(vision_path, vision_context_params{true, GGML_LOG_LEVEL_INFO, nullptr});
+        auto * ctx_vision = vision_init(vision_path, vision_context_params{
+            true, GGML_LOG_LEVEL_INFO,
+            coreml_path.empty() ? nullptr : coreml_path.c_str(),
+            0 });
+        print_with_timestamp("=== omni_init: VPM loaded ctx=%p\n", (void *) ctx_vision);
+        std::fflush(stdout);
         ctx_omni->ctx_vision = ctx_vision;
 
         // 🔧 [batch encode 开关] 由 common_params 控制（默认关闭）
@@ -4340,16 +4346,12 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
             vision_set_batch_encode(ctx_vision, ctx_omni->params->vpm_batch_encode);
         }
 
-        // Set CoreML model path if available (for vision ANE acceleration)
-        // Note: .mlmodelc is a directory, not a file, so use stat instead of ifstream
-        if (ctx_vision && !ctx_omni->params->vision_coreml_model_path.empty()) {
-            struct stat coreml_stat;
-            if (stat(ctx_omni->params->vision_coreml_model_path.c_str(), &coreml_stat) == 0) {
-                vision_set_coreml_model_path(ctx_vision, ctx_omni->params->vision_coreml_model_path.c_str());
-                LOG_INF("Vision CoreML model path set to: %s\n", ctx_omni->params->vision_coreml_model_path.c_str());
-            } else {
-                LOG_WRN("Vision CoreML model path does not exist: %s, skipping ANE\n", ctx_omni->params->vision_coreml_model_path.c_str());
-            }
+        if (ctx_vision && vision_coreml_active(ctx_vision)) {
+            LOG_INF("Vision CoreML encoder in use: %s\n",
+                    ctx_omni->params->vision_coreml_model_path.c_str());
+        } else if (ctx_vision && !ctx_omni->params->vision_coreml_model_path.empty()) {
+            LOG_WRN("Vision CoreML encoder not used (%s); vision runs on ggml\n",
+                    ctx_omni->params->vision_coreml_model_path.c_str());
         }
 
         // Set TRT engine path if available (for vision TRT acceleration)

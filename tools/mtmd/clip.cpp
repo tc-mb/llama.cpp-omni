@@ -3077,9 +3077,14 @@ struct clip_init_result clip_init(const char * fname, struct clip_context_params
             // The encoder is only meaningful for the projector it was exported for;
             // loading it against another one would produce plausible-looking numbers
             // from the wrong network, so the projection type is checked here.
+            // MiniCPM-o 5 shares the 4.6/4.7 ViT layout; patch capacity and output
+            // width are checked below.
+            const bool coreml_proj_ok =
+                ctx_vision->model.proj_type == PROJECTOR_TYPE_MINICPMV4_7 ||
+                ctx_vision->model.proj_type == PROJECTOR_TYPE_MINICPMV4_6 ||
+                ctx_vision->model.proj_type == PROJECTOR_TYPE_MINICPMO5;
             if (ctx_params.coreml_model_path && ctx_params.coreml_model_path[0] != '\0' &&
-                    (ctx_vision->model.proj_type == PROJECTOR_TYPE_MINICPMV4_7 ||
-                     ctx_vision->model.proj_type == PROJECTOR_TYPE_MINICPMO5)) {
+                    coreml_proj_ok) {
                 ctx_vision->coreml_model = clip_coreml_loadModel_units(
                     ctx_params.coreml_model_path, ctx_params.coreml_compute_units);
                 if (ctx_vision->coreml_model) {

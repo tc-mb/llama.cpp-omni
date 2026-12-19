@@ -266,6 +266,23 @@ set_target_properties  (${TARGET_DUPLEX_TEST} PROPERTIES OUTPUT_NAME llama-omni-
 target_link_libraries  (${TARGET_DUPLEX_TEST} PRIVATE llama-common omni Threads::Threads)
 target_compile_features(${TARGET_DUPLEX_TEST} PRIVATE cxx_std_17)
 
+# Vision A/B: ggml tower vs CoreML/ANE encoder on identical pixels.
+if(ENABLE_COREML)
+    set(TARGET_VISION_AB llama-omni-test-vision-ab)
+    add_executable         (${TARGET_VISION_AB} test/test-vision-ab.cpp)
+    set_target_properties  (${TARGET_VISION_AB} PROPERTIES OUTPUT_NAME llama-omni-test-vision-ab)
+    target_link_libraries  (${TARGET_VISION_AB} PRIVATE omni mtmd Threads::Threads)
+    target_include_directories(${TARGET_VISION_AB} PRIVATE ../mtmd)
+    target_compile_features(${TARGET_VISION_AB} PRIVATE cxx_std_17)
+endif()
+
+if (LLAMA_BUILD_TESTS)
+    add_executable(test-vision-window test/test_vision_window.cpp)
+    target_link_libraries(test-vision-window PRIVATE ggml)
+    target_compile_features(test-vision-window PRIVATE cxx_std_17)
+    add_test(NAME vision-window-attention COMMAND test-vision-window)
+endif()
+
 # 双工可行性 profiling（低侵入：仅复用 omni API + audio_output_cb 钩子）
 set(TARGET_DUPLEX_PERF llama-omni-perf-duplex)
 add_executable         (${TARGET_DUPLEX_PERF} perf/perf-duplex.cpp)

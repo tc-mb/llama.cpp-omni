@@ -19,6 +19,10 @@ struct vision_image_u8 {
     int nx;
     int ny;
 
+    // Original size before any fixed-strip normalization.
+    int src_nx = 0;
+    int src_ny = 0;
+
     std::vector<uint8_t> buf;
 };
 
@@ -29,6 +33,10 @@ struct vision_image_u8 {
 struct vision_image_f32 {
     int nx;
     int ny;
+
+    // Original size before fixed-strip normalization.
+    int src_nx = 0;
+    int src_ny = 0;
 
     std::vector<float> buf;
 };
@@ -75,6 +83,8 @@ struct vision_context_params {
     bool use_gpu;
     enum ggml_log_level verbosity;
     const char * coreml_model_path; // path to CoreML model (.mlmodelc) for ANE acceleration
+    // 0 = CPU+ANE, 1 = CPU+GPU, 2 = CoreML auto.
+    int coreml_compute_units = 0;
 };
 
 
@@ -85,6 +95,17 @@ struct vision_context_params {
 // vision layers
 struct vision_ctx * vision_init(const char * fname, struct vision_context_params ctx_params);
 void vision_free(struct vision_ctx * ctx);
+
+// Preload the CoreML encoder before the LLM is loaded; vision_init takes ownership.
+bool vision_coreml_preload(const char * modelc_path);
+extern void * g_preloaded_encoder;
+
+// True when the CoreML encoder replaces the ggml vision tower.
+bool vision_coreml_active(const struct vision_ctx * ctx);
+
+// Force preprocessing to a fixed patch grid (A/B tests).
+void vision_set_fixed_grid(struct vision_ctx * ctx, int n);
+void vision_set_fixed_grid_2d(struct vision_ctx * ctx, int gw, int gh);
 
 // vision processor
 void vision_image_u8_free(struct vision_image_u8  * img);
