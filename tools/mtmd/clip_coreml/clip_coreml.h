@@ -86,6 +86,7 @@ void clip_coreml_closeModel(const void * model);
 /// model on the Neural Engine: measured on the full tower, 105 ms on the accelerator with
 /// the rows supplied against 177 ms when the model gathered them — worse than the 122 ms the
 /// same graph takes on the CPU alone. The upload costs nothing measurable.
+/// `pos` may be NULL when `clip_coreml_pos_dim()` is 0.
 int clip_coreml_encode(const void * model, const float * buf, int nx, int ny,
                        const float * pos, float * vec);
 
@@ -93,6 +94,14 @@ int clip_coreml_encode(const void * model, const float * buf, int nx, int ny,
 /// Lets the caller decide whether the image fits before paying for a padded run.
 int clip_coreml_patch_capacity(const void * model);
 int clip_coreml_output_tokens(const void * model);
+
+/// Patch grid (columns, rows) the encoder was exported for; 0 when unknown.
+int clip_coreml_grid(const void * model, int * grid_w, int * grid_h);
+int clip_coreml_read_grid(const char * path, int * grid_w, int * grid_h);
+
+/// Read model shapes from metadata.json without loading the model.
+int clip_coreml_read_shapes(const char * path, int * patch, int * patches,
+                            int * tokens, int * embed, int * pos_dim);
 
 /// Width of the embedding the model emits. Must match the projector's, or the caller's
 /// output buffer is the wrong size.

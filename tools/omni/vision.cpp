@@ -1,5 +1,13 @@
 #include "omni-impl.h"
 #include "vision.h"
+#include "vision-attention.h"
+#include "vision-window.h"
+
+// Preloaded CoreML encoder handle; defined here so both omni_init and vision_init see it.
+void * g_preloaded_encoder = nullptr;
+
+// vtrace writes to stderr and OMNI_TRACE_FILE when set.
+static void vtrace(const char * fmt, ...) __attribute__((format(printf, 1, 2)));
 
 #include "ggml.h"
 #include "ggml-cpp.h"
@@ -10,6 +18,10 @@
 
 #if defined(ENABLE_COREML)
 #include "coreml/omni_coreml.h"
+#if defined(ENABLE_COREML)
+#include "clip_coreml/clip_coreml.h"
+#include <chrono>
+#endif
 #endif
 
 #if defined(ENABLE_TRT_VISION)
@@ -23,6 +35,7 @@
 #include <cstring>
 #include <deque>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -90,7 +103,7 @@ struct vision_hparams {
     int minicpmv_version = 0;
     int32_t minicpmv_query_num = 0;         // MiniCPM-V query number
     int minicpmv_max_slice_nums = 0;
-    int32_t insert_layer_id = 0;            // MiniCPM-o 4.6 ViT merger insertion layer
+    int32_t insert_layer_id = 0;            // MiniCPM-o 5 ViT merger insertion layer
 };
 
 struct vision_layer {
@@ -175,7 +188,7 @@ struct vision_model {
     ggml_tensor * mm_model_ln_post_w = nullptr;
     ggml_tensor * mm_model_ln_post_b = nullptr;
 
-    // MiniCPM-o 4.6 ViT merger (ported from MiniCPM-V 4.6 vision tower)
+    // MiniCPM-o 5 ViT merger (ported from the MiniCPM-V 4.6 vision tower)
     ggml_tensor * vit_merger_ln1_w     = nullptr;
     ggml_tensor * vit_merger_ln1_b     = nullptr;
     ggml_tensor * vit_merger_attn_q_w  = nullptr;
@@ -223,6 +236,29 @@ struct vision_ctx {
     // CoreML / ANE model path
     std::string coreml_model_path;
 
+    // CoreML encoder handle; when set the ggml tower weights and graph buffers are skipped.
+    void * coreml_model = nullptr;
+
+    // Fixed strip capacity in patches (not grid edge).
+    int coreml_fixed_grid = 0;   // patch count
+
+    // Encoder shapes read from metadata.json; model loads lazily on first encode.
+    int coreml_capacity = 0;   // patches
+    int coreml_tokens   = 0;
+    int coreml_embed    = 0;
+    int coreml_pos_dim  = 0;
+    // 0 = CPU+ANE, 1 = CPU+GPU, 2 = CoreML auto.
+    int coreml_units    = 0;
+    // Exported patch grid (columns x rows); 0 means ggml path.
+    int coreml_grid_w   = 0;
+    int coreml_grid_h   = 0;
+    bool coreml_deferred = false;
+
+    // Host copy of the learned position table.
+    std::vector<float> pos_table;   // [nps * nps * dim]
+    int pos_table_nps = 0;          // bucket table side
+    int pos_table_dim = 0;          // ViT width
+
     // TensorRT engine path
     std::string trt_engine_path;
 
@@ -234,10 +270,12 @@ struct vision_ctx {
 
     vision_ctx(vision_context_params & ctx_params) {
         debug_graph = std::getenv("Omni_DEBUG_GRAPH") != nullptr;
+        fprintf(stderr, "[trace] ctx: cpu backend init\n"); fflush(stderr);
         backend_cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
         if (!backend_cpu) {
             throw std::runtime_error("failed to initialize CPU backend");
         }
+        fprintf(stderr, "[trace] ctx: cpu backend ok\n"); fflush(stderr);
         if (ctx_params.use_gpu) {
             auto backend_name = std::getenv("Omni_BACKEND_DEVICE");
             if (backend_name != nullptr) {
@@ -258,15 +296,21 @@ struct vision_ctx {
             backend_buft.push_back(ggml_backend_get_default_buffer_type(backend));
         } else {
             backend = backend_cpu;
-            LOG_INF("%s: vision using CPU backend\n", __func__);
+            fprintf(stderr, "[trace] ctx: using cpu backend\n"); fflush(stderr);
         }
 
+        fprintf(stderr, "[trace] ctx: pushing backends\n"); fflush(stderr);
         backend_ptrs.push_back(backend_cpu);
         backend_buft.push_back(ggml_backend_get_default_buffer_type(backend_cpu));
+        fprintf(stderr, "[trace] ctx: backends pushed\n"); fflush(stderr);
 
-        sched.reset(
-            ggml_backend_sched_new(backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(), 8192, false, true)
-        );
+        // No graph scheduler is needed when the CoreML encoder handles the tower.
+        if (!ctx_params.coreml_model_path || !ctx_params.coreml_model_path[0]) {
+            sched.reset(
+                ggml_backend_sched_new(backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(), 8192, false, true)
+            );
+        }
+        fprintf(stderr, "[trace] ctx: constructor done\n"); fflush(stderr);
     }
 
     ~vision_ctx() {
@@ -425,12 +469,12 @@ struct vision_graph {
         return gf;
     }
 
-    // ViT graph for MiniCPM-o 4.6: SigLIP-style ViT with an inserted window-attention
+    // ViT graph for MiniCPM-o 5: SigLIP-style ViT with an inserted window-attention
     // merger (2x2 spatial downsample) at hparams.insert_layer_id, followed by the
     // remaining ViT layers on the downsampled tokens and a final 2x2 downsample
     // merger that projects into the LLM embedding space.
     // Structure originally introduced in MiniCPM-V 4.6 (PROJECTOR_TYPE_MINICPMV4_6
-    // in upstream llama.cpp / tools/mtmd); reused here for MiniCPM-o 4.6.
+    // in upstream llama.cpp / tools/mtmd); reused here for MiniCPM-o 5.
     ggml_cgraph * build_minicpm_o_5() {
         GGML_ASSERT(n_patches_x % 4 == 0 && n_patches_y % 4 == 0);
         const int insert_lid = hparams.insert_layer_id;
@@ -461,7 +505,10 @@ struct vision_graph {
         //       (see llama.cpp tools/mtmd/models/minicpmv.cpp::clip_graph_minicpmv4_6::build)
         ggml_tensor * vit_merger_window_idx     = add_i32_input("vit_merger_window_idx", n_pos);
         ggml_tensor * vit_merger_inv_window_idx = add_i32_input("vit_merger_inv_window_idx", n_pos);
-        ggml_tensor * vit_merger_window_mask    = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_pos, n_pos);
+        const auto reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(ctx->backend));
+        const int64_t mask_span = reg == ggml_backend_reg_by_name("MTL") ?
+                omni::vision_window::mask_span(n_pos, d_head, batch_size) : n_pos;
+        ggml_tensor * vit_merger_window_mask = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, mask_span, mask_span);
         ggml_set_name(vit_merger_window_mask, "vit_merger_window_mask");
         ggml_set_input(vit_merger_window_mask);
 
@@ -1027,6 +1074,17 @@ private:
         ggml_build_forward_expand(gf, k_cur);
         ggml_build_forward_expand(gf, v_cur);
 
+        const int64_t n_tokens = q_cur->ne[2];
+        const int64_t n_batch = q_cur->ne[3];
+        if (kq_mask && kq_mask->ne[0] < k_cur->ne[2]) {
+            // The merger has already put each four-token window in contiguous order.
+            // Batched blocks omit only interactions excluded by its diagonal mask.
+            const int64_t span = kq_mask->ne[0];
+            q_cur = omni::vision_window::split_heads(ctx0, q_cur, span);
+            k_cur = omni::vision_window::split_heads(ctx0, k_cur, span);
+            v_cur = omni::vision_window::split_heads(ctx0, v_cur, span);
+        }
+
         ggml_tensor * q = ggml_permute(ctx0, q_cur, 0, 2, 1, 3);
         //cb(q, "q", il);
 
@@ -1039,20 +1097,15 @@ private:
 
         ggml_tensor * cur;
 
-        // TODO @ngxson : support flash attention
-        {
-            const auto n_tokens = q->ne[1];
-            const auto n_head   = q->ne[2];
-            const auto n_batch  = q->ne[3];
-            // const auto n_kv     = k->ne[1]; // for flash attention
-
-            ggml_tensor * kq = ggml_mul_mat(ctx0, k, q);
-            // F32 may not needed for vision encoders?
-            // ggml_mul_mat_set_prec(kq, GGML_PREC_F32);
-
-            kq = ggml_soft_max_ext(ctx0, kq, kq_mask, kq_scale, 0.0f);
-
-            ggml_tensor * kqv = ggml_mul_mat(ctx0, v, kq);
+        const int64_t n_head = q->ne[2];
+        const bool groupable = is_minicpm_o_5(model) && !kq_mask && n_batch == 1 &&
+                ggml_nbytes(q) <= INT32_MAX &&
+                ggml_backend_dev_backend_reg(ggml_backend_get_device(ctx->backend)) == ggml_backend_reg_by_name("MTL");
+        const int64_t group = groupable ? omni::vision_attention::heads_per_group(n_tokens, n_head) : n_head;
+        if (group < n_head) {
+            cur = omni::vision_attention::grouped_context(ctx0, q, k, v, kq_scale, group);
+        } else {
+            auto * kqv = omni::vision_attention::context(ctx0, q, k, v, kq_mask, kq_scale);
             cur = ggml_permute(ctx0, kqv, 0, 2, 1, 3);
             if (n_batch > 1) {
                 cur = ggml_cont(ctx0, cur);
@@ -1112,7 +1165,14 @@ struct vision_model_loader {
     bool has_vision = false;
     bool has_audio  = false;
 
-    vision_model_loader(const char * fname) : fname(fname) {
+    // Skip metadata printing and tensor listing in light mode.
+    bool light_ = false;
+
+    // Tensor prefixes covered by CoreML; keep position_embd for host lookups.
+    std::string skip_prefix;
+    std::vector<std::string> keep_despite_prefix = {"v.position_embd"};
+
+    vision_model_loader(const char * fname, bool light = false) : fname(fname), light_(light) {
         struct ggml_context * meta = nullptr;
 
         struct gguf_init_params params = {
@@ -1121,16 +1181,22 @@ struct vision_model_loader {
         };
 
         ctx_gguf = gguf_context_ptr(gguf_init_from_file(fname, params));
+        fprintf(stderr, "[trace] gguf opened: %p\n", (void*) ctx_gguf.get()); fflush(stderr);
         if (!ctx_gguf.get()) {
             throw std::runtime_error(string_format("%s: failed to load vision model from %s. Does this file exist?\n", __func__, fname));
         }
 
         ctx_meta.reset(meta);
+        fprintf(stderr, "[trace] meta reset\n"); fflush(stderr);
 
         const int n_tensors = gguf_get_n_tensors(ctx_gguf.get());
+        const int n_kv      = (int) gguf_get_n_kv(ctx_gguf.get());
+        fprintf(stderr, "[trace] n_tensors=%d n_kv=%d\n", n_tensors, n_kv); fflush(stderr);
 
         // print gguf info
-        {
+        //
+        // Light mode skips the gguf metadata dump.
+        if (!light_) {
             std::string name;
             get_string(KEY_NAME, name, false);
             std::string description;
@@ -1145,18 +1211,24 @@ struct vision_model_loader {
         }
 
         // tensors
-        {
+        if (!light_) {
             for (int i = 0; i < n_tensors; ++i) {
                 const char * name = gguf_get_tensor_name(ctx_gguf.get(), i);
                 const size_t offset = gguf_get_tensor_offset(ctx_gguf.get(), i);
                 enum ggml_type type = gguf_get_tensor_type(ctx_gguf.get(), i);
                 ggml_tensor * cur = ggml_get_tensor(meta, name);
+                if (!cur) {
+                    fprintf(stderr, "[trace] tensor %d '%s' has no meta entry\n", i, name);
+                    continue;
+                }
                 size_t tensor_size = ggml_nbytes(cur);
                 model_size += tensor_size;
                 LOG_DBG("%s: tensor[%d]: n_dims = %d, name = %s, tensor_size=%zu, offset=%zu, shape:[%" PRIu64 ", %" PRIu64 ", %" PRIu64 ", %" PRIu64 "], type = %s\n",
                     __func__, i, ggml_n_dims(cur), cur->name, tensor_size, offset, cur->ne[0], cur->ne[1], cur->ne[2], cur->ne[3], ggml_type_name(type));
             }
         }
+        fprintf(stderr, "[trace] loader ready (light=%d) model_size=%.1f MiB\n",
+                (int) light_, model_size / 1048576.0); fflush(stderr);
     }
 
     void load_hparams(vision_model & model) {
@@ -1164,19 +1236,18 @@ struct vision_model_loader {
         std::string log_ffn_op; // for logging
 
         // model type
+        vtrace("[trace] hparams: model type\n");
         std::string model_type;
         {
+            vtrace("[t1] find model_type key\n");
             get_string(KEY_MODEL_TYPE, model_type, false);
-            // if (!model_type.empty()) {
-            //     model.model_type = omni_model_type_from_string(model_type);
-            // } else {
-            //     throw std::runtime_error(string_format("%s: model type not found\n", __func__));
-            // }
-            // TODO: tc
+            vtrace("[t2] model_type='%s'\n", model_type.c_str());
             model.model_type = MiniCPM_o;
 
             std::string proj_type;
+            vtrace("[t3] find proj_type key\n");
             get_string(KEY_PROJ_TYPE, proj_type, false);
+            vtrace("[t4] proj_type='%s'\n", proj_type.c_str());
             // MiniCPM-o 5 reuses the MiniCPM-V 4.6 vision tower.
             if (proj_type == "minicpmo5" || proj_type == "minicpm_o_5" || model_type == "MiniCPM-o-5" ||
                 model_type == "minicpmo5" || proj_type == "minicpmv4_6" || model_type == "MiniCPM-V-4_6" ||
@@ -1188,12 +1259,19 @@ struct vision_model_loader {
         // other hparams
         {
             const char * prefix = "vision";
+            vtrace("[h1] n_embd key='%s'\n", string_format(KEY_N_EMBD, prefix).c_str());
             get_u32(string_format(KEY_N_EMBD,         prefix), hparams.n_embd);
+            vtrace("[h2] n_embd=%d\n", hparams.n_embd);
             get_u32(string_format(KEY_N_HEAD,         prefix), hparams.n_head);
+            vtrace("[h3] n_head=%d\n", hparams.n_head);
             get_u32(string_format(KEY_N_FF,           prefix), hparams.n_ff);
+            vtrace("[h4] n_ff=%d\n", hparams.n_ff);
             get_u32(string_format(KEY_N_BLOCK,        prefix), hparams.n_layer);
+            vtrace("[h5] n_layer=%d\n", hparams.n_layer);
             get_u32(string_format(KEY_PROJ_DIM,       prefix), hparams.projection_dim);
+            vtrace("[h6] proj_dim=%d\n", hparams.projection_dim);
             get_f32(string_format(KEY_LAYER_NORM_EPS, prefix), hparams.eps);
+            vtrace("[h7] eps=%g\n", (double) hparams.eps);
 
             get_u32(KEY_IMAGE_SIZE, hparams.image_size);
             get_u32(KEY_PREPROC_IMAGE_SIZE, hparams.preproc_image_size, false);
@@ -1220,6 +1298,7 @@ struct vision_model_loader {
                 }
             }
             
+            vtrace("[h8] before pinpoints\n");
             // for pinpoints, we need to convert it into a list of resolution candidates
             {
                 std::vector<int> pinpoints;
@@ -1259,14 +1338,23 @@ struct vision_model_loader {
             
             int idx_mean = gguf_find_key(ctx_gguf.get(), KEY_IMAGE_MEAN);
             int idx_std  = gguf_find_key(ctx_gguf.get(), KEY_IMAGE_STD);
-            GGML_ASSERT(idx_mean >= 0 && "image_mean not found");
-            GGML_ASSERT(idx_std >= 0  && "image_std not found");
-            const float * mean_data = (const float *) gguf_get_arr_data(ctx_gguf.get(), idx_mean);
-            const float * std_data  = (const float *) gguf_get_arr_data(ctx_gguf.get(), idx_std);
-            for (int i = 0; i < 3; ++i) {
-                hparams.image_mean[i] = mean_data[i];
-                hparams.image_std[i]  = std_data[i];
+            vtrace("[h8b] idx_mean=%d idx_std=%d key_mean='%s'\n", idx_mean, idx_std, KEY_IMAGE_MEAN);
+            // Fall back to MiniCPM mean/std defaults when the keys are absent.
+            if (idx_mean < 0 || idx_std < 0) {
+                LOG_WRN("%s: image mean/std missing; using 0.5\n", __func__);
+                for (int i = 0; i < 3; ++i) {
+                    hparams.image_mean[i] = 0.5f;
+                    hparams.image_std[i]  = 0.5f;
+                }
+            } else {
+                const float * mean_data = (const float *) gguf_get_arr_data(ctx_gguf.get(), idx_mean);
+                const float * std_data  = (const float *) gguf_get_arr_data(ctx_gguf.get(), idx_std);
+                for (int i = 0; i < 3; ++i) {
+                    hparams.image_mean[i] = mean_data[i];
+                    hparams.image_std[i]  = std_data[i];
+                }
             }
+            vtrace("[h8c] mean/std done\n");
 
             // Load the vision feature layer indices if they are explicitly provided;
             // if multiple vision feature layers are present, the values will be concatenated
@@ -1305,26 +1393,92 @@ struct vision_model_loader {
                     break;
             }
 
-            LOG_INF("%s: model_type:         %d\n", __func__, model.model_type);
-            LOG_INF("%s: n_embd:             %d\n", __func__, hparams.n_embd);
-            LOG_INF("%s: n_head:             %d\n", __func__, hparams.n_head);
-            LOG_INF("%s: n_ff:               %d\n", __func__, hparams.n_ff);
-            LOG_INF("%s: n_layer:            %d\n", __func__, hparams.n_layer);
-            LOG_INF("%s: ffn_op:             %s\n", __func__, log_ffn_op.c_str());
-            LOG_INF("%s: projection_dim:     %d\n", __func__, hparams.projection_dim);
-            
-            LOG_INF("\n--- vision hparams ---\n");
-            LOG_INF("%s: image_size:         %d\n", __func__, hparams.image_size);
-            LOG_INF("%s: patch_size:         %d\n", __func__, hparams.patch_size);
-            LOG_INF("%s: minicpmv_version:   %d\n", __func__, hparams.minicpmv_version);
-            LOG_INF("%s: proj_scale_factor:  %d\n", __func__, hparams.proj_scale_factor);
-            LOG_INF("%s: n_wa_pattern:       %d\n", __func__, hparams.n_wa_pattern);
-            LOG_INF("%s: insert_layer_id:     %d\n", __func__, hparams.insert_layer_id);
-            
-            LOG_INF("\n");
-            LOG_INF("%s: model size:         %.2f MiB\n", __func__, model_size / 1024.0 / 1024.0);
-            LOG_INF("%s: metadata size:      %.2f MiB\n", __func__, ggml_get_mem_size(ctx_meta.get()) / 1024.0 / 1024.0);
+            // Skip hparams logging in light mode.
+            if (!light_) {
+                LOG_INF("%s: model_type:         %d\n", __func__, model.model_type);
+                LOG_INF("%s: n_embd:             %d\n", __func__, hparams.n_embd);
+                LOG_INF("%s: n_head:             %d\n", __func__, hparams.n_head);
+                LOG_INF("%s: n_ff:               %d\n", __func__, hparams.n_ff);
+                LOG_INF("%s: n_layer:            %d\n", __func__, hparams.n_layer);
+                LOG_INF("%s: ffn_op:             %s\n", __func__, log_ffn_op.c_str());
+                LOG_INF("%s: projection_dim:     %d\n", __func__, hparams.projection_dim);
+
+                LOG_INF("\n--- vision hparams ---\n");
+                LOG_INF("%s: image_size:         %d\n", __func__, hparams.image_size);
+                LOG_INF("%s: patch_size:         %d\n", __func__, hparams.patch_size);
+                LOG_INF("%s: minicpmv_version:   %d\n", __func__, hparams.minicpmv_version);
+                LOG_INF("%s: proj_scale_factor:  %d\n", __func__, hparams.proj_scale_factor);
+                LOG_INF("%s: n_wa_pattern:       %d\n", __func__, hparams.n_wa_pattern);
+                LOG_INF("%s: insert_layer_id:     %d\n", __func__, hparams.insert_layer_id);
+                LOG_INF("\n");
+                LOG_INF("%s: model size:         %.2f MiB\n", __func__, model_size / 1024.0 / 1024.0);
+                LOG_INF("%s: metadata size:      %.2f MiB\n", __func__, ggml_get_mem_size(ctx_meta.get()) / 1024.0 / 1024.0);
+            }
+            vtrace("[trace] hparams: done (light=%d n_embd=%d n_layer=%d)\n",
+                   (int) light_, hparams.n_embd, hparams.n_layer);
         }
+    }
+
+    /// Load only the learned position table (used by the CoreML path).
+    void load_position_table(vision_ctx & ctx_vision) {
+        vtrace("[pt] start\n");
+        const int64_t n_tensors = gguf_get_n_tensors(ctx_gguf.get());
+        int64_t idx = -1;
+        for (int64_t i = 0; i < n_tensors; ++i) {
+            if (std::strcmp(gguf_get_tensor_name(ctx_gguf.get(), i), "v.position_embd.weight") == 0) {
+                idx = i;
+                break;
+            }
+        }
+        if (idx < 0) {
+            throw std::runtime_error("vision: v.position_embd.weight not found");
+        }
+
+        const size_t file_off = gguf_get_data_offset(ctx_gguf.get()) + gguf_get_tensor_offset(ctx_gguf.get(), idx);
+        const enum ggml_type type = gguf_get_tensor_type(ctx_gguf.get(), idx);
+        vtrace("[pt] tensor idx=%lld offset=%zu type=%s\n", (long long) idx, file_off, ggml_type_name(type));
+        ggml_tensor * t = ggml_get_tensor(ctx_meta.get(), "v.position_embd.weight");
+        if (!t) {
+            throw std::runtime_error("vision: position table metadata missing");
+        }
+        const int64_t ne0 = t->ne[0];
+        const int64_t ne1 = t->ne[1];
+        // Detect nps*nps as the dimension whose square root is an integer.
+        auto is_square = [](int64_t v) {
+            const int64_t r = (int64_t) std::llround(std::sqrt((double) v));
+            return r > 0 && r * r == v;
+        };
+        int64_t nps = 0, dim = 0;
+        if (is_square(ne1) && !is_square(ne0)) { nps = (int64_t) std::llround(std::sqrt((double) ne1)); dim = ne0; }
+        else if (is_square(ne0))               { nps = (int64_t) std::llround(std::sqrt((double) ne0)); dim = ne1; }
+        else { throw std::runtime_error("vision: position table shape unusable"); }
+
+        const size_t n_total = (size_t) dim * (size_t) nps * (size_t) nps;
+        vtrace("[pt] shape: ne=(%lld,%lld) nps=%lld dim=%lld n_total=%zu (%.1f MiB)\n",
+               (long long) ne0, (long long) ne1, (long long) nps, (long long) dim,
+               n_total, n_total * 2.0 / 1048576.0);
+
+        std::ifstream fin(fname, std::ios::binary);
+        if (!fin) {
+            throw std::runtime_error(string_format("vision: cannot open %s", fname.c_str()));
+        }
+        fin.seekg((std::streamoff) file_off, std::ios::beg);
+
+        ctx_vision.pos_table.assign(n_total, 0.0f);
+        const size_t bytes = ggml_row_size(type, (int64_t) n_total);
+        std::vector<uint8_t> raw(bytes);
+        fin.read((char *) raw.data(), (std::streamsize) bytes);
+        if ((size_t) fin.gcount() != bytes) {
+            throw std::runtime_error("vision: short read on position table");
+        }
+        const auto * traits = ggml_get_type_traits(type);
+        if (!traits || !traits->to_float) {
+            throw std::runtime_error("vision: position table type has no to_float");
+        }
+        traits->to_float(raw.data(), ctx_vision.pos_table.data(), (int64_t) n_total);
+
+        ctx_vision.pos_table_nps = (int) nps;
+        ctx_vision.pos_table_dim = (int) dim;
     }
 
     void load_tensors(vision_ctx & ctx_vision) {
@@ -1353,6 +1507,19 @@ struct vision_model_loader {
 
         // helper function
         auto get_tensor = [&](const std::string & name, bool required = true) {
+            // Tower tensors are intentionally skipped when CoreML is active.
+            if (!skip_prefix.empty() && name.rfind(skip_prefix, 0) == 0) {
+                bool keep = false;
+                for (const auto & k : keep_despite_prefix) {
+                    if (name.rfind(k, 0) == 0) {
+                        keep = true;
+                        break;
+                    }
+                }
+                if (!keep) {
+                    return (ggml_tensor *) nullptr;
+                }
+            }
             ggml_tensor * cur = ggml_get_tensor(ctx_meta.get(), name.c_str());
             if (!cur && required) {
                 throw std::runtime_error(string_format("%s: unable to find tensor %s\n", __func__, name.c_str()));
@@ -1621,18 +1788,280 @@ struct vision_model_loader {
     }
 };
 
+// Build host-side position rows for each strip slot from the real patch grid.
+static const float * coreml_position_rows(vision_ctx * ctx, int capacity, int grid_w, int grid_h) {
+    constexpr size_t kBudgetBytes = 16u * 1024u * 1024u;
+    static thread_local std::deque<std::pair<int, std::vector<float>>> cache;
+    static thread_local size_t cache_bytes = 0;
+
+    if (ctx->pos_table_nps > 0 && !ctx->pos_table.empty()) {
+        // Position table already loaded by init.
+        const int nps = ctx->pos_table_nps;
+        const int dim = ctx->pos_table_dim;
+        const auto & table = ctx->pos_table;
+        std::vector<float> rows((size_t) capacity * dim, 0.0f);
+
+        // Strip order is row-major: slot idx is (y = idx / grid_w, x = idx % grid_w).
+        for (int idx = 0; idx < capacity; ++idx) {
+            const int y = idx / grid_w;
+            const int x = idx % grid_w;
+            if (x >= grid_w || y >= grid_h) {
+                continue;   // slots outside the real grid stay zero
+            }
+            const int bh = (int) std::floor((double) nps * y / grid_h);
+            const int bw = (int) std::floor((double) nps * x / grid_w);
+            std::memcpy(&rows[(size_t) idx * dim],
+                        &table[(size_t) (bh * nps + bw) * dim],
+                        (size_t) dim * sizeof(float));
+        }
+        static thread_local std::deque<std::pair<int, std::vector<float>>> cache2;
+        const int key = (grid_w << 8) | grid_h;
+        for (const auto & e : cache2) {
+            if (e.first == key) {
+                return e.second.data();
+            }
+        }
+        if (cache2.size() > 8) {
+            cache2.pop_front();
+        }
+        cache2.emplace_back(key, std::move(rows));
+        return cache2.back().second.data();
+    }
+
+    if (ctx->model.position_embeddings == nullptr || grid_w <= 0 || grid_h <= 0) {
+        return nullptr;
+    }
+    const int key = (grid_w << 8) | grid_h;
+    for (const auto & entry : cache) {
+        if (entry.first == key) {
+            return entry.second.data();
+        }
+    }
+
+    // Detect nps*nps dimension order by checking which dimension is a perfect square.
+    const int64_t ne0 = ctx->model.position_embeddings->ne[0];
+    const int64_t ne1 = ctx->model.position_embeddings->ne[1];
+    auto is_square = [](int64_t v) {
+        const int64_t r = (int64_t) std::llround(std::sqrt((double) v));
+        return r > 0 && r * r == v;
+    };
+    int64_t nps = 0;
+    int dim = 0;
+    if (is_square(ne1) && !is_square(ne0)) {
+        nps = (int64_t) std::llround(std::sqrt((double) ne1));
+        dim = (int) ne0;
+    } else if (is_square(ne0)) {
+        nps = (int64_t) std::llround(std::sqrt((double) ne0));
+        dim = (int) ne1;
+    } else {
+        LOG_WRN("%s: position table shape %lld x %lld is not usable\n", __func__,
+                (long long) ne0, (long long) ne1);
+        return nullptr;
+    }
+    // the table lives in ggml; pull it once and index it on the host
+    //
+    // Convert by tensor type; F16 position tables must not be read as float32.
+    const size_t n_table = (size_t) dim * nps * nps;
+    std::vector<float> table(n_table, 0.0f);
+    if (ctx->model.position_embeddings->type == GGML_TYPE_F32) {
+        ggml_backend_tensor_get(ctx->model.position_embeddings, table.data(), 0,
+                                ggml_nbytes(ctx->model.position_embeddings));
+    } else if (ctx->model.position_embeddings->type == GGML_TYPE_F16) {
+        std::vector<ggml_fp16_t> raw(n_table);
+        ggml_backend_tensor_get(ctx->model.position_embeddings, raw.data(), 0,
+                                ggml_nbytes(ctx->model.position_embeddings));
+        ggml_fp16_to_fp32_row(raw.data(), table.data(), (int64_t) n_table);
+    } else {
+        LOG_WRN("%s: position table type %s is not supported\n", __func__,
+                ggml_type_name(ctx->model.position_embeddings->type));
+        return nullptr;
+    }
+
+    std::vector<float> rows((size_t) capacity * dim, 0.0f);
+    // OMNI_VISION_POS_ZERO diagnostic switch.
+    static const bool zero_pos = std::getenv("VISION_AB_ZERO_POS") != nullptr;
+    // Row-major grid mapping as above.
+    for (int idx = 0; idx < capacity && !zero_pos; ++idx) {
+        const int y = idx / grid_w;
+        const int x = idx % grid_w;
+        if (x >= grid_w || y >= grid_h) {
+            continue; // cropped away, never read
+        }
+        const int bh = (int) std::floor((double) nps * y / grid_h);
+        const int bw = (int) std::floor((double) nps * x / grid_w);
+        std::memcpy(&rows[(size_t) idx * dim],
+                    &table[(size_t) (bh * nps + bw) * dim],
+                    (size_t) dim * sizeof(float));
+    }
+
+    const size_t bytes = rows.size() * sizeof(float);
+    if (zero_pos) {
+        for (int s = 0; s < capacity; ++s) {
+            std::memcpy(&rows[(size_t) s * dim], &table[0], (size_t) dim * sizeof(float));
+        }
+    }
+    while (!cache.empty() && cache_bytes + bytes > kBudgetBytes) {        cache_bytes -= cache.front().second.size() * sizeof(float);
+        cache.pop_front();
+    }
+    cache.emplace_back(key, std::move(rows));
+    cache_bytes += bytes;
+    return cache.back().second.data();
+}
+
+// Write trace lines to stderr and, if set, OMNI_TRACE_FILE.
+static void vtrace(const char * fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    std::vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    std::fflush(stderr);
+    const char * path = std::getenv("OMNI_TRACE_FILE");
+    if (path && *path) {
+        if (FILE * f = std::fopen(path, "a")) {
+            va_start(ap, fmt);
+            std::vfprintf(f, fmt, ap);
+            va_end(ap);
+            std::fflush(f);
+            std::fclose(f);
+        }
+    }
+}
+
+// Map compute unit selection to clip_coreml_units.
+static int resolve_coreml_units(int from_params) {
+    int units = from_params;
+    if (const char * e = std::getenv("OMNI_COREML_COMPUTE_UNITS")) {
+        if      (!std::strcmp(e, "gpu")) units = 1;
+        else if (!std::strcmp(e, "all")) units = 2;
+        else if (!std::strcmp(e, "ane")) units = 0;
+    }
+    if (units < 0 || units > 2) {
+        units = 0;
+    }
+    return units;
+}
+
 struct vision_ctx * vision_init(const char * fname, struct vision_context_params ctx_params) {
     g_logger_state.verbosity_thold = ctx_params.verbosity;
     vision_ctx * ctx_vision = nullptr;
 
     try {
-        vision_model_loader loader(fname);
-        ctx_vision = new vision_ctx(ctx_params);
+        // Probe the encoder first; it decides whether a GPU backend is needed.
+        void * coreml_encoder = nullptr;
+        bool   coreml_planned = false;
+        int    planned_capacity = 0, planned_tokens = 0, planned_embed = 0, planned_pos = 0;
+#if defined(ENABLE_COREML)
+        if (ctx_params.coreml_model_path && ctx_params.coreml_model_path[0] != '\0') {
+            if (g_preloaded_encoder != nullptr) {
+                coreml_encoder = g_preloaded_encoder;
+                g_preloaded_encoder = nullptr;
+                fprintf(stderr, "[vision] using preloaded encoder\n"); fflush(stderr);
+                coreml_planned = true;
+            } else {
+                // Read shapes only; load the model lazily on first encode.
+                const int rc = clip_coreml_read_shapes(ctx_params.coreml_model_path,
+                                                       nullptr, &planned_capacity, &planned_tokens,
+                                                       &planned_embed, &planned_pos);
+                if (rc == 0) {
+                    coreml_planned = true;
+                    fprintf(stderr, "[vision] encoder planned from metadata: %d patches -> %d tokens\n",
+                            planned_capacity, planned_tokens);
+                    fflush(stderr);
+                } else {
+                    // Fall back to loading now if shapes are unavailable.
+                    coreml_encoder = const_cast<void *>(
+                        clip_coreml_loadModel_units(ctx_params.coreml_model_path,
+                                                    resolve_coreml_units(ctx_params.coreml_compute_units)));
+                    coreml_planned = coreml_encoder != nullptr;
+                }
+            }
+            fprintf(stderr, "[trace] encoder probed: %p planned=%d\n", coreml_encoder, (int) coreml_planned);
+            fflush(stderr);
+        }
+#endif
+
+        vision_context_params effective = ctx_params;
+        if (coreml_encoder) {
+            effective.use_gpu = false; // no ggml graph when CoreML handles the tower
+        }
+
+        fprintf(stderr, "[trace] creating loader (no GPU backend when encoder)\n");
+        fflush(stderr);
+        // Light-mode loader when the encoder covers the tower.
+        vision_model_loader loader(fname, /*light=*/coreml_encoder != nullptr);
+        ctx_vision = new vision_ctx(effective);
+        vtrace("[trace] ctx created\n");
+        // Read hparams first: CoreML needs patch_size for the fixed grid.
         loader.load_hparams(ctx_vision->model);
-        loader.load_tensors(*ctx_vision);
-        loader.alloc_compute_meta(*ctx_vision);
+        vtrace("[trace] hparams loaded\n");
+
+#if defined(ENABLE_COREML)
+        if (coreml_planned) {
+            // Shapes come from the loaded encoder or metadata.json.
+            int capacity = 0, out_tokens = 0, embed_dim = 0, pos_dim = 0;
+            int grid_w = 0, grid_h = 0;
+            if (coreml_encoder) {
+                ctx_vision->coreml_model = coreml_encoder;
+                capacity   = clip_coreml_patch_capacity(coreml_encoder);
+                out_tokens = clip_coreml_output_tokens(coreml_encoder);
+                embed_dim  = clip_coreml_embed_dim(coreml_encoder);
+                pos_dim    = clip_coreml_pos_dim(coreml_encoder);
+                clip_coreml_grid(coreml_encoder, &grid_w, &grid_h);
+            } else {
+                capacity   = planned_capacity;
+                out_tokens = planned_tokens;
+                embed_dim  = planned_embed;
+                pos_dim    = planned_pos;
+                clip_coreml_read_grid(ctx_params.coreml_model_path, &grid_w, &grid_h);
+                ctx_vision->coreml_deferred = true;
+            }
+            ctx_vision->coreml_capacity = capacity;
+            ctx_vision->coreml_tokens   = out_tokens;
+            ctx_vision->coreml_embed    = embed_dim;
+            ctx_vision->coreml_pos_dim  = pos_dim;
+            ctx_vision->coreml_units    = resolve_coreml_units(ctx_params.coreml_compute_units);
+            ctx_vision->coreml_grid_w   = grid_w;
+            ctx_vision->coreml_grid_h   = grid_h;
+            // Encoder path logs via vtrace.
+            vtrace("[vision] encoder %s: %d patches -> %d tokens, %d dim, units=%s\n",
+                   coreml_encoder ? "loaded" : "planned", capacity, out_tokens, embed_dim,
+                   ctx_vision->coreml_units == 1 ? "cpu+gpu"
+                 : ctx_vision->coreml_units == 2 ? "auto(all)" : "cpu+ane");
+            ctx_vision->coreml_model_path = ctx_params.coreml_model_path;
+            // Strip capacity is the patch count; layout comes from the exported grid.
+            if (capacity > 0) {
+                ctx_vision->coreml_fixed_grid = capacity;
+                if (grid_w > 0 && grid_h > 0) {
+                    vtrace("[vision] encoder grid = %dx%d patches (%dx%d px), strip %d "
+                           "(pos input: %s)\n",
+                           grid_w, grid_h, grid_w * ctx_vision->model.hparams.patch_size,
+                           grid_h * ctx_vision->model.hparams.patch_size, capacity,
+                           pos_dim > 0 ? "host-gathered" : "baked in the weights");
+                } else {
+                    vtrace("[vision] encoder strip = %d patch slots, grid unknown "
+                           "(no grid.txt); tiles will be letterboxed by area\n", capacity);
+                }
+            }
+            loader.skip_prefix = "v.";
+
+            // Load only hparams and the position table.
+            loader.load_position_table(*ctx_vision);
+            vtrace("[vision] position table read on demand (%d x %d x %d)\n",
+                    ctx_vision->pos_table_nps, ctx_vision->pos_table_nps, ctx_vision->pos_table_dim);
+        } else if (ctx_params.coreml_model_path && ctx_params.coreml_model_path[0] != '\0') {
+            LOG_WRN("%s: could not load CoreML encoder at %s; using ggml\n",
+                    __func__, ctx_params.coreml_model_path);
+        }
+#endif
+
+        if (ctx_vision->coreml_model == nullptr) {
+            loader.load_tensors(*ctx_vision);
+            // Compute buffer is only needed for the ggml graph.
+            loader.alloc_compute_meta(*ctx_vision);
+        }
     } catch (const std::exception & e) {
-        LOG_ERR("%s: failed to load model '%s': %s\n", __func__, fname, e.what());
+        // Log to stderr directly on the encoder path.
+        vtrace("[vision] init failed: %s\n", e.what());
         if (ctx_vision) {
             delete ctx_vision;
         }
@@ -1645,7 +2074,50 @@ void vision_free(vision_ctx * ctx) {
     if (ctx == nullptr) {
         return;
     }
+#if defined(ENABLE_COREML)
+    if (ctx->coreml_model) {
+        clip_coreml_closeModel(ctx->coreml_model);
+        ctx->coreml_model = nullptr;
+    }
+#endif
     delete ctx;
+}
+
+// Preload the CoreML encoder before loading the LLM model.
+bool vision_coreml_preload(const char * modelc_path) {
+#if defined(ENABLE_COREML)
+    if (!modelc_path || !*modelc_path) {
+        return false;
+    }
+    if (g_preloaded_encoder != nullptr) {
+        return true;
+    }
+    g_preloaded_encoder = const_cast<void *>(clip_coreml_loadModel_units(modelc_path, 0));
+    fprintf(stderr, "[vision] preload encoder %s -> %p\n", modelc_path, g_preloaded_encoder);
+    fflush(stderr);
+    return g_preloaded_encoder != nullptr;
+#else
+    (void) modelc_path;
+    return false;
+#endif
+}
+
+bool vision_coreml_active(const struct vision_ctx * ctx) {
+    return ctx != nullptr && (ctx->coreml_model != nullptr || ctx->coreml_deferred);
+}
+
+void vision_set_fixed_grid(struct vision_ctx * ctx, int n) {
+    if (ctx != nullptr) {
+        ctx->coreml_fixed_grid = n;
+    }
+}
+
+void vision_set_fixed_grid_2d(struct vision_ctx * ctx, int gw, int gh) {
+    if (ctx != nullptr) {
+        ctx->coreml_fixed_grid = gw * gh;
+        ctx->coreml_grid_w = gw;
+        ctx->coreml_grid_h = gh;
+    }
 }
 
 
@@ -1670,6 +2142,9 @@ void vision_image_f32_free(struct vision_image_f32 * img) { if (img) delete img;
 static void normalize_image_u8_to_f32(const vision_image_u8 & src, vision_image_f32 & dst, const float mean[3], const float std[3]) {
     dst.nx = src.nx;
     dst.ny = src.ny;
+    // Use the pre-crop grid for CoreML position rows.
+    dst.src_nx = src.src_nx > 0 ? src.src_nx : src.nx;
+    dst.src_ny = src.src_ny > 0 ? src.src_ny : src.ny;
     dst.buf.resize(src.buf.size());
 
     // TODO @ngxson : seems like this could be done more efficiently on cgraph
@@ -1713,6 +2188,63 @@ struct image_manipulation {
                 }
             }
         }
+    }
+
+    // PIL-compatible (Pillow Image.resize BICUBIC, a=-0.5) antialiased resize: separable, the kernel support
+    // widens when shrinking, coefficients are normalized and every pass is rounded back to 8 bit.
+    static void pil_bicubic_resize(const vision_image_u8 & src, vision_image_u8 & dst, int target_width, int target_height) {
+        auto cubic = [](double x) -> double {
+            const double a = -0.5;
+            x = std::fabs(x);
+            if (x < 1.0) return ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0;
+            if (x < 2.0) return (((x - 5.0) * x + 8.0) * x - 4.0) * a;
+            return 0.0;
+        };
+        auto to_u8 = [](double v) -> uint8_t {
+            return (uint8_t) std::min(std::max((int) std::floor(v + 0.5), 0), 255);
+        };
+        // one pass along an axis: in_n -> out_n samples, other = number of lines, stride_in/stride_line in bytes of a channel triple
+        auto pass = [&](const std::vector<uint8_t> & in, std::vector<uint8_t> & out, int in_n, int out_n, int lines, bool horizontal, int in_w, int out_w) {
+            const double scale   = (double) in_n / out_n;
+            const double filterscale = std::max(scale, 1.0);
+            const double support = 2.0 * filterscale;
+            for (int o = 0; o < out_n; o++) {
+                const double center = (o + 0.5) * scale;
+                int xmin = (int) (center - support + 0.5);
+                int xmax = (int) (center + support + 0.5);
+                if (xmin < 0) xmin = 0;
+                if (xmax > in_n) xmax = in_n;
+                std::vector<double> w(xmax - xmin);
+                double sum = 0.0;
+                for (int x = 0; x < xmax - xmin; x++) {
+                    w[x] = cubic((x + xmin - center + 0.5) / filterscale);
+                    sum += w[x];
+                }
+                if (sum != 0.0) for (auto & v : w) v /= sum;
+                for (int l = 0; l < lines; l++) {
+                    for (int c = 0; c < 3; c++) {
+                        double acc = 0.0;
+                        for (int x = 0; x < xmax - xmin; x++) {
+                            const int i = x + xmin;
+                            const size_t idx = horizontal ? 3 * ((size_t) l * in_w + i) + c : 3 * ((size_t) i * in_w + l) + c;
+                            acc += w[x] * in[idx];
+                        }
+                        const size_t oidx = horizontal ? 3 * ((size_t) l * out_w + o) + c : 3 * ((size_t) o * out_w + l) + c;
+                        out[oidx] = to_u8(acc);
+                    }
+                }
+            }
+        };
+        std::vector<uint8_t> in(src.buf.size());
+        for (size_t i = 0; i < in.size(); i++) in[i] = (uint8_t) src.buf[i];
+        std::vector<uint8_t> mid((size_t) 3 * target_width * src.ny);
+        pass(in, mid, src.nx, target_width, src.ny, true, src.nx, target_width);
+        std::vector<uint8_t> out((size_t) 3 * target_width * target_height);
+        pass(mid, out, src.ny, target_height, target_width, false, target_width, target_width);
+        dst.nx = target_width;
+        dst.ny = target_height;
+        dst.buf.resize(out.size());
+        for (size_t i = 0; i < out.size(); i++) dst.buf[i] = out[i];
     }
 
     // Bicubic resize function
@@ -1823,7 +2355,7 @@ struct image_manipulation {
         }
 
         vision_image_u8 resized_image;
-        bicubic_resize(image, resized_image, new_width, new_height);
+        pil_bicubic_resize(image, resized_image, new_width, new_height);
 
         vision_image_u8 padded_image;
         padded_image.nx = target_width;
@@ -1939,6 +2471,10 @@ struct llava_uhd {
 
             // 1-tile split is the same image as overview; only slice when we get >= 2 tiles
             if (!has_slices || max_slice_nums <= 1 || multiple <= 1) {
+                // Un-sliced O5 frames follow the HF processor allow_upscale behavior.
+                if (is_minicpm_o_5(ctx->model)) {
+                    res.overview_size = get_best_resize(original_size, slice_size, patch_size, true);
+                }
                 res.refined_size = vision_image_size{0, 0};
                 res.grid_size    = vision_image_size{0, 0};
                 return res;
@@ -1986,12 +2522,57 @@ struct llava_uhd {
         return res;
     }
 
-    static std::vector<vision_image_u8_ptr> slice_image(const vision_image_u8 * img, const slice_instructions & inst) {
+    static std::vector<vision_image_u8_ptr> slice_image(const vision_image_u8 * img, const slice_instructions & inst,
+                                                       int fixed_patch_capacity = 0, int patch_size = 14,
+                                                       vision_image_size encoder_grid_px = {0, 0}) {
         std::vector<vision_image_u8_ptr> output;
+
+        const int capacity = fixed_patch_capacity;   // patch count
+        // CoreML input is a fixed-capacity flat strip; fit each tile proportionally and letterbox it into the exported grid.
+        const bool to_grid = encoder_grid_px.width > 0 && encoder_grid_px.height > 0;
+        auto normalize = [&](vision_image_u8_ptr & tile) {
+            if (capacity <= 0) {
+                return;
+            }
+            if (to_grid && (tile->nx != encoder_grid_px.width || tile->ny != encoder_grid_px.height)) {
+                // Resize to the grid and pad with gray 127 (zero in normalized space).
+                vision_image_u8 letterboxed;
+                image_manipulation::resize_and_pad_image(*tile, letterboxed, encoder_grid_px,
+                                                         std::array<uint8_t, 3>{127, 127, 127});
+                vision_image_u8_ptr out(vision_image_u8_init());
+                *out = std::move(letterboxed);
+                // Position rows follow the resized grid.
+                out->src_nx = out->nx;
+                out->src_ny = out->ny;
+                tile = std::move(out);
+                return;
+            }
+            // Keep the pre-crop grid for position lookups; pack_strip only needs the patch count.
+            if (tile->src_nx <= 0) {
+                tile->src_nx = tile->nx;
+            }
+            if (tile->src_ny <= 0) {
+                tile->src_ny = tile->ny;
+            }
+            const int gw = tile->nx / patch_size;
+            const int gh = tile->ny / patch_size;
+            if (gw * gh > capacity) {
+                // pack_strip truncates beyond capacity.
+                LOG_DBG("%s: tile %dx%d = %d patches exceeds strip %d; tail truncated\n", __func__,
+                        tile->nx, tile->ny, gw * gh, capacity);
+            }
+        };
 
         // resize to overview size
         vision_image_u8_ptr resized_img(vision_image_u8_init());
-        image_manipulation::bicubic_resize(*img, *resized_img, inst.overview_size.width, inst.overview_size.height);
+        if (to_grid) {
+            // Encoder path: letterbox the whole image into the grid.
+            image_manipulation::resize_and_pad_image(*img, *resized_img, encoder_grid_px,
+                                                     std::array<uint8_t, 3>{127, 127, 127});
+        } else {
+            image_manipulation::pil_bicubic_resize(*img, *resized_img, inst.overview_size.width, inst.overview_size.height);
+        }
+        normalize(resized_img);
         output.push_back(std::move(resized_img));
         if (inst.slices.empty()) {
             // no slices, just return the resized image
@@ -2003,7 +2584,7 @@ struct llava_uhd {
         if (inst.padding_refined) {
             image_manipulation::resize_and_pad_image(*img, *refined_img, inst.refined_size);
         } else {
-            image_manipulation::bilinear_resize(*img, *refined_img, inst.refined_size.width, inst.refined_size.height);
+            image_manipulation::pil_bicubic_resize(*img, *refined_img, inst.refined_size.width, inst.refined_size.height);
         }
 
         // create slices
@@ -2015,6 +2596,7 @@ struct llava_uhd {
 
             vision_image_u8_ptr img_slice(vision_image_u8_init());
             image_manipulation::crop_image(*refined_img, *img_slice, x, y, w, h);
+            normalize(img_slice);
             output.push_back(std::move(img_slice));
         }
 
@@ -2152,11 +2734,41 @@ bool vision_image_preprocess(struct vision_ctx * ctx, const vision_image_u8 * im
     switch (ctx->model.model_type) {
         case MiniCPM_o:
         case MiniCPM_o_5: {
-            // TODO(o4.6): preprocess should follow mtmd llava-uhd (bilinear, (src-1)/(dst-1))
-            //             see llama.cpp tools/mtmd/mtmd.cpp::PROJECTOR_TYPE_MINICPMV4_6
-            //             (PR currently shares MiniCPM-o's bicubic path for the o-4.6 vit)
-            auto const inst = llava_uhd::get_slice_instructions(ctx, original_size);
-            std::vector<vision_image_u8_ptr> imgs = llava_uhd::slice_image(img, inst);
+            // TODO(o5): preprocess should follow mtmd llava-uhd (bilinear, (src-1)/(dst-1))
+            //           see llama.cpp tools/mtmd/mtmd.cpp::PROJECTOR_TYPE_MINICPMV4_6
+            //           (PR currently shares MiniCPM-o's bicubic path for the o-5 vit)
+            auto inst = llava_uhd::get_slice_instructions(ctx, original_size);
+
+            // Normalize the tile proportionally into the fixed exported grid (gray 127 padding).
+            if (ctx->coreml_grid_w > 0 && ctx->coreml_grid_h > 0) {
+                const int psz = ctx->model.hparams.patch_size;
+                inst.overview_size.width  = ctx->coreml_grid_w * psz;
+                inst.overview_size.height = ctx->coreml_grid_h * psz;
+                vtrace("[vision] overview letterboxed to %dx%d (encoder grid %dx%d)\n",
+                       inst.overview_size.width, inst.overview_size.height,
+                       ctx->coreml_grid_w, ctx->coreml_grid_h);
+            }
+
+            std::vector<vision_image_u8_ptr> imgs = llava_uhd::slice_image(
+                img, inst, ctx->coreml_fixed_grid, ctx->model.hparams.patch_size,
+                vision_image_size{ ctx->coreml_grid_w * ctx->model.hparams.patch_size,
+                                   ctx->coreml_grid_h * ctx->model.hparams.patch_size });
+
+            // Debug only: OMNI_VISION_OVERVIEW_RAW=<file> replaces the overview pixels with an
+            // externally resized RGB24 image of exactly overview_size (used to separate the
+            // resampling kernel from the rest of the vision path when aligning with Python).
+            if (const char * raw = std::getenv("OMNI_VISION_OVERVIEW_RAW")) {
+                std::ifstream f(raw, std::ios::binary);
+                if (f && !imgs.empty() && imgs[0]) {
+                    std::vector<char> data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                    if (data.size() == imgs[0]->buf.size()) {
+                        std::memcpy(imgs[0]->buf.data(), data.data(), data.size());
+                        LOG_WRN("%s: overview replaced by %s\n", __func__, raw);
+                    } else {
+                        LOG_ERR("%s: %s has %zu bytes, expected %zu\n", __func__, raw, data.size(), imgs[0]->buf.size());
+                    }
+                }
+            }
 
             for (size_t i = 0; i < imgs.size(); ++i) {
                 // vision_image_save_to_bmp(*imgs[i], "slice_" + std::to_string(i) + ".bmp");
@@ -2165,7 +2777,7 @@ bool vision_image_preprocess(struct vision_ctx * ctx, const vision_image_u8 * im
                 res_imgs->entries.push_back(std::move(res));
             }
 
-            res_imgs->grid_x = inst.grid_size.width;
+                res_imgs->grid_x = inst.grid_size.width;
             res_imgs->grid_y = inst.grid_size.height;
             return true;
         }
@@ -2269,14 +2881,19 @@ struct vision_pos_tables {
 };
 
 static std::mutex g_pos_tables_mutex;
-static std::map<std::tuple<int, int, int>, std::shared_ptr<const vision_pos_tables>> g_pos_tables;
-static std::deque<std::tuple<int, int, int>> g_pos_tables_order;
+static std::map<std::tuple<int, int, int, int, int>, std::shared_ptr<const vision_pos_tables>> g_pos_tables;
+static std::deque<std::tuple<int, int, int, int, int>> g_pos_tables_order;
 // Each entry is ~16 MB for a 1020-patch image, so keep only the few most recent grids.
 static constexpr size_t g_pos_tables_max_entries = 8;
 
 // embed_dim <= 0 skips the sincos table (projectors that do not use it).
-static std::shared_ptr<const vision_pos_tables> vision_get_pos_tables(int pos_w, int pos_h, int embed_dim) {
-    const auto key = std::make_tuple(pos_w, pos_h, embed_dim);
+//
+// grid_w/grid_h are the pre-crop grid; pos_w/pos_h are the tensor patch grid (-1 = same).
+static std::shared_ptr<const vision_pos_tables> vision_get_pos_tables(int pos_w, int pos_h, int embed_dim,
+                                                                     int grid_w = -1, int grid_h = -1) {
+    if (grid_w <= 0) grid_w = pos_w;
+    if (grid_h <= 0) grid_h = pos_h;
+    const auto key = std::make_tuple(pos_w, pos_h, embed_dim, grid_w, grid_h);
 
     std::lock_guard<std::mutex> lock(g_pos_tables_mutex);
     auto it = g_pos_tables.find(key);
@@ -2288,18 +2905,25 @@ static std::shared_ptr<const vision_pos_tables> vision_get_pos_tables(int pos_w,
     const int n_pos = pos_w * pos_h;
 
     tables->positions.resize(n_pos);
+    // Match CoreML semantics: slots outside the real grid use position 0.
     std::vector<int> bucket_coords_h(pos_h);
     std::vector<int> bucket_coords_w(pos_w);
     for (int i = 0; i < pos_h; i++) {
-        bucket_coords_h[i] = std::floor(70.0 * i / pos_h);
+        bucket_coords_h[i] = (int) std::floor(70.0 * i / grid_h);
     }
     for (int i = 0; i < pos_w; i++) {
-        bucket_coords_w[i] = std::floor(70.0 * i / pos_w);
+        bucket_coords_w[i] = (int) std::floor(70.0 * i / grid_w);
     }
     for (int i = 0, id = 0; i < pos_h; i++) {
         for (int j = 0; j < pos_w; j++) {
-            tables->positions[id++] = bucket_coords_h[i] * 70 + bucket_coords_w[j];
+            const bool outside = (j >= grid_w) || (i >= grid_h);
+            tables->positions[id++] = outside ? 0
+                : bucket_coords_h[i] * 70 + bucket_coords_w[j];
         }
+    }
+    // OMNI_VISION_POS_ZERO diagnostic switch.
+    if (std::getenv("VISION_AB_ZERO_POS")) {
+        std::fill(tables->positions.begin(), tables->positions.end(), 0);
     }
 
     if (embed_dim > 0) {
@@ -2359,6 +2983,10 @@ int vision_n_output_tokens_for_image(const struct vision_ctx * ctx, const vision
             } break;
         case MiniCPM_o_5:
             {
+                // Token count follows the fixed encoder strip, independent of the tile grid.
+                if (ctx->coreml_tokens > 0) {
+                    return ctx->coreml_tokens;
+                }
                 // ViT merger 4x + final merger 4x = 16x total spatial downsample
                 const int image_width  = img ? img->nx : params.image_size;
                 const int image_height = img ? img->ny : params.image_size;
@@ -2378,9 +3006,22 @@ int vision_n_output_tokens(const struct vision_ctx * ctx) {
 int vision_n_mmproj_embd(const struct vision_ctx * ctx) {
     switch (ctx->model.model_type) {
         case MiniCPM_o:
-            return ctx->model.mm_model_proj->ne[0];
+            return ctx->model.mm_model_proj ? ctx->model.mm_model_proj->ne[0]
+                                            : ctx->model.hparams.projection_dim;
         case MiniCPM_o_5:
-            return ctx->model.mm_ffn_down_w->ne[1];
+            // Query the encoder for its output width.
+            if (ctx->model.mm_ffn_down_w) {
+                return ctx->model.mm_ffn_down_w->ne[1];
+            }
+#if defined(ENABLE_COREML)
+            if (ctx->coreml_model) {
+                return clip_coreml_embed_dim(ctx->coreml_model);
+            }
+            if (ctx->coreml_deferred && ctx->coreml_embed > 0) {
+                return ctx->coreml_embed;
+            }
+#endif
+            return ctx->model.hparams.projection_dim;
         default:
             GGML_ABORT("Unknown model type");
     }
@@ -2428,6 +3069,12 @@ bool vision_image_batch_encode(vision_ctx * ctx, const int n_threads, const visi
     const int patch_size    = hparams.patch_size;
     const int num_patches   = ((image_size_width / patch_size) * (image_size_height / patch_size));
     const int n_pos = num_patches;
+
+    // Use the pre-crop grid for position lookup.
+    const int src_w  = imgs.entries[0]->src_nx > 0 ? imgs.entries[0]->src_nx : image_size_width;
+    const int src_h  = imgs.entries[0]->src_ny > 0 ? imgs.entries[0]->src_ny : image_size_height;
+    const int grid_w = src_w / patch_size;
+    const int grid_h = src_h / patch_size;
     const int pos_w = image_size_width  / patch_size;
     const int pos_h = image_size_height / patch_size;
 
@@ -2493,7 +3140,7 @@ bool vision_image_batch_encode(vision_ctx * ctx, const int n_threads, const visi
                 // positions and the sincos pos_embed are fully determined by the patch
                 // grid and the embedding width, so both are cached and shared with the
                 // TRT path (see vision_get_pos_tables).
-                auto tables = vision_get_pos_tables(pos_w, pos_h, embed_dim);
+                auto tables = vision_get_pos_tables(pos_w, pos_h, embed_dim, grid_w, grid_h);
                 set_input_raw("positions", tables->positions.data(), GGML_TYPE_I32,
                               tables->positions.size() * sizeof(int32_t));
                 // pos_embed is [embed_dim, n_pos, 1] — same for all batch elements (broadcast)
@@ -2502,7 +3149,7 @@ bool vision_image_batch_encode(vision_ctx * ctx, const int n_threads, const visi
             } break;
         case MiniCPM_o_5:
             {
-                auto tables = vision_get_pos_tables(pos_w, pos_h, 0);
+                auto tables = vision_get_pos_tables(pos_w, pos_h, 0, grid_w, grid_h);
                 set_input_raw("positions", tables->positions.data(), GGML_TYPE_I32,
                               tables->positions.size() * sizeof(int32_t));
 
@@ -2528,11 +3175,12 @@ bool vision_image_batch_encode(vision_ctx * ctx, const int n_threads, const visi
                 set_input_i32("vit_merger_window_idx",     window_idx);
                 set_input_i32("vit_merger_inv_window_idx", inv_window_idx);
 
-                std::vector<float> window_mask_data(n_pos * n_pos, std::numeric_limits<float>::lowest());
-                for (int wi = 0; wi < n_pos / 4; wi++) {
+                const int64_t span = get_inp_tensor("vit_merger_window_mask")->ne[0];
+                std::vector<float> window_mask_data(span * span, std::numeric_limits<float>::lowest());
+                for (int wi = 0; wi < span / 4; wi++) {
                     for (int i = 0; i < 4; i++) {
                         for (int j = 0; j < 4; j++) {
-                            window_mask_data[(wi*4 + i) * n_pos + (wi*4 + j)] = 0.0f;
+                            window_mask_data[(wi*4 + i) * span + (wi*4 + j)] = 0.0f;
                         }
                     }
                 }
@@ -2764,6 +3412,61 @@ bool vision_image_batch_encode_coreml(vision_ctx * ctx, const vision_image_f32_b
 
     if (batch_size != 1) {
         return false; // only support batch size of 1
+    }
+
+    // Load the CoreML encoder lazily on first encode.
+    if (!ctx->coreml_model && !ctx->coreml_model_path.empty()) {
+        const auto t0 = std::chrono::steady_clock::now();
+        ctx->coreml_model = const_cast<void *>(
+            clip_coreml_loadModel_units(ctx->coreml_model_path.c_str(), ctx->coreml_units));
+        const double ms = std::chrono::duration<double, std::milli>(
+                              std::chrono::steady_clock::now() - t0).count();
+        if (!ctx->coreml_model) {
+            LOG_ERR("%s: deferred encoder load failed after %.0f ms\n", __func__, ms);
+            return false;
+        }
+        fprintf(stderr, "[vision] deferred encoder loaded in %.0f ms\n", ms);
+        fflush(stderr);
+    }
+    if (ctx->coreml_model) {
+        const auto & img = imgs.entries[0];
+        const int capacity    = clip_coreml_patch_capacity(ctx->coreml_model);
+        const int patch       = ctx->model.hparams.patch_size;
+        const int embed_dim   = clip_coreml_embed_dim(ctx->coreml_model);
+        const int proj_dim    = ctx->model.hparams.projection_dim > 0
+            ? ctx->model.hparams.projection_dim
+            : (int) vision_n_mmproj_embd(ctx);
+        const int patches    = (img->nx / patch) * (img->ny / patch);
+        const int out_tokens = clip_coreml_output_tokens(ctx->coreml_model);
+
+        // Fixed-capacity strip accepts any patch grid that fits; only invalid dimensions fall back.
+        if (patches > capacity) {
+            LOG_DBG("%s: %d patches > strip %d, tail will be truncated\n",
+                    __func__, patches, capacity);
+        }
+        if ((img->nx % patch) != 0 || (img->ny % patch) != 0 || embed_dim != proj_dim) {
+            LOG_WRN("%s: encoder mismatch (image %dx%d not a multiple of patch %d, dim %d vs %d), falling back\n",
+                    __func__, img->nx, img->ny, patch, embed_dim, proj_dim);
+            return false;
+        }
+
+        // pos_dim is 0 when the export bakes its position rows.
+        const float * pos = nullptr;
+        if (ctx->coreml_pos_dim > 0) {
+            // Position rows follow the tile grid.
+            const int src_w = img->src_nx > 0 ? img->src_nx : img->nx;
+            const int src_h = img->src_ny > 0 ? img->src_ny : img->ny;
+            pos = coreml_position_rows(ctx, capacity, src_w / patch, src_h / patch);
+            if (!pos) {
+                return false;
+            }
+        }
+        if (clip_coreml_encode(ctx->coreml_model, img->buf.data(), img->nx, img->ny, pos, vec) != 0) {
+            LOG_WRN("%s: CoreML encode failed\n", __func__);
+            return false;
+        }
+        (void) out_tokens;
+        return true;
     }
 
     const auto & model   = ctx->model;

@@ -28,10 +28,17 @@
 
 #include "clip_coreml.h"
 
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
+
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#include <mach/mach.h>
+#endif
 
 namespace {
 
@@ -43,6 +50,8 @@ struct ane_ctx {
     int    n_tokens;         // output tokens
     int    embed_dim;        // output width
     int    pos_dim = 0;      // width of the position input (the ViT width, not embed_dim)
+    int    grid_w = 0; // exported patch grid (columns, rows)
+    int    grid_h = 0;
     /// Element type the model was exported with. The Neural Engine wants half precision, and
     /// CoreML does **not** convert for you: handing it a float32 array where it
     /// declared float16 yields a prediction full of zeros rather than an error, which
@@ -53,16 +62,36 @@ struct ane_ctx {
     std::vector<_Float16> half_out;
 };
 
+// Read grid.txt (rows columns) from the model directory.
+bool read_grid_file(NSString * path, int * grid_w, int * grid_h) {
+    NSString * dir = [path pathExtension].length > 0 ? [path stringByDeletingLastPathComponent] : path;
+    for (NSString * candidate in @[[path stringByAppendingPathComponent:@"grid.txt"],
+                                   [dir  stringByAppendingPathComponent:@"grid.txt"]]) {
+        NSString * text = [NSString stringWithContentsOfFile:candidate
+                                                    encoding:NSUTF8StringEncoding
+                                                       error:nil];
+        if (text.length == 0) {
+            continue;
+        }
+        int rows = 0, cols = 0;
+        if (sscanf(text.UTF8String, "%d %d", &rows, &cols) == 2 && rows > 0 && cols > 0) {
+            if (grid_w) *grid_w = cols;
+            if (grid_h) *grid_h = rows;
+            return true;
+        }
+    }
+    return false;
+}
+
 // Reads the shape of `pixels` and `output` out of the model description, so the
 // runtime does not carry a second copy of numbers the model already knows.
-bool parse_shapes(ane_ctx * ctx) {
+bool parse_shapes(ane_ctx * ctx, NSString * path) {
     MLModelDescription * desc = ctx->model.modelDescription;
     MLFeatureDescription * in = desc.inputDescriptionsByName[@"pixels"];
     if (in == nil || in.type != MLFeatureTypeMultiArray) {
         fprintf(stderr, "[ane] model has no multiarray input 'pixels'\n");
         return false;
-    }
-    MLMultiArrayConstraint * in_c = in.multiArrayConstraint;
+    }    MLMultiArrayConstraint * in_c = in.multiArrayConstraint;
     NSArray<NSNumber *> * in_shape = in_c.shape;
     if (in_shape.count != 4) {
         fprintf(stderr, "[ane] expected a 4-D input, got %lu dims\n", (unsigned long) in_shape.count);
@@ -75,6 +104,13 @@ bool parse_shapes(ane_ctx * ctx) {
         return false;
     }
     ctx->n_patches = (int) (strip_cols / ctx->patch);
+    if (!read_grid_file(path, &ctx->grid_w, &ctx->grid_h)) {
+        const int side = (int) std::lround(std::sqrt((double) ctx->n_patches));
+        if (side > 0 && side * side == ctx->n_patches) {
+            ctx->grid_w = side;
+            ctx->grid_h = side;
+        }
+    }
     ctx->half = in_c.dataType == MLMultiArrayDataTypeFloat16;
     const size_t strip_count = (size_t) 3 * ctx->patch * strip_cols;
     ctx->front.assign(strip_count, 0.0f);
@@ -167,14 +203,25 @@ const void * clip_coreml_loadModel_units(const char * model_path, int units) {
 
     auto * ctx = new ane_ctx();
     ctx->model = model;
-    if (!parse_shapes(ctx)) {
+    if (!parse_shapes(ctx, path)) {
         delete ctx;
         return nullptr;
     }
 
-    fprintf(stderr, "[ane] loaded %s: patch=%d patches=%d tokens=%d embed=%d pos=%d %s\n",
-            model_path, ctx->patch, ctx->n_patches, ctx->n_tokens, ctx->embed_dim, ctx->pos_dim,
-            ctx->half ? "f16" : "f32");
+    {
+        double fp = 0;
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+        struct task_vm_info info;
+        mach_msg_type_number_t cnt = TASK_VM_INFO_COUNT;
+        if (task_info(mach_task_self_, TASK_VM_INFO, (task_info_t) &info, &cnt) == KERN_SUCCESS) {
+            fp = (double) info.phys_footprint / 1048576.0;
+        }
+#endif
+        fprintf(stderr, "[ane] loaded %s: patch=%d patches=%d tokens=%d embed=%d pos=%d "
+                        "grid=%dx%d %s footprint=%.0fMiB\n",
+                model_path, ctx->patch, ctx->n_patches, ctx->n_tokens, ctx->embed_dim, ctx->pos_dim,
+                ctx->grid_w, ctx->grid_h, ctx->half ? "f16" : "f32", fp);
+    }
     return ctx;
 }
 
@@ -236,6 +283,10 @@ int clip_coreml_encode(const void * model, const float * buf, int nx, int ny,
 
     pack_strip(ctx, buf, nx, ny);
 
+    if (getenv("CLIP_COREML_ZERO_STRIP")) {
+        std::fill(ctx->front.begin(), ctx->front.end(), 0.0f);
+    }
+
     const long strip_cols = (long) ctx->n_patches * ctx->patch;
     void * src = nullptr;
     MLMultiArrayDataType dtype = MLMultiArrayDataTypeFloat32;
@@ -263,34 +314,47 @@ int clip_coreml_encode(const void * model, const float * buf, int nx, int ny,
         return -3;
     }
 
-    // Position rows, gathered on the host: they follow the grid the tile came from rather
-    // than the fixed strip it was packed into, and doing the gather here keeps the graph
-    // schedulable on the accelerator (see clip_coreml.h).
-    MLMultiArray * pos_arr = [[MLMultiArray alloc] initWithDataPointer:(void *) pos
-                                                                shape:@[@1, @(ctx->n_patches), @(ctx->pos_dim)]
-                                                             dataType:MLMultiArrayDataTypeFloat32
-                                                              strides:@[@((long) ctx->n_patches * ctx->pos_dim),
-                                                                        @(ctx->pos_dim), @1]
-                                                          deallocator:nil
-                                                                error:&err];
-    if (pos_arr == nil) {
-        fprintf(stderr, "[ane] pos array: %s\n", err.localizedDescription.UTF8String);
-        return -7;
+    MLMultiArray * pos_arr = nil;
+    if (ctx->pos_dim > 0) {
+        if (pos == nullptr) {
+            fprintf(stderr, "[ane] model wants %d-wide position rows but none were given\n", ctx->pos_dim);
+            return -7;
+        }
+        pos_arr = [[MLMultiArray alloc] initWithDataPointer:(void *) pos
+                                                      shape:@[@1, @(ctx->n_patches), @(ctx->pos_dim)]
+                                                   dataType:MLMultiArrayDataTypeFloat32
+                                                    strides:@[@((long) ctx->n_patches * ctx->pos_dim),
+                                                              @(ctx->pos_dim), @1]
+                                                deallocator:nil
+                                                      error:&err];
+        if (pos_arr == nil) {
+            fprintf(stderr, "[ane] pos array: %s\n", err.localizedDescription.UTF8String);
+            return -7;
+        }
     }
 
+    NSMutableDictionary * features = [NSMutableDictionary dictionaryWithObject:in forKey:@"pixels"];
+    if (pos_arr != nil) {
+        features[@"pos"] = pos_arr;
+    }
     MLDictionaryFeatureProvider * input =
-        [[MLDictionaryFeatureProvider alloc] initWithDictionary:@{@"pixels": in, @"pos": pos_arr}
+        [[MLDictionaryFeatureProvider alloc] initWithDictionary:features
                                                           error:&err];
     if (input == nil) {
         fprintf(stderr, "[ane] feature provider: %s\n", err.localizedDescription.UTF8String);
         return -4;
     }
 
+    const bool prof = getenv("CLIP_COREML_PROF") != nullptr;
+    const auto t_predict = std::chrono::steady_clock::now();
+
     id<MLFeatureProvider> result = [ctx->model predictionFromFeatures:input error:&err];
     if (result == nil) {
         fprintf(stderr, "[ane] prediction: %s\n", err.localizedDescription.UTF8String);
         return -5;
     }
+    const double predict_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - t_predict).count();
 
     MLMultiArray * out = [result featureValueForName:@"output"].multiArrayValue;
     const size_t n_out = (size_t) ctx->n_tokens * ctx->embed_dim;
@@ -307,11 +371,125 @@ int clip_coreml_encode(const void * model, const float * buf, int nx, int ny,
     } else {
         memcpy(vec, out.dataPointer, n_out * sizeof(float));
     }
+    if (getenv("CLIP_COREML_DUMP_STRIP")) {
+        const char * p = getenv("CLIP_COREML_DUMP_STRIP");
+        if (FILE * f = fopen(p, "wb")) {
+            fwrite(ctx->front.data(), sizeof(float), ctx->front.size(), f);
+            fclose(f);
+        }
+        if (FILE * f = fopen((std::string(p) + ".out").c_str(), "wb")) {
+            fwrite(vec, sizeof(float), (size_t) ctx->n_tokens * ctx->embed_dim, f);
+            fclose(f);
+        }
+        if (pos != nullptr && ctx->pos_dim > 0) {
+            if (FILE * f = fopen((std::string(p) + ".pos").c_str(), "wb")) {
+                fwrite(pos, sizeof(float), (size_t) ctx->n_patches * ctx->pos_dim, f);
+                fclose(f);
+            }
+        }
+    }
     if (getenv("CLIP_COREML_DEBUG")) {
-        fprintf(stderr, "[ane] strip[0..2]=%.6f %.6f %.6f out[0..2]=%.6f %.6f %.6f\n",
-                ctx->front[0], ctx->front[1], ctx->front[2], vec[0], vec[1], vec[2]);
+        size_t nz = 0, nan = 0;
+        for (float v : ctx->front) { if (v != 0.0f) ++nz; if (!(v == v)) ++nan; }
+        fprintf(stderr, "[ane] strip[0..2]=%.6f %.6f %.6f nonzero=%zu/%zu nan=%zu out[0..2]=%.6f %.6f %.6f\n",
+                ctx->front[0], ctx->front[1], ctx->front[2], nz, ctx->front.size(), nan,
+                vec[0], vec[1], vec[2]);
+    }
+    if (prof) {
+        const double total_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t_predict).count();
+        fprintf(stderr, "[ane] prof: predict=%.2fms call=%.2fms\n", predict_ms, total_ms);
     }
     return 0;
+}
+
+int clip_coreml_read_shapes(const char * path, int * patch, int * patches,
+                            int * tokens, int * embed, int * pos_dim) {
+    @autoreleasepool {
+        NSString * metaPath = [[NSString stringWithUTF8String:path] stringByAppendingPathComponent:@"metadata.json"];
+        NSData * data = [NSData dataWithContentsOfFile:metaPath];
+        if (data == nil) {
+            return -1;
+        }
+        NSError * err = nil;
+        id root = [NSJSONSerialization JSONObjectWithData:data options:0 error:&err];
+        if (root == nil) {
+            return -2;
+        }
+        NSDictionary * entry = [root isKindOfClass:[NSArray class]] ? [root firstObject] : root;
+        if (![entry isKindOfClass:[NSDictionary class]]) {
+            return -3;
+        }
+        auto findShape = [&](NSString * name, NSArray<NSNumber *> ** out) -> BOOL {
+            for (NSString * key in @[@"inputSchema", @"outputSchema"]) {
+                id list = entry[key];
+                if (![list isKindOfClass:[NSArray class]]) continue;
+                for (id item in list) {
+                    if (![item isKindOfClass:[NSDictionary class]]) continue;
+                    if (![item[@"name"] isEqual:name]) continue;
+                    NSArray * shape = item[@"shape"];
+                    if ([shape isKindOfClass:[NSArray class]]) {
+                        *out = shape;
+                        return YES;
+                    }
+                }
+            }
+            return NO;
+        };
+
+        NSArray<NSNumber *> * px = nil, * ps = nil, * out = nil;
+        if (!findShape(@"pixels", &px) || !findShape(@"output", &out)) {
+            return -4;
+        }
+        const bool has_pos = findShape(@"pos", &ps);
+        if (px.count != 4 || out.count != 3 || (has_pos && ps.count != 3)) {
+            return -5;
+        }
+        const int p = px[2].intValue;
+        const int stripCols = px[3].intValue;
+        if (p <= 0 || stripCols % p != 0) {
+            return -6;
+        }
+        if (patch)   *patch   = p;
+        if (patches) *patches = stripCols / p;
+        if (tokens)  *tokens  = out[1].intValue;
+        if (embed)   *embed   = out[2].intValue;
+        if (pos_dim) *pos_dim = has_pos ? ps[2].intValue : 0;
+        return 0;
+    }
+}
+
+int clip_coreml_grid(const void * model, int * grid_w, int * grid_h) {
+    auto * ctx = (const ane_ctx *) model;
+    if (ctx == nullptr || ctx->grid_w <= 0 || ctx->grid_h <= 0) {
+        return -1;
+    }
+    if (grid_w) *grid_w = ctx->grid_w;
+    if (grid_h) *grid_h = ctx->grid_h;
+    return 0;
+}
+
+int clip_coreml_read_grid(const char * path, int * grid_w, int * grid_h) {
+    @autoreleasepool {
+        if (path == nullptr || path[0] == '\0') {
+            return -1;
+        }
+        NSString * p = [NSString stringWithUTF8String:path];
+        if (read_grid_file(p, grid_w, grid_h)) {
+            return 0;
+        }
+        int patches = 0;
+        if (clip_coreml_read_shapes(path, nullptr, &patches, nullptr, nullptr, nullptr) != 0) {
+            return -2;
+        }
+        const int side = (int) std::lround(std::sqrt((double) patches));
+        if (side <= 0 || side * side != patches) {
+            return -3;
+        }
+        if (grid_w) *grid_w = side;
+        if (grid_h) *grid_h = side;
+        return 0;
+    }
 }
 
 int clip_coreml_patch_capacity(const void * model) {
