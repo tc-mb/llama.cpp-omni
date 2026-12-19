@@ -36,6 +36,7 @@ struct llama_cparams {
     float yarn_beta_slow;
 
     bool embeddings;
+    bool external_output_head;
     bool embeddings_pre_norm;        // also extract the hidden state before the final output norm
     bool embeddings_pre_norm_masked;
     // qwen4exp: MTP hidden-state extraction variants, off unless the caller asks

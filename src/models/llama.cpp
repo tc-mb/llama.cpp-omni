@@ -235,7 +235,7 @@ llama_model_llama::graph<embed>::graph(const llama_model & model, const llm_grap
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    if constexpr (!embed) {
+    if (!embed && !cparams.external_output_head) {
         // lm_head
         cur = build_lora_mm(model.output, cur, model.output_s);
 
