@@ -520,7 +520,9 @@ void llama_kv_cache::seq_keep(llama_seq_id seq_id) {
 
 void llama_kv_cache::seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, llama_pos shift) {
     GGML_ASSERT(seq_id >= 0 && (size_t) seq_id < seq_to_stream.size());
-    GGML_ASSERT(hparams.n_pos_per_embd() == 1 && "seq_add() is only supported for n_pos_per_embd() == 1");
+    // Multi-section RoPE requires IMROPE or an explicit shift opt-in.
+    GGML_ASSERT((hparams.n_pos_per_embd() == 1 || mrope_shift || hparams.rope_type == LLAMA_ROPE_TYPE_IMROPE)
+                && "seq_add() is only supported for n_pos_per_embd() == 1");
 
     auto & cells = v_cells[seq_to_stream[seq_id]];
     auto & head  = v_heads[seq_to_stream[seq_id]];
@@ -528,6 +530,9 @@ void llama_kv_cache::seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, ll
     if (shift == 0) {
         return;
     }
+
+    // M-RoPE: shift the 2-D extension together with the position.
+    const bool shift_ext = hparams.n_pos_per_embd() > 1;
 
     uint32_t new_head = cells.size();
 
@@ -550,6 +555,12 @@ void llama_kv_cache::seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, ll
         }
 
         if (cells.seq_has(i, seq_id)) {
+            if (shift_ext) {
+                llama_kv_cell_ext ext = cells.ext_get(i);
+                ext.x += shift;
+                ext.y += shift;
+                cells.ext_set(i, ext);
+            }
             if (cells.pos_add(i, shift)) {
                 if (new_head == cells.size()) {
                     new_head = i;
@@ -1098,8 +1109,9 @@ bool llama_kv_cache::get_can_shift() const {
     if (model.arch == LLM_ARCH_STEP35) {
         return false;
     }
+    // Multi-section RoPE keys can be shifted only when all sections move together.
     if (hparams.n_pos_per_embd() > 1) {
-        return false;
+        return hparams.rope_type == LLAMA_ROPE_TYPE_IMROPE || mrope_shift;
     }
     return true;
 }

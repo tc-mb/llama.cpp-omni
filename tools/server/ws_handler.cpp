@@ -532,7 +532,9 @@ static omni_context * create_session_octx(common_params & params, const ParsedSe
 
     // Reuse the server-owned context if it matches this session's mode (avoids
     // reloading the model); otherwise tear it down and build a fresh one.
-    if (shared_octx && shared_octx->duplex_mode == duplex_mode && shared_octx->use_tts == use_tts) {
+    // Reuse must also match the modality.
+    if (shared_octx && shared_octx->media_type == media_type
+        && shared_octx->duplex_mode == duplex_mode && shared_octx->use_tts == use_tts) {
         reset_octx_for_session(shared_octx, init, output_dir);
         apply_session_config(p, shared_octx, init);
         LOG_INF("create_session_octx: reused shared octx, duplex=%d, output_dir=%s\n",
@@ -981,7 +983,7 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                         octx->text_queue.pop_front();
                     }
 
-                    if (octx->text_done_flag && octx->text_queue.empty()) {
+                    if (octx->text_done_flag && octx->text_queue.empty() && frag.empty()) {
                         break;
                     }
                 }
@@ -1162,7 +1164,7 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                         octx->text_queue.pop_front();
                     }
 
-                    if (octx->text_done_flag && octx->text_queue.empty()) {
+                    if (octx->text_done_flag && octx->text_queue.empty() && frag.empty()) {
                         break;
                     }
                 }
@@ -1257,7 +1259,7 @@ cleanup:
         std::lock_guard<std::mutex> lock(octx_mutex);
         OmniSession * session = session_mgr.get(session_id);
         if (session && session->octx) {
-            session->octx->break_event = true;
+            omni_abort_audio(session->octx);
             {
                 std::lock_guard<std::mutex> lk(session->octx->text_mtx);
                 session->octx->text_queue.clear();

@@ -87,6 +87,8 @@ add_library(omni
             token2wav/token2wav.cpp
             token2wav/token2wav.h
             token2wav/token2wav-profile.h
+            token2wav/causal-vocoder.cpp
+            token2wav/causal-vocoder.h
             )
 
 # Add CoreML related files when enabled
@@ -123,6 +125,9 @@ if(ENABLE_TRT_VISION)
 endif()
 target_link_libraries     (omni PUBLIC ggml llama llama-common)
 target_link_libraries     (omni PRIVATE Threads::Threads)
+if(ENABLE_COREML)
+    target_link_libraries(omni PRIVATE mtmd)
+endif()
 
 # TRT vocoder
 if(ENABLE_TRT_VOCODER)
@@ -134,6 +139,7 @@ endif()
 target_include_directories(omni PUBLIC  .)
 target_include_directories(omni PRIVATE ../..)
 target_include_directories(omni PRIVATE ../../vendor)
+target_include_directories(omni PRIVATE ../mtmd)
 target_compile_features   (omni PRIVATE cxx_std_17)
 
 # Link CoreML and Accelerate frameworks when CoreML is enabled
@@ -169,6 +175,7 @@ set_target_properties(omni
     PUBLIC_HEADER "${OMNI_PUBLIC_HEADERS}")
 
 install(TARGETS omni LIBRARY PUBLIC_HEADER)
+install(FILES token2wav/t2w-config.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/token2wav)
 
 if (NOT MSVC)
     # for stb_image.h and miniaudio.h
@@ -270,6 +277,49 @@ target_compile_features(${TARGET_DUPLEX_PERF} PRIVATE cxx_std_17)
 add_executable(token2wav-example token2wav/token2wav-example.cpp)
 target_link_libraries(token2wav-example PRIVATE llama-common omni Threads::Threads)
 target_compile_features(token2wav-example PRIVATE cxx_std_17)
+
+# O5 token2wav precision/session tests
+add_executable(test-t2w-o5 test/test_t2w_o5.cpp)
+target_link_libraries(test-t2w-o5 PRIVATE omni ggml)
+target_compile_features(test-t2w-o5 PRIVATE cxx_std_17)
+
+add_executable(test-t2w-o5-session test/test_t2w_o5_session.cpp)
+target_link_libraries(test-t2w-o5-session PRIVATE omni ggml Threads::Threads)
+target_compile_features(test-t2w-o5-session PRIVATE cxx_std_17)
+
+# Keep this check independent of model fixtures so upstream sync detects a lost omni extension.
+if (LLAMA_BUILD_TESTS AND GGML_CUDA AND GGML_CUDA_GRAPHS)
+    add_test(NAME t2w-cuda-graph-control COMMAND test-t2w-o5 --cuda-graph-control CUDA0)
+    set_tests_properties(t2w-cuda-graph-control PROPERTIES SKIP_RETURN_CODE 77 LABELS "main;t2w")
+endif()
+
+set(OMNI_O5_TEST_DATA "" CACHE PATH "Directory containing generated O5 T2W fixtures and models")
+if (LLAMA_BUILD_TESTS AND OMNI_O5_TEST_DATA)
+    add_test(NAME t2w-config-cpu COMMAND test-t2w-o5 --config
+        ${OMNI_O5_TEST_DATA}/models ${OMNI_O5_TEST_DATA}/flow-fixture.gguf ${OMNI_O5_TEST_DATA}/prompt_cache.gguf cpu)
+    add_test(NAME t2w-o5-vocoder-cpu COMMAND test-t2w-o5
+        ${OMNI_O5_TEST_DATA}/models/causal_hift.gguf ${OMNI_O5_TEST_DATA}/vocoder-fixture.gguf cpu 0)
+    add_test(NAME t2w-o5-flow-cpu COMMAND test-t2w-o5 --flow
+        ${OMNI_O5_TEST_DATA}/models ${OMNI_O5_TEST_DATA}/flow-fixture.gguf ${OMNI_O5_TEST_DATA}/prompt_cache.gguf cpu 0)
+    if (GGML_CUDA)
+        add_test(NAME t2w-config-cuda COMMAND test-t2w-o5 --config
+            ${OMNI_O5_TEST_DATA}/models ${OMNI_O5_TEST_DATA}/flow-fixture.gguf ${OMNI_O5_TEST_DATA}/prompt_cache.gguf gpu:0)
+        add_test(NAME t2w-o5-phase-long-cuda COMMAND test-t2w-o5 --phase-long
+            ${OMNI_O5_TEST_DATA}/models/causal_hift.gguf gpu:0)
+        set_tests_properties(t2w-o5-phase-long-cuda PROPERTIES TIMEOUT 180)
+        foreach(graphs IN ITEMS 0 1)
+            add_test(NAME t2w-o5-vocoder-cuda-${graphs} COMMAND test-t2w-o5
+                ${OMNI_O5_TEST_DATA}/models/causal_hift.gguf ${OMNI_O5_TEST_DATA}/vocoder-fixture.gguf gpu:0 ${graphs})
+            add_test(NAME t2w-o5-flow-cuda-${graphs} COMMAND test-t2w-o5 --flow
+                ${OMNI_O5_TEST_DATA}/models ${OMNI_O5_TEST_DATA}/flow-fixture.gguf ${OMNI_O5_TEST_DATA}/prompt_cache.gguf gpu:0 ${graphs})
+            add_test(NAME t2w-o5-session-cuda-${graphs} COMMAND test-t2w-o5-session
+                ${OMNI_O5_TEST_DATA}/models ${OMNI_O5_TEST_DATA}/prompt_cache.gguf gpu:0 ${graphs}
+                ${OMNI_O5_TEST_DATA}/session-${graphs})
+            add_test(NAME t2w-o5-e2e-cuda-${graphs} COMMAND test-t2w-o5 --e2e
+                ${OMNI_O5_TEST_DATA}/models ${OMNI_O5_TEST_DATA}/e2e gpu:0 ${graphs})
+        endforeach()
+    endif()
+endif()
 
 # VoxCPM2 CLI demo
 set(TARGET_VOXCPM2_CLI voxcpm2-cli)

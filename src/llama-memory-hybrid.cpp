@@ -157,6 +157,14 @@ void llama_memory_hybrid::seq_keep(llama_seq_id seq_id) {
     mem_recr->seq_keep(seq_id);
 }
 
+void llama_memory_hybrid::set_mrope_shift(bool enable) {
+    mem_attn->set_mrope_shift(enable);
+}
+
+bool llama_memory_hybrid::get_mrope_shift() const {
+    return mem_attn->get_mrope_shift();
+}
+
 void llama_memory_hybrid::seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, llama_pos shift) {
     mem_attn->seq_add(seq_id, p0, p1, shift);
     mem_recr->seq_add(seq_id, p0, p1, shift);
@@ -175,6 +183,10 @@ llama_pos llama_memory_hybrid::seq_pos_min(llama_seq_id seq_id) const {
 llama_pos llama_memory_hybrid::seq_pos_max(llama_seq_id seq_id) const {
     // the max of the total cache is the min of the two caches' max values
     return std::min(mem_attn->seq_pos_max(seq_id), mem_recr->seq_pos_max(seq_id));
+}
+
+void llama_memory_hybrid::seq_recr_tail_set_pos(llama_seq_id seq_id, llama_pos pos) {
+    mem_recr->seq_recr_tail_set_pos(seq_id, pos);
 }
 
 std::map<ggml_backend_buffer_type_t, size_t> llama_memory_hybrid::memory_breakdown() const {

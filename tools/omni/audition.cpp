@@ -227,6 +227,17 @@ struct audition_ctx {
     struct whisper_kv_cache whisper_kv_cache;
     bool whisper_streaming_mode = true;
 
+    int trim_prefix = 0;
+    int trim_suffix = 0;
+
+    struct {
+        std::vector<float> pending;      // received audio not yet consumed by a unit
+        std::vector<float> buffer;       // accumulated audio the mel is computed over
+        int64_t            last_emitted_T = 0;  // global mel frame index emitted so far
+        int64_t            base_T         = 0;  // global index of buffer frame 0
+        int                chunk_idx      = 0;
+    } stream;
+
     // for debugging
     bool debug_graph = false;
     std::vector<ggml_tensor *> debug_print_tensors;
@@ -385,6 +396,13 @@ struct audition_graph {
             cur = ggml_conv_1d_ph(ctx0, model.whisper_e_conv_2_w, cur, 2, 1);
             cur = ggml_add(ctx0, cur, model.whisper_e_conv_2_b);
             cur = ggml_gelu(ctx0, cur);
+
+            if (ctx->trim_prefix > 0 || ctx->trim_suffix > 0) {
+                const int64_t n_keep = cur->ne[0] - ctx->trim_prefix - ctx->trim_suffix;
+                GGML_ASSERT(n_keep > 0);
+                cur = ggml_cont(ctx0, ggml_view_2d(ctx0, cur, n_keep, cur->ne[1], cur->nb[1],
+                                                   (size_t) ctx->trim_prefix * cur->nb[0]));
+            }
         }
         
         {
@@ -1379,7 +1397,10 @@ int audition_n_output_tokens(const struct audition_ctx * ctx, struct audition_au
                 // 4. Pool (k=5, s=5, p=0): 输出 = (输入 - 5) / 5 + 1
                 // 公式: conv_out = (in + 2*p - d*(k-1) - 1) / s + 1 (floor)
                 //       pool_out = (in + 2*p - k) / s + 1 (floor)
-                const int n_tokens_after_conv = audio->nx / 2;  // conv2 stride=2 下采样
+                int n_tokens_after_conv = audio->nx / 2;
+                if (ctx->trim_prefix > 0 || ctx->trim_suffix > 0) {
+                    n_tokens_after_conv = (audio->nx - 1) / 2 + 1 - ctx->trim_prefix - ctx->trim_suffix;
+                }
                 const int pool_k = 5;
                 const int pool_s = 5;
                 n_patches = (n_tokens_after_conv - pool_k) / pool_s + 1;
@@ -1518,7 +1539,10 @@ bool audition_audio_batch_encode(audition_ctx * ctx, const int n_threads, const 
         // After conv2 stride=2: 100/2 = 50 tokens
         // Note: pooling happens later in projector, so n_tokens here is before pooling
         const int input_frames = audios.entries[0]->nx;
-        const int n_tokens = input_frames / 2; // After conv2 with stride=2
+        int n_tokens = input_frames / 2; // After conv2 with stride=2
+        if (ctx->trim_prefix > 0 || ctx->trim_suffix > 0) {
+            n_tokens = (input_frames - 1) / 2 + 1 - ctx->trim_prefix - ctx->trim_suffix;
+        }
         
         const int current_total_tokens = ctx->whisper_kv_cache.iter * n_tokens;
         const int new_total_tokens = current_total_tokens + n_tokens;
@@ -1879,7 +1903,8 @@ static bool log_mel_spectrogram(
         const int   n_threads,
         const whisper_filters & filters,
         const bool   debug,
-        whisper_mel & mel) {
+        whisper_mel & mel,
+        const bool   fixed_floor = false) {
     //const int64_t t_start_us = ggml_time_us();
 
     // Hann window
@@ -1936,6 +1961,9 @@ static bool log_mel_spectrogram(
     }
 
     mmax -= 8.0;
+    if (fixed_floor) {
+        mmax = -10.0;
+    }
 
     for (int i = 0; i < mel.n_mel*mel.n_len; i++) {
         if (mel.data[i] < mmax) {
@@ -1963,7 +1991,8 @@ bool preprocess_audio(
         const float * samples,
         size_t n_samples,
         const whisper_filters & filters,
-        std::vector<whisper_mel> & output) {
+        std::vector<whisper_mel> & output,
+        bool fixed_floor) {
 
     if (n_samples == 0) {
         // empty audio
@@ -1981,7 +2010,8 @@ bool preprocess_audio(
                 4, // n_threads
                 filters,
                 false, // debug
-                out_full);
+                out_full,
+                fixed_floor);
     if (!ok) {
         return false;
     }
@@ -2122,4 +2152,161 @@ bool audition_audio_preprocess(
             __func__, mel_f32->nx, mel_f32->ny, mel_f32->buf.size());
     
     return true;
+}
+
+
+
+bool audition_decode_audio(const unsigned char * data, size_t len, std::vector<float> & pcm) {
+    return decode_audio_from_buf(data, len, 16000, pcm);
+}
+
+void audition_stream_reset(struct audition_ctx * ctx) {
+    ctx->stream.pending.clear();
+    ctx->stream.buffer.clear();
+    ctx->stream.last_emitted_T = 0;
+    ctx->stream.base_T         = 0;
+    ctx->stream.chunk_idx      = 0;
+    ctx->trim_prefix = ctx->trim_suffix = 0;
+    audition_whisper_clear_kv_cache(ctx);
+}
+
+// log-mel of `pcm`, frames [f0, f1).
+static bool audition_mel_window(struct audition_ctx * ctx, const float * pcm, size_t n_samples, bool fixed_floor,
+                                int64_t f0, int64_t f1, audition_audio_f32 & out) {
+    whisper_preprocessor::whisper_filters filters = audition_get_mel_filters(ctx);
+    if (filters.n_mel == 0 || filters.n_fft == 0) {
+        LOG_ERR("%s: mel filters not available in model\n", __func__);
+        return false;
+    }
+    std::vector<whisper_preprocessor::whisper_mel> mels;
+    if (!whisper_preprocessor::preprocess_audio(pcm, n_samples, filters, mels, fixed_floor) || mels.empty()) {
+        return false;
+    }
+    const auto & mel = mels[0];
+    f0 = std::max<int64_t>(0, std::min<int64_t>(f0, mel.n_len));
+    f1 = std::max<int64_t>(f0, std::min<int64_t>(f1, mel.n_len));
+    out.nx = (int) (f1 - f0);
+    out.ny = mel.n_mel;
+    out.buf.resize((size_t) out.nx * out.ny);
+    for (int j = 0; j < mel.n_mel; j++) {
+        std::copy(mel.data.begin() + (size_t) j * mel.n_len + f0, mel.data.begin() + (size_t) j * mel.n_len + f1,
+                  out.buf.begin() + (size_t) j * out.nx);
+    }
+    return out.nx > 0;
+}
+
+static int audition_encode_window(struct audition_ctx * ctx, int n_threads, audition_audio_f32 & mel, int trim_prefix,
+                                  int trim_suffix, std::vector<float> & out) {
+    const int n_conv = (mel.nx - 1) / 2 + 1;
+    const int n_cached = ctx->whisper_kv_cache.buffer ? ctx->whisper_kv_cache.iter * (n_conv - trim_prefix - trim_suffix) : 0;
+    if (ctx->whisper_kv_cache.buffer && n_cached + n_conv >= ctx->whisper_kv_cache.size) {
+        audition_whisper_clear_kv_cache(ctx);
+    }
+    ctx->trim_prefix = trim_prefix;
+    ctx->trim_suffix = trim_suffix;
+    const int n_embd   = audition_n_mmproj_embd(ctx);
+    const int n_tokens = audition_n_output_tokens(ctx, &mel);
+    int result = -1;
+    if (n_tokens > 0) {
+        std::vector<float> emb((size_t) n_tokens * n_embd);
+        if (audition_audio_encode(ctx, n_threads, &mel, emb.data())) {
+            out.insert(out.end(), emb.begin(), emb.end());
+            result = n_tokens;
+        }
+    }
+    ctx->trim_prefix = ctx->trim_suffix = 0;
+    return result;
+}
+
+int audition_stream_encode(struct audition_ctx * ctx, int n_threads, const float * pcm, size_t n_samples,
+                           std::vector<float> & out) {
+    out.clear();
+    auto & st = ctx->stream;
+    const int sr = 16000, hop = 160, half_window = 200;
+    const int chunk_frames = 100;      // 1000 ms
+    const int redundancy   = 2;        // cnn_redundancy_ms = 20
+    const size_t first_required = (size_t) (1035 * sr / 1000);              // FIRST_CHUNK_MS
+    const size_t first_chunk    = std::max<size_t>(hop, first_required / hop * hop);
+    const bool   is_first       = st.chunk_idx == 0;
+
+    st.pending.insert(st.pending.end(), pcm, pcm + n_samples);
+    if (is_first && st.pending.size() < first_required) {
+        st.pending.insert(st.pending.begin(), first_required - st.pending.size(), 0.0f);
+    }
+    const size_t need = is_first ? first_chunk : (size_t) sr;
+    if (st.pending.size() < need) {
+        return 0;
+    }
+    st.buffer.insert(st.buffer.end(), st.pending.begin(), st.pending.begin() + need);
+    st.pending.erase(st.pending.begin(), st.pending.begin() + need);
+
+    {
+        const size_t L = st.buffer.size();
+        if (L >= (size_t) 30 * sr) {
+            size_t drop  = (size_t) 10 * sr;
+            size_t guard = std::min<size_t>((size_t) sr, L - drop);
+            drop = std::min(drop, L - guard);
+            drop = drop / hop * hop;
+            if (drop > 0) {
+                st.buffer.erase(st.buffer.begin(), st.buffer.begin() + drop);
+                st.base_T += (int64_t) (drop / hop);
+            }
+        }
+    }
+
+    const size_t  L        = st.buffer.size();
+    const int64_t T_full   = (int64_t) (L / hop);
+    const int64_t stable_T = std::min<int64_t>(T_full, L < (size_t) half_window ? 0 : (int64_t) ((L - half_window) / hop + 1));
+    const int64_t core_start = st.last_emitted_T;
+    const int64_t core_end   = core_start + chunk_frames;
+    if (st.base_T + stable_T < core_end + redundancy) {
+        LOG_WRN("%s: not enough stable mel frames (%lld < %lld)\n", __func__,
+                (long long) (st.base_T + stable_T), (long long) (core_end + redundancy));
+        return 0;
+    }
+    const int64_t emit_start = std::max<int64_t>(0, core_start - redundancy) - st.base_T;
+    const int64_t emit_end   = core_end + redundancy - st.base_T;
+    st.last_emitted_T = core_end;
+
+    audition_audio_f32 mel;
+    if (!audition_mel_window(ctx, st.buffer.data(), L, L < (size_t) 5 * sr, emit_start, emit_end, mel)) {
+        return -1;
+    }
+    const int prefix_frames = is_first ? 0 : redundancy;
+    const int n = audition_encode_window(ctx, n_threads, mel, prefix_frames > 0 ? (prefix_frames + 1) / 2 : 0,
+                                         (redundancy + 1) / 2, out);
+    st.chunk_idx++;
+    return n;
+}
+
+int audition_offline_encode_chunked(struct audition_ctx * ctx, int n_threads, const float * pcm, size_t n_samples,
+                                    std::vector<float> & out) {
+    out.clear();
+    const int hop = 160, chunk_frames = 100, redundancy = 2;
+    const int64_t n_frames = (int64_t) ((n_samples + hop - 1) / hop);
+    std::vector<float> padded(pcm, pcm + n_samples);
+    padded.resize(n_samples + 4 * 400, 0.0f);
+    const int64_t n_conv = (n_frames - 1) / 2 + 1;
+
+    audition_whisper_clear_kv_cache(ctx);
+    int total = 0;
+    for (int64_t c = 0; (c + 1) * (chunk_frames / 2) <= n_conv; c++) {
+        const int64_t f0 = std::max<int64_t>(0, c * chunk_frames - redundancy);
+        const int64_t f1 = std::min<int64_t>(n_frames, (c + 1) * chunk_frames + redundancy);
+        audition_audio_f32 mel;
+        if (!audition_mel_window(ctx, padded.data(), padded.size(), false, f0, f1, mel)) {
+            total = -1;
+            break;
+        }
+        const int trim_prefix = c == 0 ? 0 : (redundancy + 1) / 2;
+        const int trim_suffix = (mel.nx - 1) / 2 + 1 - trim_prefix - chunk_frames / 2;
+        const int n = audition_encode_window(ctx, n_threads, mel, trim_prefix, std::max(0, trim_suffix), out);
+        if (n < 0) {
+            total = -1;
+            break;
+        }
+        total += n;
+    }
+    audition_whisper_clear_kv_cache(ctx);
+    return total;
 }

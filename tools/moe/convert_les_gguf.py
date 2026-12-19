@@ -527,6 +527,21 @@ def pack(args: argparse.Namespace) -> int:
     writer.add_string("les.moe.pipeline", PIPELINE_LABEL)
     writer.add_string("les.moe.layout", json.dumps(layout, separators=(",", ":")))
 
+    # Optional per-layer decode-time top-k.
+    if getattr(args, "expert_prun", None):
+        values = [int(v) for v in str(args.expert_prun).replace(" ", "").split(",") if v != ""]
+        if len(values) == 1:
+            values = values * len(layout["layers"])
+        if len(values) > len(layout["layers"]):
+            raise PackError(f"--expert-prun has {len(values)} values, model has {len(layout['layers'])} layers")
+        values += [0] * (len(layout["layers"]) - len(values))
+        default_used = int(layout["defaults"]["n_expert_used"])
+        for il, value in enumerate(values):
+            if value < 0 or value > default_used:
+                raise PackError(f"--expert-prun layer {il}: {value} outside [0, {default_used}]")
+        writer.add_array(f"{arch}.moe_expert_prun", values)
+        print(f"moe_expert_prun: {values[:6]}{' ...' if len(values) > 6 else ''} (n_expert_used={default_used})")
+
     # 常驻张量在前：加载期的预读上界 = 第一个专家区的偏移。
     for tensor in resident:
         writer.add_tensor(tensor.name, tensor.data, raw_shape=tensor.data.shape,
@@ -755,6 +770,10 @@ def main() -> int:
     p_pack.add_argument("--model", required=True, help="source gguf with inline experts")
     p_pack.add_argument("--out", required=True, help="output gguf")
     p_pack.add_argument("--force", action="store_true", help="overwrite the output")
+    p_pack.add_argument(
+        "--expert-prun", default=None,
+        help="decode-time MoE top-k: one value broadcast to all layers, or a comma list per layer "
+             "(LES 2.0 expert pruning; written as {arch}.moe_expert_prun)")
     p_pack.add_argument(
         "--predictor", default=None,
         help="trained expert predictor gguf to pack into the same file (stays resident)")

@@ -1,11 +1,18 @@
+#include <random>
 #include "ggml.h"
 #include "llama.h"
 #include "tts-condition-graph.h"
+#include "token2wav/t2w-config.h"
+#include "omni-version.h"
 
 #include <thread>
 #include <memory>
 #include <vector>
 #include <string>
+#include <cstdio>
+#if defined(__unix__) || (defined(__APPLE__) && defined(__MACH__))
+#include <dirent.h>
+#endif
 #include <queue>
 #include <mutex>
 #include <condition_variable>
@@ -85,6 +92,8 @@ struct T2WOut {
     std::vector<llama_token> audio_tokens;  // Audio token IDs (25 tokens per chunk)
     bool is_final = false;  // Whether this is the final chunk (turn end)
     bool is_chunk_end = false;  // Whether this is the end of a TTS chunk (flush buffer, but not final)
+    // -1 = auto; 0/1 = explicit flush of the unit.
+    int flush_mode = -1;
     int round_idx = -1;  // 🔧 [修复目录同步] 轮次索引，由 TTS 线程设置，T2W 线程使用此值确定输出目录
     std::chrono::steady_clock::time_point enqueue_time = std::chrono::steady_clock::now();
 };
@@ -96,6 +105,7 @@ struct T2WThreadInfo {
     std::condition_variable cv;
     std::chrono::steady_clock::time_point start;
     std::chrono::steady_clock::time_point end;
+    std::atomic<bool> processing{false};
 
     T2WThreadInfo(int maxQueueSize) : MAX_QUEUE_SIZE(maxQueueSize) {}
 };
@@ -167,7 +177,42 @@ struct projector_model {
 // ============================================================================
 using audio_output_cb_t = std::function<void(const float * samples, int n_samples, int sample_rate, bool is_final)>;
 
+// Resolve a component GGUF inside `dir` (canonical name first, then any *.gguf).
+inline std::string omni_resolve_model_file(const std::string & dir, const std::string & canonical_name, bool want_projector) {
+    const std::string canonical = dir + "/" + canonical_name;
+    if (FILE * f = fopen(canonical.c_str(), "rb")) {
+        fclose(f);
+        return canonical;
+    }
+#if defined(__unix__) || (defined(__APPLE__) && defined(__MACH__))
+    std::string best;
+    if (DIR * d = opendir(dir.c_str())) {
+        while (struct dirent * ent = readdir(d)) {
+            const std::string name = ent->d_name;
+            if (name.size() < 5 || name.compare(name.size() - 5, 5, ".gguf") != 0) {
+                continue;
+            }
+            const bool is_projector = name.find("projector") != std::string::npos;
+            if (is_projector != want_projector) {
+                continue;
+            }
+            if (best.empty() || name < best) {
+                best = name;
+            }
+        }
+        closedir(d);
+    }
+    return best.empty() ? canonical : dir + "/" + best;
+#else
+    return canonical;
+#endif
+}
+
 struct omni_context {
+    omni::OmniVersion version = omni::OmniVersion::O45;
+
+    omni::flow::T2WConfig t2w_config = omni::flow::T2WConfig::deployment_defaults();
+    bool t2w_simplex_first_push = true;
     struct vision_ctx * ctx_vision = NULL;
     struct audition_ctx * ctx_audio = NULL;
     
@@ -226,6 +271,10 @@ struct omni_context {
     
     // RoPE 位置偏移（用于 RoPE 位置重对齐后的 position_ids 计算）
     int position_offset = 0;
+
+    // KV bookkeeping for multi-section RoPE: live cells = n_past - dropped + extra.
+    int kv_dropped_pos = 0;
+    std::vector<std::pair<int, int>> kv_extra_cells;
     
     // 滑窗统计
     int sliding_event_count = 0;         // 滑窗触发次数
@@ -310,7 +359,7 @@ struct omni_context {
     // ==================== 双工模式参数 ====================
     // 每个 chunk 最大生成 token 数（用于限制单次 speak 长度，便于及时响应打断）
     // 设置为 0 表示无限制
-    int max_new_speak_tokens_per_chunk = 26;
+    int max_new_speak_tokens_per_chunk = 20;
     
     // listen_prob_scale: 调整 <|listen|> token 的采样概率
     // 1.0: Python 默认
@@ -389,6 +438,10 @@ struct omni_context {
     float * emb_text_weight = nullptr;
     int emb_text_vocab_size = 0;
     int emb_text_hidden_size = 0;
+
+    // TTS protocol token ids (LLM-vocabulary ids, resolved per version).
+    int tts_audio_bos_token_id = 151687;
+    int tts_text_eos_token_id   = 151692;
     
     // projector_semantic: two-layer MLP (4096 -> 768 -> 768)
     // Legacy float* weights (kept for backward compatibility)
@@ -482,6 +535,20 @@ struct omni_context {
     llama_token tts_bos_token_id = -1;           // <|tts_bos|>: TTS 开始（用于双工强制继续说话）
     llama_token special_token_unit_end = -1;     // </unit>: unit 结束标记（双工 chunk 边界）
     llama_token special_token_tts_pad = -1;      // <|tts_pad|>: TTS 填充（双工模式下禁止采样）
+
+    // Duplex slot protocol state.
+    bool duplex_slot_protocol = false;
+    llama_token special_token_user_video_slot_start = -1;  // <user_video_slot>
+    llama_token special_token_user_video_slot_end   = -1;  // </user_video_slot>
+    llama_token special_token_user_audio_slot_start = -1;  // <user_audio_slot>
+    llama_token special_token_user_audio_slot_end   = -1;  // </user_audio_slot>
+    llama_token special_token_ai_spoken_slot_start  = -1;  // <ai_spoken_slot>
+    llama_token special_token_ai_spoken_slot_end    = -1;  // </ai_spoken_slot>
+    bool duplex_spoken_slot_open = false;
+
+    // Duplex decoder state.
+    std::vector<llama_token> duplex_generated_tokens;
+    std::mt19937 duplex_rng{42};
 };
 
 //
@@ -503,7 +570,11 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
                                 int tts_gpu_layers = -1, const std::string & token2wav_device = "gpu:0",
                                 bool duplex_mode = false,
                                 llama_model * existing_model = nullptr, llama_context * existing_ctx = nullptr,
-                                const std::string & base_output_dir = "./tools/omni/output");
+                                const std::string & base_output_dir = "./tools/omni/output",
+                                omni::OmniVersion version_request = omni::OmniVersion::Auto);
+
+// Request the existing cooperative break and wake the TTS/T2W workers.
+void omni_abort_audio(struct omni_context * ctx_omni);
 
 void omni_free(struct omni_context * ctx_omni);
 // Stop/join inference threads and clear queues so the same context can serve a
@@ -556,6 +627,9 @@ struct OmniDuplexFrame {
     std::string img_fname;          // 该帧图片文件路径，空字符串表示无图片
     int max_slice_nums = -1;        // 与 stream_prefill 同义；-1 表示用全局
     int64_t user_seq = 0;           // 调用方自定义序号，原样回传到 result
+
+    // Direct PCM input (mono float); overrides aud_fname.
+    std::shared_ptr<std::vector<float>> pcm;
 };
 
 struct OmniDuplexFrameResult {
@@ -587,6 +661,12 @@ bool omni_duplex_session_begin(struct omni_context * ctx_omni,
 int64_t omni_duplex_push_frame(struct omni_context * ctx_omni,
                                const OmniDuplexFrame & frame);
 
+// Push one unit of PCM samples directly (mono float, omni_audio_sample_rate).
+int64_t omni_duplex_push_pcm(struct omni_context * ctx_omni,
+                             const float * samples,
+                             int           n_samples,
+                             int64_t       user_seq = 0);
+
 // 阻塞拿下一帧的处理结果（按 push 顺序 FIFO）。
 //   timeout_ms < 0 : 无限等待
 //   timeout_ms = 0 : 非阻塞 try_pop
@@ -608,6 +688,9 @@ void omni_duplex_session_end(struct omni_context * ctx_omni);
 bool omni_duplex_drain_tts_audio(struct omni_context * ctx_omni,
                                  int max_wait_ms = 120000,
                                  int idle_ms = 3000);
+
+// Decode an audio file into 16 kHz mono float PCM.
+bool omni_decode_audio_file_to_pcm(const char * path, std::vector<float> & pcm);
 
 bool stop_speek(struct omni_context * ctx_omni);
 

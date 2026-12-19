@@ -129,6 +129,9 @@ public:
 
     bool get_can_shift() const override;
 
+    void set_mrope_shift(bool enable) override { mrope_shift = enable; }
+    bool get_mrope_shift() const override { return mrope_shift; }
+
     void clear(bool data) override;
 
     bool seq_rm  (llama_seq_id seq_id,                              llama_pos p0, llama_pos p1) override;
@@ -282,6 +285,8 @@ private:
 
     // env: LLAMA_ATTN_ROT_DISABLE
     bool attn_rot_k = false;
+
+    bool mrope_shift = false;
     bool attn_rot_v = false;
 
     // if all layers participating in the cache have constant head size, the value is stored here

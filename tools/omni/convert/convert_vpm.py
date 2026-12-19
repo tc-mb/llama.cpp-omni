@@ -493,6 +493,8 @@ ap.add_argument("--clip-model-is-vision", action="store_true", required=False,
 ap.add_argument("--clip-model-is-openclip", action="store_true", required=False,
                 help="The clip model is from openclip (for ViT-SO400M type))")
 ap.add_argument("--minicpmv-projector", help="Path to minicpmv.projector file. If specified, save an image encoder for MiniCPM-V models.")
+ap.add_argument("--vit-merger-layer", type=int, default=6,
+                help="MiniCPM-o 5 ViT merger insertion layer (clip.vision.wa_layer_indexes)")
 ap.add_argument("--projector-type", help="Type of projector. Possible values: mlp, ldp, ldpv2", choices=["mlp", "ldp", "ldpv2"], default="mlp")
 ap.add_argument("-o", "--output-dir", help="Directory to save GGUF files. Default is the original model directory", default=None)
 # Example --image_mean 0.48145466 0.4578275 0.40821073 --image_std 0.26862954 0.26130258 0.27577711
@@ -566,6 +568,13 @@ if args.use_f32:
 
 minicpmv_version = args.minicpmv_version
 
+vit_merger_path = None
+if args.minicpmv_projector:
+    candidate = os.path.join(os.path.dirname(os.path.abspath(args.minicpmv_projector)), "minicpmv.vit_merger")
+    if os.path.exists(candidate):
+        vit_merger_path = candidate
+        minicpmv_version = 100046
+
 # Use actual config values instead of hardcoded ones
 if model_config:
     # For the projector/resampler, use the main model's hidden_size
@@ -618,6 +627,9 @@ else:
         block_count = 27
     elif minicpmv_version == 100045:
         emb_dim = 4096
+        block_count = 27
+    elif minicpmv_version == 100046:
+        emb_dim = 1152
         block_count = 27
         
     default_vision_config = {
@@ -791,6 +803,14 @@ def get_2d_sincos_pos_embed(embed_dim, grid_size, cls_token=False):
     return pos_embed
 
 def _replace_name_resampler(s, v):
+    mm_renames = (
+        ("resampler.mlp.0.mlp.0.", "mm.up."),
+        ("resampler.mlp.0.mlp.2.", "mm.down."),
+        ("resampler.mlp.0.pre_norm.", "mm.input_norm."),
+    )
+    for src, dst in mm_renames:
+        if s.startswith(src):
+            return {dst + s[len(src):]: v}
     if re.match("resampler.pos_embed", s):
         return {
             s: v,
@@ -808,6 +828,30 @@ def _replace_name_resampler(s, v):
             re.sub("attn.in_proj_", "attn.v.", s): v.chunk(3, dim=0)[2],
         }
     return {s: v}
+
+def _replace_name_vit_merger(s, v):
+    """Map the HF ViTWindowAttentionMerger tensors to omni's v.vit_merger.* names.
+
+    Python's forward uses layer_norm1, self_attn, pre_norm, linear_1 and linear_2
+    only; layer_norm2 / mlp are copied at merge time but never applied, so drop them.
+    """
+    drops = ("vit_merger.layer_norm2.", "vit_merger.mlp.")
+    if s.startswith(drops):
+        return {}
+    renames = (
+        ("vit_merger.layer_norm1.", "v.vit_merger.ln1."),
+        ("vit_merger.self_attn.q_proj.", "v.vit_merger.attn_q."),
+        ("vit_merger.self_attn.k_proj.", "v.vit_merger.attn_k."),
+        ("vit_merger.self_attn.v_proj.", "v.vit_merger.attn_v."),
+        ("vit_merger.self_attn.out_proj.", "v.vit_merger.attn_out."),
+        ("vit_merger.pre_norm.", "v.vit_merger.ds_ln."),
+        ("vit_merger.linear_1.", "v.vit_merger.ds_ffn_up."),
+        ("vit_merger.linear_2.", "v.vit_merger.ds_ffn_down."),
+    )
+    for src, dst in renames:
+        if s.startswith(src):
+            return {dst + s[len(src):]: v}
+    raise ValueError(f"unexpected vit_merger tensor: {s}")
 
 if has_minicpmv_projector:
     projector = torch.load(args.minicpmv_projector)
@@ -842,6 +886,27 @@ if has_minicpmv_projector:
         print(f"{name} - {ftype_str[ftype_cur]} - shape = {data.shape}")
 
     print("Projector tensors added\n")
+
+    if vit_merger_path:
+        merger = torch.load(vit_merger_path)
+        merged = {}
+        for k, v in merger.items():
+            merged.update(_replace_name_vit_merger(k, v))
+        for name, data in merged.items():
+            data = data.squeeze().numpy()
+            if ftype == 1 and name[-7:] == ".weight" and data.ndim == 2:
+                data = data.astype(np.float16)
+                ftype_cur = 1
+            else:
+                data = data.astype(np.float32)
+                ftype_cur = 0
+            fout.add_tensor(name, data)
+            print(f"{name} - {ftype_str[ftype_cur]} - shape = {data.shape}")
+
+        fout.add_string("clip.projector_type", "minicpmo5")
+        fout.add_vision_projector_scale_factor(4)
+        fout.add_vision_wa_layer_indexes([args.vit_merger_layer])
+        print(f"ViT merger tensors added (insert_layer_id={args.vit_merger_layer})\n")
 
 def _replace_name(s, v):
     s = "vision_model." + s
