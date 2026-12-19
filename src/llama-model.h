@@ -9,6 +9,7 @@
 
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -762,6 +763,14 @@ protected:
 
     struct impl;
     std::unique_ptr<impl> pimpl;
+
+private:
+    friend class llama_moe_slot_runtime;
+    // Contexts share the model's physical expert tensors. Disable cross-phase reuse
+    // for a group of overlapping runtimes until all members of that group are gone.
+    mutable std::mutex moe_window_users_mutex;
+    struct moe_window_group;
+    mutable std::weak_ptr<moe_window_group> moe_window_users;
 };
 
 llama_model * llama_model_create(llm_arch arch, const llama_model_params & params);

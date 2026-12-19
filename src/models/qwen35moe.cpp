@@ -83,6 +83,12 @@ void llama_model_qwen35moe::load_arch_tensors(llama_model_loader & ml) {
     };
     const int64_t prefill_cap = moe_slot_bank_size();
 
+    // Split the prefill bank into rotating per-layer sub-segments so the
+    // prefetch worker can read layer L+K while layer L computes.
+    const int64_t pf_n_exp  = std::max<int64_t>(1, hparams.n_expert);
+    const int64_t pf_layers = std::max<int64_t>(1, prefill_cap / pf_n_exp);
+    const int64_t pf_width  = std::min<int64_t>(pf_n_exp, prefill_cap);
+
     const llm_tensor fam_ids[4] = {
         LLM_TENSOR_FFN_GATE_UP_EXPS, LLM_TENSOR_FFN_GATE_EXPS,
         LLM_TENSOR_FFN_UP_EXPS,      LLM_TENSOR_FFN_DOWN_EXPS,
@@ -349,16 +355,16 @@ void llama_model_qwen35moe::load_arch_tensors(llama_model_loader & ml) {
                     }
                 }
 
-                // 组长的张量就是 base 本身（ne[2] = 组的容量），必须换成 view 才能进图：
-                // 否则 base 的 ne[2] 可能 > 1024，Metal 的 mul_mat_id 会断言崩溃。
+                // Each layer gets its own rotating sub-segment view of base.
                 for (size_t j = 0; j < members.size(); ++j) {
                     auto & L = layers[members[j]];
+                    const std::string orig = ggml_get_name(j == 0 ? base : L.*fams[fi].pf);
                     if (j == 0) {
-                        const std::string orig = ggml_get_name(base);
                         ggml_set_name(base, (orig + ".base").c_str());
-                        L.*fams[fi].pf = ml.window_expert_slot_tensor(
-                            orig.c_str(), base, 0, prefill_cap, e->bytes_per_expert);
                     }
+                    const int64_t seg = (int64_t) (j % (size_t) pf_layers) * pf_width;
+                    L.*fams[fi].pf = ml.window_expert_slot_tensor(
+                        orig.c_str(), base, seg, pf_width, e->bytes_per_expert);
                     n_win++;
                     if (dec_enabled) {
                         const std::string n2 = format("%s.dec", ggml_get_name(L.*fams[fi].pf));
@@ -417,6 +423,46 @@ llama_model_qwen35moe::graph::graph(const llama_model & model, const llm_graph_p
 
     // MTP/NextN layers are loaded as extra decoder blocks but not executed in the main pass.
     const int n_transformer_layers = n_layer - (int) hparams.nextn_predict_layers;
+
+    // Lookahead depth for decode; non-zero enables per-layer routing prediction in prefill.
+    const int prediction_gate = moe_slots ? moe_slots->routing_prediction_width(ubatch.n_tokens) : 0;
+
+    // Match prefill prefetch width to the target layer's top-k table.
+    static const bool align_prefetch_width = [] {
+        const char * s = std::getenv("LLAMA_MOE_PREFETCH_WIDTH_ALIGN");
+        return !(s && *s && *s == '0');
+    }();
+
+    const auto prefetch_width_for = [&](int target) -> int {
+        if (prediction_gate <= 0) {
+            return 0;
+        }
+        if (!align_prefetch_width || ubatch.n_tokens == 1) {
+            return prediction_gate;
+        }
+        const int64_t k = moe_n_expert_used(target, n_expert_used);
+        return (int) std::min<int64_t>(prediction_gate, std::max<int64_t>(k, 1));
+    };
+
+    // Log the per-layer prefetch width table once (indexed by target layer).
+    if (prediction_gate > 0 && ubatch.n_tokens > 1 && !cparams.warmup) {
+        static bool prefetch_width_logged = false;
+        if (!prefetch_width_logged) {
+            prefetch_width_logged = true;
+            std::string table;
+            double sum = 0.0;
+            int n = 0;
+            for (int j = 0; j < n_transformer_layers; ++j) {
+                const int w = prefetch_width_for(j);
+                sum += w;
+                ++n;
+                table += (j ? "," : "") + std::to_string(j) + ":" + std::to_string(w);
+            }
+            fprintf(stderr, "[les] prefill-prefetch-width: align=%d mean=%.2f [%s]\n",
+                    (int) align_prefetch_width, n ? sum / n : 0.0, table.c_str());
+        }
+    }
+
     for (int il = 0; il < n_transformer_layers; ++il) {
         res->t_layer_inp[il] = inpL;
 
@@ -453,11 +499,12 @@ llama_model_qwen35moe::graph::graph(const llama_model & model, const llm_graph_p
         cb(attn_post_norm, "attn_post_norm", il);
 
         ggml_tensor * lookahead_next = nullptr;
-        if (moe_slots && moe_slots->lookahead_prefetch_enabled() && ubatch.n_tokens == 1 &&
-            il + 1 < n_layer && model.layers[il + 1].ffn_gate_inp != nullptr) {
+        const int prefetch_width = il + 1 < n_layer && model.layers[il + 1].ffn_gate_inp != nullptr
+                                 ? prefetch_width_for(il + 1) : 0;
+        if (prefetch_width > 0) {
             ggml_tensor * prefetch_router_logits = build_lora_mm(model.layers[il + 1].ffn_gate_inp, attn_post_norm);
             cb(prefetch_router_logits, "prefetch_router_logits", il);
-            lookahead_next = ggml_cont(ctx0, ggml_argsort_top_k(ctx0, prefetch_router_logits, moe_slots->lookahead_prefetch_depth()));
+            lookahead_next = ggml_cont(ctx0, ggml_argsort_top_k(ctx0, prefetch_router_logits, prefetch_width));
             cb(lookahead_next, "prefetch_topk", il);
             ggml_build_forward_expand(gf, lookahead_next);
         }

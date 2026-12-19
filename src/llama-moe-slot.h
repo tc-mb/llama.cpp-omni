@@ -13,6 +13,7 @@ public:
     ~llama_moe_slot_runtime();
 
     bool uses_layer(int layer) const;
+    int  routing_prediction_width(int64_t rows) const;
     bool lookahead_prefetch_enabled() const;
     int  lookahead_prefetch_depth() const;
     /// 每层 decode 窗口宽度（slot 数）。0 = 未启用按层窗口。
@@ -81,13 +82,16 @@ public:
     /// 末尾保留多少个位置用于「延后读取」。0 = 关闭 A2。
     int  matmul_split() const;
 
+    /// Prefill top-k split point (first batch size, 0 = off).
+    int  prefill_split_point(int n_used) const;
+
     /// 一轮完整生成结束后拆掉专家缓存的 Metal 包装，丢掉宿主物理页。
     /// 下次 process() / llama_decode 会自动再包。页内容作废，必须清 LRU。
     void park_expert_memory();
     void ensure_unparked();
 
     /// 在 prefill 之前、空闲期把静态预热表读进各层 decode 窗口（见 LLAMA_MOE_PREWARM）。
-    /// decode 段与 prefill 段物理分离，所以这笔读能活过 prefill，阶段切换只重挂映射。
+    /// Private decode slots and their expert mappings survive shared-bank prefill.
     /// 调用期间不得有 decode 在飞（App：mmproj 卸载后、prefill 前）。
     void prewarm_experts();
 
