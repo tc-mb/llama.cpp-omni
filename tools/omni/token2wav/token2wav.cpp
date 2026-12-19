@@ -14,18 +14,17 @@ bool Token2WavSession::init_from_prompt_cache_gguf(const std::string & encoder_g
                                                    const std::string & vocoder_gguf,
                                                    const std::string & device_token2mel,
                                                    const std::string & device_vocoder,
-                                                   int                 n_timesteps,
-                                                   float               temperature,
+                                                   const T2WConfig & config,
                                                    const std::string & coreml_model_path,
                                                    const std::string & trt_vocoder_engine) {
     // 初始化方式第一种，仅需使用此方式即可，加载模型所有的gguf内容
     const auto t0 = std::chrono::steady_clock::now();
     reset();
     if (!t2w.load_models(encoder_gguf, flow_matching_gguf, flow_extra_gguf, vocoder_gguf, device_token2mel,
-                         device_vocoder, coreml_model_path, trt_vocoder_engine)) {
+                         device_vocoder, coreml_model_path, config, trt_vocoder_engine)) {
         return false;
     }
-    if (!t2w.start_stream_with_prompt_cache_gguf(prompt_cache_gguf_path, n_timesteps, temperature)) {
+    if (!t2w.start_stream_with_prompt_cache_gguf(prompt_cache_gguf_path)) {
         return false;
     }
     const auto   t1     = std::chrono::steady_clock::now();
@@ -45,21 +44,20 @@ bool Token2WavSession::init_from_prompt_bundle(const std::string & encoder_gguf,
                                                const std::string & vocoder_gguf,
                                                const std::string & device_token2mel,
                                                const std::string & device_vocoder,
-                                               int                 n_timesteps,
-                                               float               temperature,
+                                               const T2WConfig & config,
                                                const std::string & coreml_model_path,
                                                const std::string & trt_vocoder_engine) {
     // 初始化方式第二种（如要更换示例音频使用此接口作为备用）
     reset();
     if (!t2w.load_models(encoder_gguf, flow_matching_gguf, flow_extra_gguf, vocoder_gguf, device_token2mel,
-                         device_vocoder, coreml_model_path, trt_vocoder_engine)) {
+                         device_vocoder, coreml_model_path, config, trt_vocoder_engine)) {
         return false;
     }
     Token2Mel::PromptBundle pb;
     if (!Token2Mel::load_prompt_bundle_dir(prompt_bundle_dir, pb)) {
         return false;
     }
-    if (!t2w.start_stream_with_prompt(pb, n_timesteps, temperature)) {
+    if (!t2w.start_stream_with_prompt(pb)) {
         return false;
     }
     return true;
@@ -72,10 +70,9 @@ bool Token2WavSession::feed_window(const int32_t *      tokens,
     // 推理送入token第一种（vector返回，持续写到vector中。调用方持有wave_bt_out，返回后数据还在）
     // 在外部做好25token+下一个chunk的3个token，送入28token
     wave_bt_out.clear();
+    if (t2w.version() == T2WVersion::O5 && !pending_.empty()) { return false; }
     int64_t T_audio = 0;
     if (!t2w.push_tokens_window(tokens, n_tokens, is_final, wave_bt_out, T_audio)) {
-        std::fprintf(stderr, "Token2WavSession::feed_window failed: n_tokens=%lld is_final=%d\n",
-                     (long long) n_tokens, (int) is_final);
         return false;
     }
     return true;
@@ -88,10 +85,9 @@ bool Token2WavSession::feed_window(const int32_t *              tokens,
     // 推理送入token第一种（callback返回，等于调一下就推出来一个chunk，不会有队列存。先把结果写到成员中，再通过回调拿到wave_tmp_.data() ）
     // 在外部做好25token+下一个chunk的3个token，送入28token（example中使用此回调方式，适合边生成边推出）
     wave_tmp_.clear();
+    if (t2w.version() == T2WVersion::O5 && !pending_.empty()) { return false; }
     int64_t T_audio = 0;
     if (!t2w.push_tokens_window(tokens, n_tokens, is_final, wave_tmp_, T_audio)) {
-        std::fprintf(stderr, "Token2WavSession::feed_window(callback) failed: n_tokens=%lld is_final=%d\n",
-                     (long long) n_tokens, (int) is_final);
         return false;
     }
     if (on_audio_chunk && !wave_tmp_.empty()) {
@@ -112,6 +108,11 @@ bool Token2WavSession::feed_tokens(const int32_t *      tokens,
                                    int64_t              n_tokens,
                                    bool                 is_final,
                                    std::vector<float> & wave_bt_out) {
+    if (t2w.version() == T2WVersion::O5) {
+        if (n_tokens < 0 || (!tokens && n_tokens > 0)) { return false; }
+        return feed_unit(n_tokens ? std::vector<int32_t>(tokens, tokens + n_tokens) : std::vector<int32_t>{},
+                         false, is_final, wave_bt_out);
+    }
     // 推理送入token第二种（vector返回）（不推荐使用）
     // 上层没切好没切好，此处内部自动累积25+3开始推理
     wave_bt_out.clear();
@@ -149,6 +150,11 @@ bool Token2WavSession::feed_tokens(const int32_t *              tokens,
                                    int64_t                      n_tokens,
                                    bool                         is_final,
                                    const audio_chunk_callback & on_audio_chunk) {
+    if (t2w.version() == T2WVersion::O5) {
+        if (!feed_tokens(tokens, n_tokens, is_final, wave_tmp_)) { return false; }
+        if (on_audio_chunk && !wave_tmp_.empty()) { on_audio_chunk(wave_tmp_.data(), wave_tmp_.size()); }
+        return true;
+    }
     // 推理送入token第二种（callback返回）（不推荐使用）
     // 上层没切好没切好，此处内部自动累积25+3开始推理
     if (tokens && n_tokens > 0) {
@@ -191,5 +197,78 @@ void Token2WavSession::reset() {
     t2w.reset_stream();
 }
 
-}  // namespace flow
-}  // namespace omni
+bool Token2WavSession::begin_turn() {
+    if (!t2w.begin_turn()) {
+        return false;
+    }
+    pending_.clear();
+    wave_tmp_.clear();
+    return true;
+}
+
+bool Token2WavSession::feed_unit(const std::vector<int32_t> & tokens, bool force_flush, bool final,
+                                 std::vector<float> & pcm) {
+    pcm.clear();
+    if (t2w.version() != T2WVersion::O5) {
+        return false;
+    }
+    if (t2w.finalized() && (!tokens.empty() || !final)) {
+        return false;
+    }
+    for (int32_t token : tokens) {
+        if (token < 0 || token >= 6561) {
+            return false;
+        }
+    }
+    pending_.insert(pending_.end(), tokens.begin(), tokens.end());
+    const size_t minimum = force_flush ? 10 : Token2Mel::kDt;
+    while (pending_.size() >= minimum) {
+        size_t count = std::min<size_t>(Token2Mel::kDt, pending_.size());
+        std::vector<float> chunk;
+        int64_t samples = 0;
+        if (!t2w.push_tokens_window(pending_.data(), count, false, chunk, samples)) {
+            return false;
+        }
+        pcm.insert(pcm.end(), chunk.begin(), chunk.end());
+        pending_.erase(pending_.begin(), pending_.begin() + std::min<size_t>(25, count - 3));
+    }
+    if (final) {
+        std::vector<float> chunk;
+        int64_t samples = 0;
+        if (!t2w.push_tokens_window(pending_.empty() ? nullptr : pending_.data(), pending_.size(), true, chunk,
+                                    samples)) {
+            return false;
+        }
+        pcm.insert(pcm.end(), chunk.begin(), chunk.end());
+        pending_.clear();
+    }
+    return true;
+}
+
+bool Token2WavSession::snapshot(Snapshot & out) const {
+    if (!t2w.snapshot(out.t2w)) {
+        return false;
+    }
+    out.pending = pending_;
+    return true;
+}
+
+bool Token2WavSession::restore(const Snapshot & state) {
+    for (int32_t token : state.pending) {
+        if (token < 0 || token >= 6561) {
+            return false;
+        }
+    }
+    if (state.t2w.vocoder.finalized && !state.pending.empty()) {
+        return false;
+    }
+    if (state.pending.size() >= Token2Mel::kDt || !t2w.restore(state.t2w)) {
+        return false;
+    }
+    pending_ = state.pending;
+    wave_tmp_.clear();
+    return true;
+}
+
+} // namespace flow
+} // namespace omni

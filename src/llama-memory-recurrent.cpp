@@ -399,6 +399,19 @@ llama_pos llama_memory_recurrent::seq_pos_max(llama_seq_id seq_id) const {
     return result;
 }
 
+void llama_memory_recurrent::seq_recr_tail_set_pos(llama_seq_id seq_id, llama_pos pos) {
+    if (seq_id < 0 || (uint32_t) seq_id >= size) {
+        return;
+    }
+
+    const int32_t tail_id = cells[seq_id].tail;
+    if (tail_id < 0) {
+        return;
+    }
+
+    cells[tail_id].pos = pos;
+}
+
 void llama_memory_recurrent::set_rs_idx(llama_seq_id seq_id, uint32_t idx) {
     if (seq_id < 0 || (size_t) seq_id >= rs_idx.size()) {
         return;

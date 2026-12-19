@@ -934,6 +934,7 @@ static ggml_cgraph * clip_image_build_graph(clip_ctx * ctx, const clip_image_f32
             } break;
         case PROJECTOR_TYPE_MINICPMV4_7:
         case PROJECTOR_TYPE_MINICPM_OCR_1_0:
+        case PROJECTOR_TYPE_MINICPMO5:
             {
                 builder = std::make_unique<clip_graph_minicpmv4_7>(ctx, img);
             } break;
@@ -1359,6 +1360,7 @@ struct clip_model_loader {
                     } break;
                 case PROJECTOR_TYPE_MINICPMV4_7:
                 case PROJECTOR_TYPE_MINICPM_OCR_1_0:
+                case PROJECTOR_TYPE_MINICPMO5:
                     {
                         // MiniCPM-V 4.7 reuses the 4.6 merger projector
                         hparams.n_merge = 4;
@@ -1915,6 +1917,7 @@ struct clip_model_loader {
                     || model.proj_type == PROJECTOR_TYPE_MINICPMV4_6
                     || model.proj_type == PROJECTOR_TYPE_MINICPMV4_7
                     || model.proj_type == PROJECTOR_TYPE_MINICPM_OCR_1_0
+                    || model.proj_type == PROJECTOR_TYPE_MINICPMO5
                 ) && layer.ff_up_w && layer.ff_down_w && layer.ff_down_w->ne[0] == hparams.n_embd;
             if (is_ffn_swapped) {
                 // swap up and down weights
@@ -2046,6 +2049,7 @@ struct clip_model_loader {
                 } break;
             case PROJECTOR_TYPE_MINICPMV4_7:
             case PROJECTOR_TYPE_MINICPM_OCR_1_0:
+            case PROJECTOR_TYPE_MINICPMO5:
                 {
                     // the 4x export drops the ViT merger, so only require those tensors for 16x
                     const bool merger_required = hparams.n_merge == 4;
@@ -3074,7 +3078,8 @@ struct clip_init_result clip_init(const char * fname, struct clip_context_params
             // loading it against another one would produce plausible-looking numbers
             // from the wrong network, so the projection type is checked here.
             if (ctx_params.coreml_model_path && ctx_params.coreml_model_path[0] != '\0' &&
-                    ctx_vision->model.proj_type == PROJECTOR_TYPE_MINICPMV4_7) {
+                    (ctx_vision->model.proj_type == PROJECTOR_TYPE_MINICPMV4_7 ||
+                     ctx_vision->model.proj_type == PROJECTOR_TYPE_MINICPMO5)) {
                 ctx_vision->coreml_model = clip_coreml_loadModel_units(
                     ctx_params.coreml_model_path, ctx_params.coreml_compute_units);
                 if (ctx_vision->coreml_model) {
@@ -3410,6 +3415,7 @@ int clip_n_output_tokens(const struct clip_ctx * ctx, struct clip_image_f32 * im
             } break;
         case PROJECTOR_TYPE_MINICPMV4_7:
         case PROJECTOR_TYPE_MINICPM_OCR_1_0:
+        case PROJECTOR_TYPE_MINICPMO5:
             {
                 // 16x: ViT merger 2x2 + final merger 2x2; 4x: final merger 2x2 only
                 n_patches = n_patches / (params.n_merge * params.n_merge);
@@ -3947,6 +3953,7 @@ bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_ima
             } break;
         case PROJECTOR_TYPE_MINICPMV4_7:
         case PROJECTOR_TYPE_MINICPM_OCR_1_0:
+        case PROJECTOR_TYPE_MINICPMO5:
             {
                 const bool is_4x = hparams.n_merge == 2;
 
@@ -4675,6 +4682,7 @@ int clip_n_mmproj_embd(const struct clip_ctx * ctx) {
         case PROJECTOR_TYPE_MINICPMV4_6:
         case PROJECTOR_TYPE_MINICPMV4_7:
         case PROJECTOR_TYPE_MINICPM_OCR_1_0:
+        case PROJECTOR_TYPE_MINICPMO5:
             return ctx->model.mm_ffn_down_w->ne[1];
         case PROJECTOR_TYPE_GLM_EDGE:
             return ctx->model.mm_model_mlp_3_w->ne[1];

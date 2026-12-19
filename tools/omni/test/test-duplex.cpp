@@ -39,6 +39,7 @@
 #endif
 
 static volatile bool g_is_interrupted = false;
+static bool g_pcm_push = false;
 
 #if defined(__unix__) || (defined(__APPLE__) && defined(__MACH__)) || defined(_WIN32)
 static void sigint_handler(int signo) {
@@ -172,8 +173,10 @@ static TestModelPaths resolve_model_paths(const std::string & llm_path) {
 static void duplex_test_case(struct omni_context * ctx_omni,
                              const std::string & data_path_prefix,
                              int cnt,
-                             int stream_interval_ms) {
-    printf("\n=== Duplex test: %d chunks, interval=%dms ===\n", cnt, stream_interval_ms);
+                             int stream_interval_ms,
+                             bool pcm_push = false) {
+    printf("\n=== Duplex test: %d chunks, interval=%dms%s ===\n", cnt, stream_interval_ms,
+           pcm_push ? ", PCM push" : "");
 
     // 准备 N 个 chunk 的 (audio, image) 文件路径
     std::vector<OmniDuplexFrame> frames(cnt);
@@ -186,6 +189,15 @@ static void duplex_test_case(struct omni_context * ctx_omni,
         if (!file_exists(frames[il].aud_fname)) {
             fprintf(stderr, "[错误] 音频不存在: %s\n", frames[il].aud_fname.c_str());
             return;
+        }
+        if (pcm_push) {
+            std::vector<float> pcm;
+            if (!omni_decode_audio_file_to_pcm(frames[il].aud_fname.c_str(), pcm) || pcm.empty()) {
+                fprintf(stderr, "PCM decode failed: %s\n", frames[il].aud_fname.c_str());
+                return;
+            }
+            frames[il].pcm = std::make_shared<std::vector<float>>(std::move(pcm));
+            frames[il].aud_fname.clear();
         }
     }
 
@@ -295,6 +307,7 @@ static void show_usage(const char * prog_name) {
         "  --vision-coreml <p>   CoreML/ANE 模型路径 (.mlmodelc)；--vision-backend=coreml 时\n"
         "                        若未指定则默认 <llm 同级目录>/vision/coreml_minicpmo45_vit_all_f16.mlmodelc\n"
         "  --test <prefix> <n> 指定测试数据前缀和 chunk 数量\n"
+        "  --moe-slot-bank <n>     MoE expert slot bank size (>0 enables LES expert paging)\n"
         "  --stream-interval <ms>  push frame 的最小间隔 (默认 0=背靠背压测；\n"
         "                          设为 1000 模拟真实 MiniCPM-o 流式输入)\n"
         "  -o <dir>            输出目录 (默认: ./tools/omni/output)\n"
@@ -326,6 +339,8 @@ int main(int argc, char ** argv) {
     bool use_tts = true;
     bool run_test = false;
     int  stream_interval_ms = 0;  // 0 = 背靠背（压测）；真实流式建议 1000
+    // LES / MoE expert streaming (see docs/les). Default 0 keeps the inline-expert path.
+    int  moe_slot_bank = 0;       // >0 enables the slot bank (+ expert paging for LES ggufs)
     std::string test_prefix;
     int test_count = 0;
     std::string token2wav_device = "gpu";
@@ -369,6 +384,12 @@ int main(int argc, char ** argv) {
         }
         else if (arg == "--stream-interval" && i + 1 < argc) {
             stream_interval_ms = std::atoi(argv[++i]);
+        }
+        else if (arg == "--pcm-push") {
+            g_pcm_push = true;
+        }
+        else if (arg == "--moe-slot-bank" && i + 1 < argc) {
+            moe_slot_bank = std::atoi(argv[++i]);
         }
         else {
             fprintf(stderr, "Unknown argument: %s\n", arg.c_str());
@@ -426,6 +447,9 @@ int main(int argc, char ** argv) {
     params.tts_model = paths.tts;
     params.n_ctx = n_ctx;
     params.n_gpu_layers = n_gpu_layers;
+    if (moe_slot_bank > 0) {
+        params.moe_slot_bank = moe_slot_bank;
+    }
     if (vision_backend == "coreml") {
         params.vision_coreml_model_path = paths.vision_coreml;
     }
@@ -471,7 +495,8 @@ int main(int argc, char ** argv) {
     duplex_test_case(ctx_omni,
                      run_test ? test_prefix : default_prefix,
                      run_test ? test_count  : 2,
-                     stream_interval_ms);
+                     stream_interval_ms,
+                     g_pcm_push);
 
     // 等所有 speak 帧的 audio 文件落盘后再销毁；omni_free 会处理后续所有线程 join。
     omni_duplex_drain_tts_audio(ctx_omni);

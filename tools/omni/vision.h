@@ -98,6 +98,9 @@ bool vision_image_load_from_bytes(const unsigned char * bytes, size_t bytes_leng
 
 // vision query
 int vision_n_output_tokens(const struct vision_ctx * ctx);
+
+// Output token count for a specific image (grid-dependent for O5).
+int vision_n_output_tokens_for_image(const struct vision_ctx * ctx, const struct vision_image_f32 * img);
 int vision_n_mmproj_embd(const struct vision_ctx * ctx);
 
 // vision preprocess

@@ -596,6 +596,9 @@ extern "C" {
     LLAMA_API int32_t llama_model_n_head_kv  (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_swa      (const struct llama_model * model);
 
+    // Number of position entries per embedding/token (1 for RoPE, 4 for M-RoPE).
+    LLAMA_API uint32_t llama_n_pos_per_embd(const struct llama_model * model);
+
     // Get the model's RoPE frequency scaling factor
     LLAMA_API float llama_model_rope_freq_scale_train(const struct llama_model * model);
 
@@ -818,6 +821,15 @@ extern "C" {
 
     // Check if the memory supports shifting
     LLAMA_API bool llama_memory_can_shift(llama_memory_t mem);
+
+    // Move the recurrent-state tail position of a sequence.
+    LLAMA_API void llama_memory_recr_tail_set_pos(
+            llama_memory_t mem,
+              llama_seq_id seq_id,
+                 llama_pos pos);
+
+    // Allow uniform position shifts for multi-section RoPE (M-RoPE) memories.
+    LLAMA_API void llama_memory_set_mrope_shift(llama_memory_t mem, bool enable);
 
     //
     // State / sessions
