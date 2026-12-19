@@ -1421,6 +1421,10 @@ extern "C" {
             struct ggml_tensor  * b);
 
     // change the precision of a matrix multiplication
+    // Optional read-only F16 copy of a matrix, indexed by [k, row, k_block, row_block].
+    // Backends may use it when their selected kernel converts the F32 weights to F16.
+    GGML_API void ggml_mul_mat_set_f16_tiles(struct ggml_tensor * op, struct ggml_tensor * tiles);
+
     // set to GGML_PREC_F32 for higher precision (useful for phi-2)
     GGML_API void ggml_mul_mat_set_prec(
             struct ggml_tensor * a,

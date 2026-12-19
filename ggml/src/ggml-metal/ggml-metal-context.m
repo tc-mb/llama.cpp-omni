@@ -31,6 +31,7 @@ struct ggml_metal {
 
     ggml_metal_event_t ev_cpy; // for async copies
 
+    id<MTLCommandQueue> independent_queue;
     dispatch_queue_t d_queue;
 
     // additional, inference-time compiled pipelines
@@ -81,6 +82,23 @@ struct ggml_metal {
     bool has_error;
 };
 
+static id<MTLCommandQueue> ggml_metal_queue(ggml_metal_t ctx) {
+    return ctx->independent_queue ? ctx->independent_queue : ggml_metal_device_get_queue(ctx->dev);
+}
+
+bool ggml_metal_use_independent_queue(ggml_metal_t ctx) {
+    const struct ggml_metal_device_props * props = ggml_metal_device_get_props(ctx->dev);
+    if (ctx->independent_queue || !props->has_unified_memory || !props->use_shared_buffers) {
+        return true;
+    }
+    // Finish any setup work submitted to the device queue before switching the backend.
+    ggml_metal_synchronize(ctx);
+    if (ctx->has_error) { return false; }
+    id<MTLDevice> device = ggml_metal_device_get_obj(ctx->dev);
+    ctx->independent_queue = [device newCommandQueue];
+    return ctx->independent_queue != nil;
+}
+
 ggml_metal_t ggml_metal_init(ggml_metal_device_t dev) {
     GGML_LOG_INFO("%s: allocating\n", __func__);
 
@@ -100,9 +118,6 @@ ggml_metal_t ggml_metal_init(ggml_metal_device_t dev) {
 
     GGML_LOG_INFO("%s: picking default device: %s\n", __func__, [[device name] UTF8String]);
 
-    // TODO: would it be better to have one queue for the backend and one queue for the device?
-    //       the graph encoders and async ops would use the backend queue while the sync ops would use the device queue?
-    //res->queue = [device newCommandQueue]; [TAG_QUEUE_PER_BACKEND]
     id<MTLCommandQueue> queue = ggml_metal_device_get_queue(dev);
     if (queue == nil) {
         GGML_LOG_ERROR("%s: error: failed to create command queue\n", __func__);
@@ -187,6 +202,10 @@ ggml_metal_t ggml_metal_init(ggml_metal_device_t dev) {
 }
 
 void ggml_metal_free(ggml_metal_t ctx) {
+    if (ctx->independent_queue) {
+        ggml_metal_synchronize(ctx);
+        [ctx->independent_queue release];
+    }
     GGML_LOG_INFO("%s: deallocating\n", __func__);
 
     for (int i = 0; i < GGML_METAL_MAX_COMMAND_BUFFERS; ++i) {
@@ -223,7 +242,6 @@ void ggml_metal_free(ggml_metal_t ctx) {
 
     Block_release(ctx->encode_async);
 
-    //[ctx->queue release]; // [TAG_QUEUE_PER_BACKEND]
 
     dispatch_release(ctx->d_queue);
 
@@ -323,7 +341,7 @@ void ggml_metal_set_tensor_async(ggml_metal_t ctx, struct ggml_tensor * tensor, 
 
         // queue the copy operation into the queue of the Metal context
         // this will be queued at the end, after any currently ongoing GPU operations
-        id<MTLCommandQueue> queue = ggml_metal_device_get_queue(ctx->dev);
+        id<MTLCommandQueue> queue = ggml_metal_queue(ctx);
         id<MTLCommandBuffer> cmd_buf = [queue commandBuffer];
         id<MTLBlitCommandEncoder> encoder = [cmd_buf blitCommandEncoder];
 
@@ -367,7 +385,7 @@ void ggml_metal_get_tensor_async(ggml_metal_t ctx, const struct ggml_tensor * te
 
         // queue the copy operation into the queue of the Metal context
         // this will be queued at the end, after any currently ongoing GPU operations
-        id<MTLCommandQueue> queue = ggml_metal_device_get_queue(ctx->dev);
+        id<MTLCommandQueue> queue = ggml_metal_queue(ctx);
         id<MTLCommandBuffer> cmd_buf = [queue commandBuffer];
         id<MTLBlitCommandEncoder> encoder = [cmd_buf blitCommandEncoder];
 
@@ -394,6 +412,10 @@ void ggml_metal_get_tensor_async(ggml_metal_t ctx, const struct ggml_tensor * te
 
 bool ggml_metal_cpy_tensor_async(ggml_metal_t ctx_src, ggml_metal_t ctx_dst, const struct ggml_tensor * src, struct ggml_tensor * dst) {
     @autoreleasepool {
+        // Let the generic copy path fence both queues before overwriting storage on the other backend.
+        if (ctx_src->dev == ctx_dst->dev && ggml_metal_queue(ctx_src) != ggml_metal_queue(ctx_dst)) {
+            return false;
+        }
         struct ggml_metal_buffer_id bid_src = ggml_metal_get_buffer_id(src);
         struct ggml_metal_buffer_id bid_dst = ggml_metal_get_buffer_id(dst);
 
@@ -403,7 +425,7 @@ bool ggml_metal_cpy_tensor_async(ggml_metal_t ctx_src, ggml_metal_t ctx_dst, con
 
         // queue the copy operation into the Metal context
         // this will be queued at the end, after any currently ongoing GPU operations
-        id<MTLCommandQueue> queue = ggml_metal_device_get_queue(ctx_src->dev);
+        id<MTLCommandQueue> queue = ggml_metal_queue(ctx_src);
         id<MTLCommandBuffer> cmd_buf = [queue commandBuffer];
         id<MTLBlitCommandEncoder> encoder = [cmd_buf blitCommandEncoder];
 
@@ -504,7 +526,7 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
         }
 
         // short-hand
-        id<MTLCommandQueue> queue = ggml_metal_device_get_queue(ctx->dev);
+        id<MTLCommandQueue> queue = ggml_metal_queue(ctx);
 
         // the main thread commits the first few commands immediately
         // cmd_buf[n_cb]
@@ -626,7 +648,7 @@ void ggml_metal_graph_optimize(ggml_metal_t ctx, struct ggml_cgraph * gf) {
 
 void ggml_metal_event_record(ggml_metal_t ctx, ggml_metal_event_t ev) {
     @autoreleasepool {
-        id<MTLCommandQueue> queue = ggml_metal_device_get_queue(ctx->dev);
+        id<MTLCommandQueue> queue = ggml_metal_queue(ctx);
         id<MTLCommandBuffer> cmd_buf = [queue commandBuffer];
 
         ggml_metal_event_encode_signal(ev, cmd_buf);
@@ -642,7 +664,7 @@ void ggml_metal_event_record(ggml_metal_t ctx, ggml_metal_event_t ev) {
 
 void ggml_metal_event_wait(ggml_metal_t ctx, ggml_metal_event_t ev) {
     @autoreleasepool {
-        id<MTLCommandQueue> queue = ggml_metal_device_get_queue(ctx->dev);
+        id<MTLCommandQueue> queue = ggml_metal_queue(ctx);
         id<MTLCommandBuffer> cmd_buf = [queue commandBuffer];
 
         ggml_metal_event_encode_wait(ev, cmd_buf);

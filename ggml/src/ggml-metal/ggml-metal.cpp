@@ -4,6 +4,7 @@
 #include "ggml-backend-impl.h"
 
 #include "ggml-metal-device.h"
+#include "ggml-metal-impl.h"
 #include "ggml-metal-context.h"
 #include "ggml-metal-ops.h"
 
@@ -915,6 +916,25 @@ static ggml_backend_buffer_type_t ggml_backend_metal_reg_buffer_type_alloc_only(
     return ggml_backend_metal_buffer_type_mapped((int) device);
 }
 
+static bool ggml_backend_metal_use_independent_queue(ggml_backend_t backend) {
+    GGML_ASSERT(ggml_backend_is_metal(backend));
+    return ggml_metal_use_independent_queue((ggml_metal_t) backend->context);
+}
+
+static ggml_tensor * ggml_backend_metal_new_matmul_tiles(ggml_backend_dev_t device, ggml_context * ctx,
+                                                         int64_t k, int64_t rows) {
+    auto dev = (ggml_metal_device_t) device->context;
+    const bool estimator_projection = (rows == 512 && (k == 512 || k == 1536 || k == 2048)) || (k == 512 && (rows == 1536 || rows == 2048));
+    if (!ggml_metal_device_get_props(dev)->has_tensor || !estimator_projection) {
+        return nullptr;
+    }
+    // Compile during weight preparation so the first audio window can use the pipeline immediately.
+    if (!ggml_metal_library_get_pipeline_mul_mm_tiles(ggml_metal_device_get_library(dev)).pipeline) {
+        return nullptr;
+    }
+    return ggml_new_tensor_4d(ctx, GGML_TYPE_F16, N_MM_NK_TOTAL, N_MM_TILE_ROWS, k/N_MM_NK_TOTAL, rows/N_MM_TILE_ROWS);
+}
+
 static void * ggml_backend_metal_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     if (strcmp(name, "ggml_backend_get_features") == 0) {
         return (void *)ggml_backend_metal_get_features;
@@ -922,6 +942,14 @@ static void * ggml_backend_metal_get_proc_address(ggml_backend_reg_t reg, const 
 
     if (strcmp(name, "ggml_backend_dev_buffer_type_alloc_only") == 0) {
         return (void *)ggml_backend_metal_reg_buffer_type_alloc_only;
+    }
+
+    if (strcmp(name, "ggml_backend_metal_new_matmul_tiles") == 0) {
+        return (void *) ggml_backend_metal_new_matmul_tiles;
+    }
+
+    if (strcmp(name, "ggml_backend_metal_use_independent_queue") == 0) {
+        return (void *) ggml_backend_metal_use_independent_queue;
     }
 
     if (strcmp(name, "ggml_backend_metal_buffer_park") == 0) {
