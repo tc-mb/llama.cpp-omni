@@ -62,6 +62,20 @@ actor LlamaEngine: Engine, ContextSizedEngine {
             // both the spelled-out name and the fixed bundle-style one, so a hand-placed copy works
             candidates.append(modelDir.appendingPathComponent(coremlFileName, isDirectory: true))
             candidates.append(modelDir.appendingPathComponent("\(coremlModelName).mlmodelc", isDirectory: true))
+            // Any encoder named to the `coreml_<model>_<part>_<precision>.mlmodelc` convention.
+            //
+            // The two names above are the V4.7 spellings. O5 ships
+            // `coreml_minicpmo5_vit_f16.mlmodelc` beside its own model, and adding a third
+            // hardcoded name per model does not scale: a model folder holds exactly one
+            // model's artefacts, so the encoder is always the only `coreml_*.mlmodelc` in it.
+            // Sorted so the choice is stable across launches.
+            if let entries = try? FileManager.default.contentsOfDirectory(
+                at: modelDir, includingPropertiesForKeys: nil) {
+                candidates.append(contentsOf: entries
+                    .filter { $0.pathExtension == "mlmodelc"
+                              && $0.lastPathComponent.hasPrefix("coreml_") }
+                    .sorted { $0.lastPathComponent < $1.lastPathComponent })
+            }
         }
         for candidate in candidates
         where FileManager.default.fileExists(atPath: candidate.path(percentEncoded: false)) {
@@ -82,6 +96,37 @@ actor LlamaEngine: Engine, ContextSizedEngine {
     private var model: OpaquePointer?
     private var context: OpaquePointer?
     private var vision: OpaquePointer?
+
+    /// How many vision tiles the preprocessor may emit, including the overview.
+    ///
+    /// On an iPhone this is always 1. Slicing costs one ViT forward per tile (~140 ms each on the
+    /// 18 Pro Max), which does not fit a 1-second duplex unit, and the tower's 1 GiB competes with
+    /// the expert window. The Mac build keeps the 3x3 grid because there the tower is cheap and
+    /// the memory is not contended.
+    ///
+    /// `-vision-slices <n>` overrides it, so the cost of slicing can still be measured on a device.
+    nonisolated static func visionSliceLimit(highDetail: Bool) -> Int32 {
+        let arguments = ProcessInfo.processInfo.arguments
+        if let index = arguments.firstIndex(of: "-vision-slices"),
+           arguments.indices.contains(index + 1),
+           let n = Int32(arguments[index + 1]), n > 0 {
+            return n
+        }
+        #if targetEnvironment(macCatalyst)
+        return highDetail ? 9 : 1
+        #else
+        return 1
+        #endif
+    }
+
+
+    /// Change the decode top-k on a live context. Measured A/B within one session is the only honest
+    /// comparison on a phone: the same configuration can differ by 10% purely from thermal state, so
+    /// two runs minutes apart are not comparable.
+    func setMoETopK(_ n: Int32) {
+        guard let context else { return }
+        llama_set_n_expert_used(context, n)
+    }
     private var vocab: OpaquePointer?
     private var loadedID: String?
     private var backendReady = false
@@ -173,7 +218,17 @@ actor LlamaEngine: Engine, ContextSizedEngine {
         guard let geometry = expertGeometry(path) else { return 32 }
         let n = geometry.n_expert
         // A sane bound: past this the file is not something to allocate slots for blindly.
-        return (n > 0 && n <= 1024) ? n : 32
+        if n <= 0 || n > 1024 {
+            return 32
+        }
+        //
+        let gib = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824
+        //
+        let segments: Int32 = ((ProcessInfo.processInfo.environment["LLAMA_MOE_PREFILL_AHEAD"] ?? "0") == "1")
+            ? (gib >= 9.5 ? 4 : 2)
+            : 1
+        let want = Int32(n) * max(1, segments)
+        return min(want, 4096)
     }
 
     /// Bytes of a streamed file that are **not** routed experts — the part that stays resident.
@@ -198,17 +253,15 @@ actor LlamaEngine: Engine, ContextSizedEngine {
         if arguments.contains("-moe-no-cache") { return 0 }
         if let i = arguments.firstIndex(of: "-moe-decode-window"), arguments.indices.contains(i + 1),
            let override = Int(arguments[i + 1]) {
-            return max(0, min(64, override))
+            return max(0, min(1024, override))
         }
         guard let geometry = expertGeometry(modelPath) else { return 0 }
 
         let mib = 1_048_576.0
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        // What this app may use in total, by device class. The reported size is always a little
-        // under the marketing number (a 12 GB phone reports 11.3 GiB), so the tiers are compared in
-        // GiB and deliberately below the hardware size.
-        let gib = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824
-        let ceiling = (gib >= 13.5 ? 11.0 : gib >= 9.5 ? 6.0 : 5.0) * 1_073_741_824
+        //
+        // "the current memory limit minus the memory footprint of your app"），
+        //
         var footprint = 0.0
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
@@ -219,8 +272,9 @@ actor LlamaEngine: Engine, ContextSizedEngine {
         }
         if kr == KERN_SUCCESS { footprint = Double(info.phys_footprint) }
         let available = Double(os_proc_available_memory())
-        let byCeiling = max(0, ceiling - footprint)
-        let headroom = available > 0 ? min(available, byCeiling) : byCeiling
+        let headroom = available > 0
+            ? available
+            : max(0, 5_000 * mib - footprint)
         #else
         let headroom = Double(ProcessInfo.processInfo.physicalMemory) * 0.55
         #endif
@@ -242,8 +296,12 @@ actor LlamaEngine: Engine, ContextSizedEngine {
         let totalSlots = Int(budget / Double(geometry.bytes_per_slot))
         let cacheSlots = totalSlots - Int(geometry.n_expert_used)
         guard cacheSlots >= 16 else { return 0 }
-        // Whole steps of top-k only; 64 is where a wider window stops paying for its page-cache fee.
-        return min(64, cacheSlots / 8 * 8)
+        //
+        //
+        //   K=64 → 21.9%   K=96 → 69.9%   K=128 → 87.5%   K=160 → 93.8%
+        //
+        //
+        return min(96, cacheSlots / 8 * 8)
     }
 
     /// Mirrors engine output to a file in the app container, in addition to stderr.
@@ -334,7 +392,9 @@ actor LlamaEngine: Engine, ContextSizedEngine {
         // mode this app always uses for such a file — there is no "load it all" alternative, because
         // there is no memory to load it into.
         let streamed = Self.streamsExperts(modelPath)
-        let bank: Int32 = streamed ? Self.expertSlots(modelPath) : 0
+        let bank: Int32 = streamed
+            ? (SelfTestPrompt.moeBank(arguments: ProcessInfo.processInfo.arguments) ?? Self.expertSlots(modelPath))
+            : 0
         mparams.moe_slot_bank = bank
         // The mapping covers the whole file, but only the non-expert part of it is ever touched:
         // the expert carriers are consumed by the slot runtime, not read as tensors. If the system
@@ -345,7 +405,8 @@ actor LlamaEngine: Engine, ContextSizedEngine {
 
         if streamed {
             // Sized for the mapped case, which is what the first load attempt uses.
-            let window = Self.decodeWindowSlots(modelPath: modelPath, nCtx: Int32(contextLength), mapped: mparams.use_mmap)
+            let auto = Self.decodeWindowSlots(modelPath: modelPath, nCtx: Int32(contextLength), mapped: mparams.use_mmap)
+            let window = Int(SelfTestPrompt.moeWindow(arguments: ProcessInfo.processInfo.arguments) ?? Int32(auto))
             // K is one whole top-k: prefetching fewer than a layer will use cannot cover a step, and
             // a deeper K only narrows the cache because prefetch and cache share one LRU window.
             //
@@ -413,6 +474,14 @@ actor LlamaEngine: Engine, ContextSizedEngine {
             throw EngineError.outOfMemory
         }
         self.context = context
+
+        // `-moe-topk <n>`: cap the per-layer decode top-k uniformly. The per-layer table in the file
+        // is the real knob; this one exists so the top-k → ms/token curve can be measured on a single
+        // installed file instead of re-pushing 11 GB per data point.
+        if let topk = SelfTestPrompt.moeTopK(arguments: ProcessInfo.processInfo.arguments) {
+            llama_set_n_expert_used(context, topk)
+            diagnostics("les: moe-topk override=\(topk)")
+        }
 
         if let mmprojPath {
             var vparams = mtmd_context_params_default()
@@ -573,6 +642,7 @@ actor LlamaEngine: Engine, ContextSizedEngine {
                 vocab: vocab,
                 params: request.params,
                 thinking: request.thinking,
+                ignoreEOS: request.ignoreEOS,
                 into: continuation
             )
             let decodeElapsed = clock.now - decodeStart
@@ -603,7 +673,8 @@ actor LlamaEngine: Engine, ContextSizedEngine {
             // 高清细节 controls the slice cap the MiniCPM-V preprocessor may use. The GGUF carries
             // 9 (a 3x3 grid plus the overview); 1 means overview only. It has to be set before
             // `mtmd_tokenize`, which is where the grid is chosen.
-            let slices: Int32 = request.highDetail ? 9 : 1
+            //
+            let slices = Self.visionSliceLimit(highDetail: request.highDetail)
             mtmd_set_image_max_slice_nums(vision, slices)
 
             let hasImages = request.messages.contains { !$0.images.isEmpty }
@@ -692,6 +763,7 @@ actor LlamaEngine: Engine, ContextSizedEngine {
         vocab: OpaquePointer,
         params: GenerationParams,
         thinking: Bool,
+        ignoreEOS: Bool = false,
         into continuation: AsyncThrowingStream<GenerationEvent, any Error>.Continuation
     ) async throws -> Int {
         let chainParams = llama_sampler_chain_default_params()
@@ -732,7 +804,7 @@ actor LlamaEngine: Engine, ContextSizedEngine {
             if Task.isCancelled { return produced }
 
             let token = llama_sampler_sample(sampler, context, -1)
-            if llama_vocab_is_eog(vocab, token) { break }
+            if !ignoreEOS, llama_vocab_is_eog(vocab, token) { break }
             llama_sampler_accept(sampler, token)
 
             var piece = [CChar](repeating: 0, count: 256)

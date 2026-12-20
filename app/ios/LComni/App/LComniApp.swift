@@ -70,6 +70,41 @@ struct LComniApp: App {
                         await EngineSelfTest.useModel(model, arguments: arguments)
                     } else if arguments.contains("-les-selftest") {
                         await EngineSelfTest.lesProbe(arguments: arguments)
+                    } else if arguments.contains("-mem-ceiling") {
+                        let args = arguments
+                        Task.detached(priority: .userInitiated) {
+                            await EngineSelfTest.memoryCeiling(arguments: args)
+                        }
+                    } else if arguments.contains("-mem-report") {
+                        let args = arguments
+                        Task.detached(priority: .userInitiated) {
+                            await EngineSelfTest.memoryReport(arguments: args)
+                        }
+                    } else if arguments.contains("-read-bw") {
+                        let args = arguments
+                        Task.detached(priority: .userInitiated) {
+                            await EngineSelfTest.readBandwidth(arguments: args)
+                        }
+                    } else if arguments.contains("-dit-probe") {
+                        let args = arguments
+                        Task.detached(priority: .userInitiated) {
+                            await EngineSelfTest.ditProbe(arguments: args)
+                        }
+                    } else if arguments.contains("-ane-probe") {
+                        let args = arguments
+                        Task.detached(priority: .userInitiated) {
+                            await EngineSelfTest.aneProbe(arguments: args)
+                        }
+                    } else if arguments.contains("-duplex-selftest") {
+                        let args = arguments
+                        Task.detached(priority: .userInitiated) {
+                            await EngineSelfTest.duplexRun(arguments: args)
+                        }
+                    } else if arguments.contains("-mic-probe") {
+                        let args = arguments
+                        Task.detached(priority: .userInitiated) {
+                            await EngineSelfTest.micProbe(arguments: args)
+                        }
                     } else if await attachSelfTest(model, arguments: arguments) {
                         // its own body is `#if DEBUG`
                     } else if await photoSelfTest(model, arguments: arguments) {

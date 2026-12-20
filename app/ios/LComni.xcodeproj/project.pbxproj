@@ -295,9 +295,11 @@
 				DEVELOPMENT_TEAM = VGXUYC2C5K;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = AppInfo.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = LComni;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSCameraUsageDescription = "拍照提问时使用摄像头。照片在这台设备上处理。";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "实时语音对话需要麦克风。音频只在这台设备上处理，不会上传。";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "选图片提问时读取相册，用来显示最近的照片。图片在这台设备上处理。";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -351,9 +353,11 @@
 				DEVELOPMENT_TEAM = VGXUYC2C5K;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = AppInfo.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = LComni;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSCameraUsageDescription = "拍照提问时使用摄像头。照片在这台设备上处理。";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "实时语音对话需要麦克风。音频只在这台设备上处理，不会上传。";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "选图片提问时读取相册，用来显示最近的照片。图片在这台设备上处理。";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;

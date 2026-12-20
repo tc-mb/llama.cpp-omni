@@ -875,8 +875,15 @@ The cap comes from the GGUF (`clip.vision.max_slice_nums`, 9 for MiniCPM-V 4.7) 
 **ceiling, not a fixed count**: a square image gets 3×3, a tall one gets 1×9 or 3×3 by aspect, and a
 small one gets cut up less. `LlamaEngine` logs `image slice cap=N` with the request.
 
+**The cap is 1 on an iPhone regardless of the toggle.** Slicing is one ViT forward per tile
+(~140 ms each on the 18 Pro Max), which does not fit a 1-second duplex unit, and the tower's 1 GiB
+competes with the expert window. Only the Mac build honours the toggle and reaches 9.
+`-vision-slices <n>` overrides the cap on any platform, so the cost of slicing stays measurable on a
+device.
+
 The toggle was inert until this pass — it only travelled as far as `GenerateRequest.highDetail`.
-Its default is now on, matching what the engine always did, so turning it *off* is the saving.
+On the Mac its default is now on, matching what the engine always did, so turning it *off* is the saving.
+On an iPhone the toggle no longer changes anything: the cap is 1 either way.
 
 ## App icon
 

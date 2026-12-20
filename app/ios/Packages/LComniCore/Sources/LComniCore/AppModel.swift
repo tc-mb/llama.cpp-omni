@@ -893,6 +893,20 @@ public final class AppModel {
 
     // MARK: Models
 
+    public func releaseLoadedModelForDuplex() async {
+        if let task = loadTask {
+            task.cancel()
+            await task.value
+            loadTask = nil
+        }
+        pendingAfterLoad.removeAll()
+        await localEngine.unload()
+        loadedOptionID = nil
+        loadingOptionID = nil
+        swapFailure = nil
+        persistence.setLoadMarker(nil)
+    }
+
     /// Prepares the current model, then runs `then`. Sent messages wait here instead of being refused.
     public func loadModel(then: (@MainActor () -> Void)? = nil) {
         guard let id = currentOptionID, loadedOptionID != id, installed.contains(id) else {

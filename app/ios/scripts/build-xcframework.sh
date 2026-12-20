@@ -161,6 +161,8 @@ write_headers() {
     cp "${REPO_ROOT}/tools/mtmd/mtmd.h"              "${out}/"
     cp "${REPO_ROOT}/tools/mtmd/mtmd-helper.h"       "${out}/"
     cp "${REPO_ROOT}/tools/mtmd/clip_coreml/clip_coreml.h" "${out}/"
+    cp "${REPO_ROOT}/tools/omni/omni.h"              "${out}/"
+    cp "${REPO_ROOT}/tools/omni/omni-ios.h"          "${out}/"
 
     cat > "${out}/module.modulemap" <<'MODMAP'
 module llama {
@@ -175,6 +177,7 @@ module llama {
     header "gguf.h"
     header "mtmd.h"
     header "mtmd-helper.h"
+    header "omni-ios.h"
     export *
     link "c++"
     link framework "Accelerate"
@@ -200,7 +203,7 @@ build_slice() {
         -G "Unix Makefiles" \
         "${CMAKE_ARGS[@]}" > "${build_dir}.configure.log"
 
-    cmake --build "${build_dir}" --target mtmd --parallel "${JOBS}" > "${build_dir}.build.log"
+    cmake --build "${build_dir}" --target mtmd omni --parallel "${JOBS}" > "${build_dir}.build.log"
 
     local libs=(
         "${build_dir}/src/libllama.a"
@@ -210,6 +213,14 @@ build_slice() {
         "${build_dir}/ggml/src/ggml-metal/libggml-metal.a"
         "${build_dir}/ggml/src/ggml-blas/libggml-blas.a"
         "${build_dir}/tools/mtmd/libmtmd.a"
+        # omni carries the duplex pipeline plus the token2wav vocoder, which is what the app
+        # needs for speech output. It used to be excluded because the app was vision-only.
+        "${build_dir}/tools/omni/libomni.a"
+        # omni calls the O5 FC protocol/session library.
+        "${build_dir}/tools/omni/libomni_fc_protocol.a"
+        # omni links llama-common (logging + common_init), so it has to come along.
+        "${build_dir}/common/libllama-common.a"
+        "${build_dir}/common/libllama-common-base.a"
     )
     local lib
     for lib in "${libs[@]}"; do

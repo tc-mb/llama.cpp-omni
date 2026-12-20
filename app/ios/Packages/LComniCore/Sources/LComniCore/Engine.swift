@@ -71,8 +71,12 @@ public struct GenerateRequest: Hashable, Sendable {
     public var highDetail: Bool
     /// False in temporary chats or with memory off: the model has to say it cannot remember.
     public var canRemember: Bool
+    /// Decode past the end-of-sequence token. Used by the throughput probe: a configuration that
+    /// degenerates early would otherwise be measured over a short, cold-window generation and look
+    /// slower than one that runs long, which is a property of the sampling, not of the top-k.
+    public var ignoreEOS: Bool
 
-    public init(modelID: String, system: String, messages: [Message], params: GenerationParams, thinking: Bool, highDetail: Bool, canRemember: Bool) {
+    public init(modelID: String, system: String, messages: [Message], params: GenerationParams, thinking: Bool, highDetail: Bool, canRemember: Bool, ignoreEOS: Bool = false) {
         self.modelID = modelID
         self.system = system
         self.messages = messages
@@ -80,6 +84,7 @@ public struct GenerateRequest: Hashable, Sendable {
         self.thinking = thinking
         self.highDetail = highDetail
         self.canRemember = canRemember
+        self.ignoreEOS = ignoreEOS
     }
 }
 
