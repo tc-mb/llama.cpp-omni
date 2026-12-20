@@ -220,16 +220,22 @@ void llama_model_saver::add_kv_from_model() {
     add_kv(LLM_KV_EXPERT_COUNT,                      hparams.n_expert);
     add_kv(LLM_KV_EXPERT_USED_COUNT,                 hparams.n_expert_used);
     if (hparams.n_expert_used > 0) {
-        bool has_prun = false;
-        for (uint32_t il = 0; il < hparams.n_layer; ++il) {
-            if (hparams.moe_expert_prun[il] > 0) {
-                has_prun = true;
-                break;
+        auto has_table = [&](const std::array<int32_t, LLAMA_MAX_LAYERS> & table) {
+            for (uint32_t il = 0; il < hparams.n_layer; ++il) {
+                if (table[il] > 0) {
+                    return true;
+                }
             }
-        }
-        if (has_prun) {
+            return false;
+        };
+        // Decode and prefill keep separate budgets; write whichever tables the model carries.
+        if (has_table(hparams.moe_expert_prun)) {
             const std::vector<int32_t> prun(hparams.moe_expert_prun.begin(), hparams.moe_expert_prun.begin() + hparams.n_layer);
             add_kv(LLM_KV_MOE_EXPERT_PRUN, prun, false);
+        }
+        if (has_table(hparams.moe_expert_prun_prefill)) {
+            const std::vector<int32_t> prun(hparams.moe_expert_prun_prefill.begin(), hparams.moe_expert_prun_prefill.begin() + hparams.n_layer);
+            add_kv(LLM_KV_MOE_EXPERT_PRUN_PREFILL, prun, false);
         }
     }
     add_kv(LLM_KV_EXPERT_SHARED_COUNT,               hparams.n_expert_shared);
