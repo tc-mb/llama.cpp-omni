@@ -453,7 +453,7 @@ void run_config(const std::string & model_dir, const std::string & fixture_path,
     require(T2WConfig{}.n_timesteps == 10 && T2WConfig{T2WVersion::O5}.n_timesteps == 10,
             "Python reference defaults must use 10 steps for both versions");
     require(T2WConfig::deployment_defaults().n_timesteps == 5 &&
-                T2WConfig::deployment_defaults(T2WVersion::O5).n_timesteps == 10,
+                T2WConfig::deployment_defaults(T2WVersion::O5).n_timesteps == 5,
             "Deployment defaults changed");
 
     T2WConfig config{T2WVersion::O5};

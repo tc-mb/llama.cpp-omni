@@ -330,10 +330,10 @@ void check_metal_queue_copy() {
 }
 
 void init(Token2WavSession & session, const std::string & models, const std::string & prompt,
-          const std::string & device, bool graphs) {
+          const std::string & device, bool graphs, T2WConfig config = T2WConfig{T2WVersion::O5}) {
     require(session.init_from_prompt_cache_gguf(models + "/encoder.gguf", models + "/flow_matching.gguf",
                                                 models + "/flow_extra.gguf", prompt, models + "/causal_hift.gguf",
-                                                device, device, T2WConfig{T2WVersion::O5}),
+                                                device, device, config),
             "O5 session initialization failed");
     session.t2w.set_cuda_graphs(graphs);
 }
@@ -354,6 +354,42 @@ void check_estimator_suffix(const Token2WavSession::Snapshot & before, const Tok
         require(std::memcmp(old.estimator_att_cache.data() + src, full.estimator_att_cache.data() + dst,
                             history * row) == 0, "Estimator cache changed retained history bytes");
     }
+}
+
+// Exercise the deployment crop and the reference crop with the same prompt.
+void check_prompt_turns(const std::string & models, const std::string & prompt, const std::string & device, int steps) {
+    auto config = T2WConfig::deployment_defaults(T2WVersion::O5);
+    require(config.preserve_o5_prompt, "O5 deployment must preserve the voice prompt");
+    config.n_timesteps = steps;
+    for (bool preserve : {true, false}) {
+        config.preserve_o5_prompt = preserve;
+        Token2WavSession session;
+        init(session, models, prompt, device, false, config);
+        Token2WavSession::Snapshot base;
+        require(session.snapshot(base), "Initial prompt snapshot failed");
+        const auto frames = base.t2w.flow.prompt_frames;
+        std::vector<float> first, pcm;
+        // Start short to exercise partial overflow, then run several saturated windows.
+        const std::vector<int32_t> start(10, 1234);
+        require(session.feed_unit(start, true, false, first) && !first.empty(), "Short first unit failed");
+        for (int i = 0; i < 5; ++i) {
+            require(session.feed_unit(std::vector<int32_t>(25, 2345 + i), false, false, pcm), "Full unit failed");
+        }
+        require(session.feed_unit({}, false, true, pcm), "Final unit failed");
+        {
+            Token2WavSession::Snapshot full;
+            require(session.snapshot(full), "Saturated prompt snapshot failed");
+            require(full.t2w.flow.cache.estimator_att_ne[1] == frames + 100, "Unexpected estimator capacity");
+            check_estimator_suffix(base, full, preserve ? frames : std::min<int64_t>(frames, 100));
+        }
+        require(session.begin_turn(), "Reset after saturation failed");
+        Token2WavSession::Snapshot restarted;
+        require(session.snapshot(restarted), "Restarted prompt snapshot failed");
+        require(restarted.t2w.flow.cache.estimator_att_cache == base.t2w.flow.cache.estimator_att_cache,
+                "New turn inherited generated estimator frames");
+        require(session.feed_unit(start, true, false, pcm) && pcm == first, "New turn changed initial PCM");
+    }
+    std::puts("O5 prompt retention and turn restoration passed");
 }
 
 void session_checks(Token2WavSession & session) {
@@ -670,10 +706,17 @@ void check_step_mel(const std::string & models, int steps, const char * device, 
 int main(int argc, char ** argv) {
     if (argc != 6) {
         std::fprintf(stderr, "usage: %s model_dir prompt_cache.gguf cpu|gpu:N graphs:0|1 output_dir\n"
-                             "       %s --check-step-mel model_dir steps cpu|gpu:N reference.f32\n", argv[0], argv[0]);
+                             "       %s --check-step-mel model_dir steps cpu|gpu:N reference.f32\n"
+                             "       %s --check-prompt model_dir prompt_cache.gguf cpu|gpu:N steps\n",
+                             argv[0], argv[0], argv[0]);
         return 2;
     }
     try {
+        if (std::string(argv[1]) == "--check-prompt") {
+            ggml_backend_load_all();
+            check_prompt_turns(argv[2], argv[3], argv[4], std::stoi(argv[5]));
+            return 0;
+        }
         check_relative_positions();
         check_chunk_keys();
         ggml_backend_load_all();

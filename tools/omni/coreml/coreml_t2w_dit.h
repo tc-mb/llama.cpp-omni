@@ -90,6 +90,23 @@ int t2w_dit_predict_buffer_sizes(t2w_dit_handle_t h,
                                   size_t * nelem_att_cache,
                                   size_t * nelem_attn_mask);
 
+///
+///
+int t2w_dit_predict_layered(t2w_dit_handle_t h,
+                            const float * x,
+                            const float * mu,
+                            const float * t,
+                            const float * spks,
+                            const float * cond,
+                            const float * attn_mask,
+                            const float * row_select,
+                            const float * const * att_in,
+                            float * const * att_out,
+                            const float * const * cnn_in,
+                            float * const * cnn_out,
+                            float * feat_out,
+                            int32_t n_layers);
+
 // 释放。
 void t2w_dit_free(t2w_dit_handle_t h);
 

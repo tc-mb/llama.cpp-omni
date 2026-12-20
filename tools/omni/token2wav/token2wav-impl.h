@@ -19,7 +19,10 @@
 #include "causal-vocoder.h"
 #include "t2w-config.h"
 
-// Disable CUDA graph capture for eager calls.
+#ifdef ENABLE_COREML
+#include "coreml/coreml_t2w_dit.h"
+#define OMNI_HAVE_T2W_DIT_COREML 1
+#endif
 void omni_set_cuda_disable_graph(ggml_backend_t backend, bool disable);
 
 // Use a model-owned command queue on shared-memory Metal devices.
@@ -259,7 +262,8 @@ class fmCausalConditionalCFM {
     fmCausalConditionalCFM(std::shared_ptr<fmDiT> estimator, float inference_cfg_rate = 0.7f);
     fmCausalConditionalCFM(const fmCausalConditionalCFM &)             = delete;
     fmCausalConditionalCFM & operator=(const fmCausalConditionalCFM &) = delete;
-    ~fmCausalConditionalCFM() = default;
+    void set_preserve_o5_prompt(bool enabled) { preserve_o5_prompt_ = enabled; }
+    bool preserve_o5_prompt() const { return preserve_o5_prompt_; }
     int out_channels() const;
     void reset_stream_state() const;
     ggml_tensor * build_forward_graph(ggml_context * ctx,
@@ -278,7 +282,31 @@ class fmCausalConditionalCFM {
     std::shared_ptr<fmDiT> estimator_;
     float                  inference_cfg_rate_ = 0.7f;
     int                    out_channels_       = 0;
+    bool preserve_o5_prompt_ = false;
     mutable int chunk_call_id_ = 0;
+
+    //
+    //
+    void * dit_coreml_ = nullptr;   // t2w_dit_handle_t
+  public:
+    bool attach_dit_coreml(const char * modelc_path);
+    bool dit_coreml_ready() const { return dit_coreml_ != nullptr; }
+    ~fmCausalConditionalCFM();
+
+  public:
+    bool run_o5_chunk_coreml(const float * mu_bct,
+                             int64_t       T,
+                             const float * spk_b80,
+                             int           n_timesteps,
+                             float         temperature,
+                             int64_t       valid_frames,
+                             int64_t       prompt_frames,
+                             ggml_tensor * att_packed,
+                             ggml_tensor * cnn_packed,
+                             const float * x_init_bct,
+                             std::vector<float> & mel_bct_out) const;
+
+  private:
     static ggml_tensor * deterministic_noise(ggml_context * ctx,
                                              int64_t        C,
                                              int64_t        T,
@@ -1603,6 +1631,12 @@ class flowGGUFModelLoader {
     ggml_backend_t backend() const { return backend_; }
     const std::string & backend_name() const { return backend_name_; }
     const flowExtraModelLoaderGGUF * flow_extra_weights() const { return flow_extra_.get(); }
+    void release_estimator_weights() {
+        if (flow_matching_) {
+            flow_matching_.reset();
+            fprintf(stderr, "[t2w] released ggml estimator weights (DiT on CoreML)\n");
+        }
+    }
     const flow_matching::fmFlowMatchingModelLoaderGGUF * flow_matching_weights() const { return flow_matching_.get(); }
     const upsample_encoder_v2::ueUpsampleEncoderModelLoaderGGUF * encoder_weights() const {
         return encoder_weights_.get();
@@ -1648,6 +1682,17 @@ struct flowStreamCacheHost {
         estimator_att_ne.clear();
         n_timesteps = 0;
     }
+    void release() {
+        clear();
+        conformer_cnn_cache.shrink_to_fit();
+        conformer_cnn_ne.shrink_to_fit();
+        conformer_att_cache.shrink_to_fit();
+        conformer_att_ne.shrink_to_fit();
+        estimator_cnn_cache.shrink_to_fit();
+        estimator_cnn_ne.shrink_to_fit();
+        estimator_att_cache.shrink_to_fit();
+        estimator_att_ne.shrink_to_fit();
+    }
     bool empty() const {
         return conformer_cnn_cache.empty() && conformer_att_cache.empty() && estimator_cnn_cache.empty() &&
                estimator_att_cache.empty();
@@ -1673,9 +1718,10 @@ class flowGGUFModelRunner {
     void set_num_threads(int n_threads);
     const std::string & backend_name() const { return loader_.backend_name(); }
     void set_export_caches_to_host(bool enable) { export_caches_to_host_ = enable; }
-    bool set_version(T2WVersion version);
+    bool set_version(T2WVersion version, bool preserve_o5_prompt = false);
     void set_cuda_graphs(bool enabled) { cuda_graphs_enabled_ = enabled; }
     void set_reference_noise(std::vector<float> bct) { reference_noise_ = std::move(bct); }
+    void set_prompt_cache_gguf_path(std::string path) { prompt_cache_gguf_path_ = std::move(path); }
     bool snapshot(O5FlowSnapshot & out) const;
     bool restore(const O5FlowSnapshot & state);
     bool begin_turn();
@@ -1754,6 +1800,7 @@ class flowGGUFModelRunner {
     bool cuda_graphs_enabled_ = true;
     std::vector<float> reference_noise_;
     std::unique_ptr<O5Session> o5_;
+    std::string prompt_cache_gguf_path_;
     struct streamSession;
     struct streamSessionEncOnly;
     int  num_threads_           = 1;
@@ -2259,6 +2306,8 @@ class Token2Wav {
 
     void reset_stream();
     bool begin_turn();
+    void configure_fc_turn_start(int prefix_tokens, int floor_frames, double notch_half_ms);
+    void arm_fc_turn_start();
     void set_cuda_graphs(bool enabled);
     void set_reference_flow_noise(std::vector<float> noise) { t2m_.set_reference_noise(std::move(noise)); }
     void set_reference_vocoder_noise(std::vector<float> noise);
@@ -2269,6 +2318,11 @@ class Token2Wav {
         O5FlowSnapshot flow;
         omni::vocoder::BoundedVocoderState vocoder;
         bool first_chunk = true;
+        bool    fc_turn_armed            = false;
+        int     prefix_mel_floor_frames  = 0;
+        int64_t gate_pos                 = 0;
+        int64_t notch_centre             = 0;
+        int64_t notch_half               = 0;
     };
     bool snapshot(Snapshot & out) const;
     bool restore(const Snapshot & state);
@@ -2276,6 +2330,7 @@ class Token2Wav {
     static constexpr int32_t kSampleRate = omni::vocoder::hifigan2::hg2_hift_generator::HG2_SAMPLING_RATE;
 
   private:
+    void reset_fc_turn_state_();
     Token2Mel t2m_;
     omni::vocoder::CausalHiFTModel causal_model_;
     std::unique_ptr<omni::vocoder::BoundedVocoderRunner> causal_runner_;
@@ -2287,6 +2342,15 @@ class Token2Wav {
     static constexpr int32_t kMelCacheLen    = 8;
     static constexpr int32_t kSamplesPerMel  = omni::vocoder::hifigan2::hg2_hift_generator::HG2_SAMPLES_PER_MEL;
     static constexpr int32_t kSourceCacheLen = kMelCacheLen * kSamplesPerMel;
+
+    int    fc_prefix_tokens_     = 0;
+    int    fc_mel_floor_frames_  = 0;
+    double fc_notch_half_ms_     = 0.0;
+    bool    fc_turn_armed_           = false;
+    int     prefix_mel_floor_frames_ = 0;
+    int64_t gate_pos_                = 0;
+    int64_t notch_centre_            = 0;
+    int64_t notch_half_              = 0;
 
     std::vector<float> voc_mel_cache_bct_;
 
@@ -2359,6 +2423,9 @@ struct Token2WavSession {
     bool begin_turn();
     bool abort_turn() { return begin_turn(); }
     bool feed_unit(const std::vector<int32_t> & tokens, bool force_flush, bool final, std::vector<float> & pcm);
+
+    void set_fc_turn_start(bool enabled, int prefix_tokens = -1, int floor_frames = -1,
+                           double notch_half_ms = -1);
     struct Snapshot {
         Token2Wav::Snapshot t2w;
         std::vector<int32_t> pending;
@@ -2371,6 +2438,8 @@ struct Token2WavSession {
   private:
     std::vector<int32_t> pending_;
     std::vector<float>   wave_tmp_;
+    bool                 fc_turn_start_    = false;
+    int                  fc_prefix_tokens_ = 0;
 };
 
 }  // namespace flow
