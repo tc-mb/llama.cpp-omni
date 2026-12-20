@@ -60,6 +60,11 @@ struct llama_hparams {
     uint32_t n_expert_used = 0;
     // per-layer MoE routing budget for decode, 0 = use n_expert_used for that layer
     std::array<int32_t, LLAMA_MAX_LAYERS> moe_expert_prun = {};
+    // per-layer MoE routing budget for prefill (large batches), 0 = use n_expert_used.
+    // Decode and prefill are pruned against different routing statistics, so the two
+    // tables are independent: a layer can keep 4 experts while prefilling and 2 while
+    // decoding, or the other way round.
+    std::array<int32_t, LLAMA_MAX_LAYERS> moe_expert_prun_prefill = {};
     uint32_t n_rel_attn_bkts = 0;
 
     // different head size for full_attention and SWA layers
