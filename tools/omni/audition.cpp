@@ -205,6 +205,12 @@ struct whisper_kv_cache {
     int iter = 0;      // current iteration count for streaming
 };
 
+// Peak of unnormalized frames whose FFT windows contained no right padding.
+struct whisper_mel_prefix {
+    int frames = 0;
+    double peak = -1e20;
+};
+
 struct audition_ctx {
     audition_model model;
 
@@ -236,6 +242,7 @@ struct audition_ctx {
         int64_t            last_emitted_T = 0;  // global mel frame index emitted so far
         int64_t            base_T         = 0;  // global index of buffer frame 0
         int                chunk_idx      = 0;
+        whisper_mel_prefix mel_prefix;
     } stream;
 
     // for debugging
@@ -543,35 +550,12 @@ struct audition_graph {
                     // V cache store (overwrite Vcur)
                     Vcur = ggml_reshape_2d(ctx0, Vcur, n_state, n_tokens);
                     
-                    ggml_tensor * v_cache_view = nullptr;
-                    const bool v_trans = true;
-                    
-                    if (!v_trans) {
-                        throw std::runtime_error("non-transposed V cache not supported");
-                    } else {
-                        const size_t v_offset_bytes = kv_cache.iter * n_tokens * ggml_element_size(kv_cache.v_l[il]);
-                        const size_t v_row_size = kv_cache.size * ggml_element_size(kv_cache.v_l[il]);
-                        const size_t v_cache_total_bytes = ggml_nbytes(kv_cache.v_l[il]);
-                        
-                        // LOG_INF("%s: Layer %d - V cache write: v_offset=%zu, v_row_size=%zu, v_cache_total=%zu\n",
-                        //         __func__, il, v_offset_bytes, v_row_size, v_cache_total_bytes);
-                        
-                        // Bounds check for V cache
-                        // V cache is stored as [n_audio_ctx, n_state] with transposed layout
-                        // Each row is n_state elements, and we have n_audio_ctx rows
-                        const size_t v_write_bytes = n_tokens * n_state * ggml_element_size(kv_cache.v_l[il]);
-                        if (v_offset_bytes + v_write_bytes > v_cache_total_bytes) {
-                            // LOG_ERR("%s: FATAL - V cache write would overflow! offset=%zu, write_size=%zu, cache_size=%zu\n",
-                            //         __func__, v_offset_bytes, v_write_bytes, v_cache_total_bytes);
-                            throw std::runtime_error("V cache buffer overflow - write exceeds cache bounds");
-                        }
-                        
-                        v_cache_view = ggml_view_2d(ctx0, kv_cache.v_l[il],
-                                                    n_tokens, n_state,
-                                                    v_row_size,
-                                                    v_offset_bytes);
-                        Vcur = ggml_transpose(ctx0, Vcur);
-                    }
+                    ggml_tensor * v_cache = kv_cache.v_l[il];
+                    const size_t v_offset = size_t(kv_cache.iter) * n_tokens * v_cache->nb[0];
+                    // The token bounds checked above apply to each channel row.
+                    ggml_tensor * v_cache_view = ggml_view_2d(ctx0, v_cache, n_tokens, n_state,
+                                                              v_cache->nb[1], v_offset);
+                    Vcur = ggml_transpose(ctx0, Vcur);
                     ggml_build_forward_expand(gf, ggml_cpy(ctx0, Vcur, v_cache_view));
                 }
                 
@@ -608,32 +592,10 @@ struct audition_graph {
                                      ggml_row_size(kv_cache.k_l[il]->type, n_state_head),
                                      0);
                     
-                    // V cache: physical layout uses transposed storage with row stride = kv_cache.size
-                    // 读取时stride必须与存储时一致！
-                    // 存储时: v_cache_view row_stride = kv_cache.size * elem_size
-                    // 所以读取时也要用同样的stride
-                    const size_t v_read_row_stride = kv_cache.size * ggml_element_size(kv_cache.v_l[il]);
-                    ggml_tensor * V_2d = ggml_view_2d(ctx0, kv_cache.v_l[il],
-                        safe_total_tokens, n_state,
-                        v_read_row_stride,  // row stride 必须与存储时一致
-                        0);  // offset (start from beginning)
-                    
-                    // 关键修复：V_2d是 [T, S]，但内存按T方向连续存储
-                    // 需要先transpose成 [S, T] 并cont，才能正确reshape成 [D, H, T]
-                    // 1. V_2d [T, S] -> transpose -> [S, T] (non-contiguous view)
-                    // 2. cont -> [S, T] contiguous (内存按S方向连续)
-                    // 3. reshape -> [D, H, T] 其中 S = D*H
-                    ggml_tensor * V_2d_t = ggml_cont(ctx0, ggml_transpose(ctx0, V_2d));
-                    // V_2d_t: [n_state, safe_total_tokens] contiguous
-                    
-                    // Reshape from [n_state, safe_total_tokens] to [n_state_head, n_head, safe_total_tokens]
-                    ggml_tensor * V_3d = ggml_reshape_3d(ctx0, V_2d_t, n_state_head, n_head, safe_total_tokens);
-                    // V_3d: [D, H, T] 其中 (d, h, t) 对应原始 V_2d[t, d + h*D]
-                    
-                    // Permute to [n_head, safe_total_tokens, n_state_head] to match non-cache path
-                    V = ggml_cast(ctx0, ggml_permute(ctx0, V_3d, 1, 2, 0, 3), GGML_TYPE_F16);
-                    // V: [H, T, D]
-
+                    // Each head owns consecutive channel rows in the [capacity, state] cache.
+                    ggml_tensor * v_cache = kv_cache.v_l[il];
+                    V = ggml_view_3d(ctx0, v_cache, safe_total_tokens, n_state_head, n_head,
+                                     v_cache->nb[1], n_state_head * v_cache->nb[1], 0);
                 } else {
                     // KV cache not initialized, only use current K and V
                     K = ggml_permute(ctx0,
@@ -1653,7 +1615,7 @@ void audition_whisper_init_kv_cache(struct audition_ctx * ctx, int n_state, int 
     
     for (int il = 0; il < n_layer; ++il) {
         ggml_tensor * k = ggml_new_tensor_1d(kv_cache.ctx, kv_type, n_state * n_audio_ctx);
-        ggml_tensor * v = ggml_new_tensor_1d(kv_cache.ctx, kv_type, n_state * n_audio_ctx);
+        ggml_tensor * v = ggml_new_tensor_2d(kv_cache.ctx, kv_type, n_audio_ctx, n_state);
         
         ggml_format_name(k, "cache_k_l%d", il);
         ggml_format_name(v, "cache_v_l%d", il);
@@ -1827,7 +1789,7 @@ static void fft(float* in, int N, float* out) {
     }
 }
 
-static void log_mel_spectrogram_worker_thread(int ith, const float * hann, const std::vector<float> & samples,
+static void log_mel_spectrogram_worker_thread(int ith, const float * hann, const float * samples,
                                               int n_samples, int frame_size, int frame_step, int n_threads,
                                               const whisper_filters & filters, whisper_mel & mel) {
     std::vector<float> fft_in(frame_size * 2, 0.0);
@@ -1893,59 +1855,48 @@ static void log_mel_spectrogram_worker_thread(int ith, const float * hann, const
 }
 
 // ref: https://github.com/openai/whisper/blob/main/whisper/audio.py#L110-L157
-static bool log_mel_spectrogram(
-        const float * samples,
-        const int   n_samples,
-        const int   /*sample_rate*/,
-        const int   frame_size,
-        const int   frame_step,
-        const int   n_mel,
-        const int   n_threads,
-        const whisper_filters & filters,
-        const bool   debug,
-        whisper_mel & mel,
-        const bool   fixed_floor = false) {
-    //const int64_t t_start_us = ggml_time_us();
-
-    // Hann window
-    WHISPER_ASSERT(frame_size == WHISPER_N_FFT && "Unsupported frame_size");
+static bool log_mel_spectrogram(const float * samples, int n_samples, const whisper_filters & filters,
+                                whisper_mel & mel, bool fixed_floor, int first_frame = 0,
+                                whisper_mel_prefix * prefix = nullptr) {
+    if (n_samples == 0) {
+        return false;
+    }
+    constexpr int frame_size = WHISPER_N_FFT;
+    constexpr int frame_step = WHISPER_HOP_LENGTH;
+    constexpr int n_threads = 4;
     const float * hann = global_cache.hann_window;
 
-    // Calculate the length of padding
-    // 阶段5修改：流式模式下不需要30秒的padding，音频已经按1秒切分
-    int64_t stage_1_pad = 0;  // 原始：WHISPER_SAMPLE_RATE * 30（30秒padding）
-    int64_t stage_2_pad = frame_size / 2;
+    const int first_sample = first_frame * frame_step - frame_size / 2;
+    const int available = n_samples - first_sample;
+    std::vector<float> reflected;
+    const float * input;
+    if (first_sample < 0) {
+        // Match the original left reflection. The worker supplies the right zero padding.
+        const int left = -first_sample;
+        reflected.resize(available);
+        const int reflect_count = std::min(left, n_samples - 1);
+        std::reverse_copy(samples + 1, samples + 1 + reflect_count, reflected.begin() + left - reflect_count);
+        std::copy_n(samples, n_samples, reflected.begin() + left);
+        input = reflected.data();
+    } else {
+        input = samples + first_sample;
+    }
 
-    // Initialize a vector and copy data from C array to it.
-    std::vector<float> samples_padded;
-    samples_padded.resize(n_samples + stage_1_pad + stage_2_pad * 2);
-    std::copy(samples, samples + n_samples, samples_padded.begin() + stage_2_pad);
-
-    // pad 30 seconds of zeros at the end of audio (480,000 samples) + reflective pad 200 samples at the end of audio
-    std::fill(samples_padded.begin() + n_samples + stage_2_pad, samples_padded.begin() + n_samples + stage_1_pad + 2 * stage_2_pad, 0);
-
-    // reflective pad 200 samples at the beginning of audio
-    std::reverse_copy(samples + 1, samples + 1 + stage_2_pad, samples_padded.begin());
-
-    mel.n_mel     = n_mel;
-    // https://github.com/pytorch/pytorch/blob/main/aten/src/ATen/native/SpectralOps.cpp#L936
-    // Calculate number of frames + remove the last frame
-    mel.n_len     = (samples_padded.size() - frame_size) / frame_step;
-    // Calculate semi-padded sample length to ensure compatibility
-    mel.n_len_org = 1 + (n_samples + stage_2_pad - frame_size) / frame_step;
-    mel.data.resize(mel.n_mel * mel.n_len);
-
+    mel.n_mel = filters.n_mel;
+    mel.n_len = n_samples / frame_step - first_frame;
+    mel.n_len_org = 1 + (n_samples - frame_size / 2) / frame_step - first_frame;
+    mel.data.resize(size_t(mel.n_mel) * mel.n_len);
     {
         std::vector<std::thread> workers(n_threads - 1);
         for (int iw = 0; iw < n_threads - 1; ++iw) {
             workers[iw] = std::thread(
-                    log_mel_spectrogram_worker_thread, iw + 1, hann, std::cref(samples_padded),
-                    n_samples + stage_2_pad, frame_size, frame_step, n_threads,
+                    log_mel_spectrogram_worker_thread, iw + 1, hann, input,
+                    available, frame_size, frame_step, n_threads,
                     std::cref(filters), std::ref(mel));
         }
 
         // main thread
-        log_mel_spectrogram_worker_thread(0, hann, samples_padded, n_samples + stage_2_pad, frame_size, frame_step, n_threads, filters, mel);
+        log_mel_spectrogram_worker_thread(0, hann, input, available, frame_size, frame_step, n_threads, filters, mel);
 
         for (int iw = 0; iw < n_threads - 1; ++iw) {
             workers[iw].join();
@@ -1953,13 +1904,21 @@ static bool log_mel_spectrogram(
     }
 
     // clamping and normalization
-    double mmax = -1e20;
-    for (int i = 0; i < mel.n_mel*mel.n_len; i++) {
-        if (mel.data[i] > mmax) {
-            mmax = mel.data[i];
+    auto peak_in_range = [&](int first, int end, double peak) {
+        for (int band = 0; band < mel.n_mel; ++band) {
+            const float * row = mel.data.data() + size_t(band) * mel.n_len;
+            for (int frame = first; frame < end; ++frame) {
+                peak = std::max(peak, double(row[frame]));
+            }
         }
+        return peak;
+    };
+    const int stable = prefix ? std::clamp(mel.n_len_org, 0, mel.n_len) : mel.n_len;
+    double mmax = peak_in_range(0, stable, prefix ? prefix->peak : -1e20);
+    if (prefix) {
+        *prefix = {first_frame + stable, mmax};
+        mmax = peak_in_range(stable, mel.n_len, mmax);
     }
-
     mmax -= 8.0;
     if (fixed_floor) {
         mmax = -10.0;
@@ -1973,17 +1932,6 @@ static bool log_mel_spectrogram(
         mel.data[i] = (mel.data[i] + 4.0)/4.0;
     }
 
-    // Dump log_mel_spectrogram
-    if (debug) {
-        std::ofstream outFile("log_mel_spectrogram.json");
-        outFile << "[";
-        for (uint64_t i = 0; i < mel.data.size() - 1; i++) {
-            outFile << mel.data[i] << ", ";
-        }
-        outFile << mel.data[mel.data.size() - 1] << "]";
-        outFile.close();
-    }
-
     return true;
 }
 
@@ -1994,25 +1942,8 @@ bool preprocess_audio(
         std::vector<whisper_mel> & output,
         bool fixed_floor) {
 
-    if (n_samples == 0) {
-        // empty audio
-        return false;
-    }
-
     whisper_mel out_full;
-    bool ok = log_mel_spectrogram(
-                samples,
-                n_samples,
-                COMMON_SAMPLE_RATE,
-                WHISPER_N_FFT,
-                WHISPER_HOP_LENGTH,
-                filters.n_mel,
-                4, // n_threads
-                filters,
-                false, // debug
-                out_full,
-                fixed_floor);
-    if (!ok) {
+    if (!log_mel_spectrogram(samples, n_samples, filters, out_full, fixed_floor)) {
         return false;
     }
 
@@ -2165,6 +2096,7 @@ void audition_stream_reset(struct audition_ctx * ctx) {
     ctx->stream.buffer.clear();
     ctx->stream.last_emitted_T = 0;
     ctx->stream.base_T         = 0;
+    ctx->stream.mel_prefix     = {};
     ctx->stream.chunk_idx      = 0;
     ctx->trim_prefix = ctx->trim_suffix = 0;
     audition_whisper_clear_kv_cache(ctx);
@@ -2172,19 +2104,19 @@ void audition_stream_reset(struct audition_ctx * ctx) {
 
 // log-mel of `pcm`, frames [f0, f1).
 static bool audition_mel_window(struct audition_ctx * ctx, const float * pcm, size_t n_samples, bool fixed_floor,
-                                int64_t f0, int64_t f1, audition_audio_f32 & out) {
+                                int64_t f0, int64_t f1, audition_audio_f32 & out, whisper_mel_prefix * prefix = nullptr) {
     whisper_preprocessor::whisper_filters filters = audition_get_mel_filters(ctx);
     if (filters.n_mel == 0 || filters.n_fft == 0) {
         LOG_ERR("%s: mel filters not available in model\n", __func__);
         return false;
     }
-    std::vector<whisper_preprocessor::whisper_mel> mels;
-    if (!whisper_preprocessor::preprocess_audio(pcm, n_samples, filters, mels, fixed_floor) || mels.empty()) {
+    const int first_frame = prefix ? std::min<int64_t>(prefix->frames, std::max<int64_t>(0, f0)) : 0;
+    whisper_preprocessor::whisper_mel mel;
+    if (!whisper_preprocessor::log_mel_spectrogram(pcm, n_samples, filters, mel, fixed_floor, first_frame, prefix)) {
         return false;
     }
-    const auto & mel = mels[0];
-    f0 = std::max<int64_t>(0, std::min<int64_t>(f0, mel.n_len));
-    f1 = std::max<int64_t>(f0, std::min<int64_t>(f1, mel.n_len));
+    f0 = std::clamp<int64_t>(f0 - first_frame, 0, mel.n_len);
+    f1 = std::clamp<int64_t>(f1 - first_frame, f0, mel.n_len);
     out.nx = (int) (f1 - f0);
     out.ny = mel.n_mel;
     out.buf.resize((size_t) out.nx * out.ny);
@@ -2250,6 +2182,7 @@ int audition_stream_encode(struct audition_ctx * ctx, int n_threads, const float
             if (drop > 0) {
                 st.buffer.erase(st.buffer.begin(), st.buffer.begin() + drop);
                 st.base_T += (int64_t) (drop / hop);
+                st.mel_prefix = {};  // The removed samples can include the previous peak.
             }
         }
     }
@@ -2269,7 +2202,7 @@ int audition_stream_encode(struct audition_ctx * ctx, int n_threads, const float
     st.last_emitted_T = core_end;
 
     audition_audio_f32 mel;
-    if (!audition_mel_window(ctx, st.buffer.data(), L, L < (size_t) 5 * sr, emit_start, emit_end, mel)) {
+    if (!audition_mel_window(ctx, st.buffer.data(), L, L < (size_t) 5 * sr, emit_start, emit_end, mel, &st.mel_prefix)) {
         return -1;
     }
     const int prefix_frames = is_first ? 0 : redundancy;
