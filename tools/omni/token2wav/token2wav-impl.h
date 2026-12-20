@@ -304,7 +304,7 @@ class fmCausalConditionalCFM {
                              ggml_tensor * att_packed,
                              ggml_tensor * cnn_packed,
                              const float * x_init_bct,
-                             std::vector<float> & mel_bct_out) const;
+                             std::vector<float> & mel_bct_out, bool paired) const;
 
   private:
     static ggml_tensor * deterministic_noise(ggml_context * ctx,

@@ -15,10 +15,172 @@
 
 #include <cassert>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <mutex>
 #include <numeric>
 #include <sstream>
 #include <unordered_set>
+
+#include <nlohmann/json.hpp>
+
+namespace {
+
+struct router_mask_userdata {
+    const std::vector<uint8_t> * banned = nullptr;
+};
+
+struct router_mask_config {
+    bool loaded = false;
+    bool mask_prefill = true;
+    bool mask_decode = true;
+    std::vector<std::vector<uint8_t>> banned; // [layer][expert]
+    std::vector<router_mask_userdata> userdata;
+};
+
+router_mask_config & router_mask_state() {
+    static router_mask_config cfg;
+    static std::once_flag once;
+    std::call_once(once, []() {
+        cfg.loaded = true;
+        const char * path = std::getenv("LLAMA_MOE_ROUTER_MASK_FILE");
+        if (!path || !*path) {
+            return;
+        }
+        if (const char * ph = std::getenv("LLAMA_MOE_ROUTER_MASK_PHASE"); ph && *ph) {
+            if (std::strcmp(ph, "prefill") == 0) {
+                cfg.mask_decode = false;
+            } else if (std::strcmp(ph, "decode") == 0) {
+                cfg.mask_prefill = false;
+            } else if (std::strcmp(ph, "both") != 0) {
+                fprintf(stderr, "[les] router-mask: unknown phase '%s', using both\n", ph);
+            }
+        }
+        std::string resolved = path;
+        try {
+            // On iOS the app sandbox path changes on reinstall, so a relative path (or a
+            // bare file name) is also looked up under $HOME/Documents and $HOME.
+            std::ifstream f(path);
+            if (!f) {
+                const char * home = std::getenv("HOME");
+                if (home && *home && path[0] != '/') {
+                    for (const char * sub : {"/Documents/", "/"}) {
+                        std::string cand = std::string(home) + sub + path;
+                        std::ifstream g(cand);
+                        if (g) {
+                            resolved = cand;
+                            f = std::move(g);
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!f) {
+                throw std::runtime_error(format("cannot open '%s'", path));
+            }
+            nlohmann::json j;
+            f >> j;
+            if (!j.is_object()) {
+                throw std::runtime_error("expected a JSON object {layer: [banned ids]}");
+            }
+            std::vector<std::pair<int, std::vector<int32_t>>> items;
+            for (const auto & kv : j.items()) {
+                const int layer = std::stoi(kv.key());
+                if (layer < 0) {
+                    throw std::runtime_error(format("bad layer %d", layer));
+                }
+                std::vector<int32_t> ids;
+                for (const auto & v : kv.value()) {
+                    ids.push_back(v.get<int32_t>());
+                }
+                items.emplace_back(layer, std::move(ids));
+            }
+            std::sort(items.begin(), items.end());
+            int32_t n_expert = -1;
+            for (const auto & item : items) {
+                const int layer = item.first;
+                if ((int) cfg.banned.size() <= layer) {
+                    cfg.banned.resize((size_t) layer + 1);
+                }
+                if (n_expert < 0) {
+                    n_expert = 0;
+                    for (int32_t id : item.second) n_expert = std::max(n_expert, id + 1);
+                }
+                cfg.banned[(size_t) layer].assign((size_t) n_expert, 0);
+                for (int32_t id : item.second) {
+                    if (id < 0 || id >= n_expert) {
+                        throw std::runtime_error(format("layer %d: bad expert id %d", layer, id));
+                    }
+                    cfg.banned[(size_t) layer][(size_t) id] = 1;
+                }
+            }
+            cfg.userdata.resize(cfg.banned.size());
+            for (size_t il = 0; il < cfg.banned.size(); ++il) {
+                cfg.userdata[il].banned = &cfg.banned[il];
+            }
+            size_t n_masked = 0, n_banned = 0;
+            for (const auto & m : cfg.banned) {
+                if (!m.empty()) {
+                    n_masked++;
+                    for (uint8_t v : m) n_banned += v ? 1 : 0;
+                }
+            }
+            const char * phase = cfg.mask_prefill && cfg.mask_decode ? "both"
+                               : cfg.mask_prefill ? "prefill" : "decode";
+            fprintf(stderr, "[les] router-mask: file=%s phase=%s layers=%zu/%zu banned_total=%zu\n",
+                    resolved.c_str(), phase, n_masked, cfg.banned.size(), n_banned);
+        } catch (const std::exception & e) {
+            fprintf(stderr, "[les] router-mask: failed to load '%s': %s\n", path, e.what());
+            cfg.banned.clear();
+            cfg.userdata.clear();
+        }
+    });
+    return cfg;
+}
+
+void map_custom_router_mask(
+        ggml_tensor * dst,
+        const ggml_tensor * src,
+        int ith,
+        int nth,
+        void * userdata) {
+    (void) nth;
+    if (ith != 0) {
+        return;
+    }
+    const auto * ud = static_cast<const router_mask_userdata *>(userdata);
+    const int64_t n_expert = src->ne[0];
+    if (!ud || !ud->banned || (int64_t) ud->banned->size() != n_expert) {
+        return;
+    }
+    const int64_t n_tokens = src->ne[1] * src->ne[2] * src->ne[3];
+    for (int64_t t = 0; t < n_tokens; ++t) {
+        const uint8_t * srow = (const uint8_t *) src->data + (size_t) t * src->nb[1];
+        uint8_t * drow = (uint8_t *) dst->data + (size_t) t * dst->nb[1];
+        for (int64_t e = 0; e < n_expert; ++e) {
+            const float v = *(const float *) (srow + (size_t) e * src->nb[0]);
+            *(float *) (drow + (size_t) e * dst->nb[0]) =
+                (*ud->banned)[(size_t) e] ? -INFINITY : v;
+        }
+    }
+}
+
+} // namespace
+
+ggml_tensor * llm_apply_router_expert_mask(ggml_context * ctx, ggml_tensor * logits, int layer, bool prefill) {
+    auto & cfg = router_mask_state();
+    if (prefill ? !cfg.mask_prefill : !cfg.mask_decode) {
+        return logits;
+    }
+    if (layer < 0 || (size_t) layer >= cfg.banned.size() || cfg.banned[(size_t) layer].empty()) {
+        return logits;
+    }
+    if (logits->ne[0] != (int64_t) cfg.banned[(size_t) layer].size()) {
+        return logits;
+    }
+    return ggml_map_custom1(ctx, logits, map_custom_router_mask, 1, &cfg.userdata[(size_t) layer]);
+}
 
 // dedup helpers
 
@@ -1612,6 +1774,12 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         logits = ggml_add(ctx0, logits, gate_inp_b);
         cb(logits, "ffn_moe_logits_biased", il);
     }
+
+    // Experimental router mask: banned expert ids get -inf logits so top-k and softmax
+    // behave as if only the kept candidates existed (matches the pruned model's math).
+    // Phase matches moe_n_expert_used: decode is single-token (unless moe_decode_phase).
+    logits = llm_apply_router_expert_mask(ctx0, logits, il, ubatch.n_tokens > 1 && !moe_decode_phase);
+    cb(logits, "ffn_moe_logits_masked", il);
 
     ggml_tensor * probs = nullptr;
     switch (gating_op) {

@@ -97,7 +97,8 @@ struct T2WOut {
     bool is_chunk_end = false;  // Whether this is the end of a TTS chunk (flush buffer, but not final)
     // -1 = auto; 0/1 = explicit flush of the unit.
     int flush_mode = -1;
-    int round_idx = -1;
+    bool retry_start = false;
+    int round_idx = -1;  // round index from the TTS thread
     // FC: the duplex unit this audio belongs to (TTS worker's per-unit counter).
     int unit_index = -1;
     std::chrono::steady_clock::time_point enqueue_time = std::chrono::steady_clock::now();
@@ -644,6 +645,7 @@ struct omni_context {
 
 
     bool use_python_token2wav = false;
+    bool audio_retry_start = false; // Used synchronously on the T2W thread.
     audio_output_cb_t audio_output_cb = nullptr; // called by T2W threads when a chunk of audio is ready
     // FC: unit index of the audio currently handed to audio_output_cb (T2W thread
     // writes it immediately before the call; the callback runs synchronously).

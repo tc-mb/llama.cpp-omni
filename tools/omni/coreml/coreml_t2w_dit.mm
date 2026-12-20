@@ -474,7 +474,7 @@ int t2w_dit_predict_layered(t2w_dit_handle_t h,
                             const float * const * cnn_in,
                             float * const * cnn_out,
                             float * feat_out,
-                            int32_t n_layers) {
+                            int32_t n_layers, int32_t att_prefix) {
     if (!h || !x || !mu || !t || !spks || !cond || !attn_mask || !feat_out) {
         return -1;
     }
@@ -546,7 +546,33 @@ int t2w_dit_predict_layered(t2w_dit_handle_t h,
                 NSLog(@"[t2w_dit] layered: missing cache out %d (att=%p cnn=%p)", i, oa, oc);
                 return -4;
             }
-            copy_array_to_fp32(oa, att_out[i]);
+            if (att_prefix > 0) {
+                // For O5 only the new keys/values are consumed. The rest is input history.
+                if (att_prefix > MC || ![oa.shape isEqualToArray:@[@(B), @(H), @(MC), @(D2)]] ||
+                    (oa.dataType != MLMultiArrayDataTypeFloat32 && oa.dataType != MLMultiArrayDataTypeFloat16)) {
+                    NSLog(@"[t2w_dit] unexpected cache output shape %@ or dtype %ld", oa.shape, (long) oa.dataType);
+                    return -5;
+                }
+                const auto strides = oa.strides;
+                const size_t sb = [strides[0] unsignedLongLongValue], sh = [strides[1] unsignedLongLongValue];
+                const size_t st = [strides[2] unsignedLongLongValue], sd = [strides[3] unsignedLongLongValue];
+                const void * src = oa.dataPointer;
+                const bool half = oa.dataType == MLMultiArrayDataTypeFloat16;
+                for (int b = 0; b < B; ++b) for (int head = 0; head < H; ++head) {
+                    const size_t off = b * sb + head * sh;
+                    float * dst = att_out[i] + (b * H + head) * att_prefix * D2;
+                    if (!half && st == (size_t) D2 && sd == 1) {
+                        memcpy(dst, (const float *) src + off, att_prefix * D2 * sizeof(float));
+                        continue;
+                    }
+                    for (int j = 0; j < att_prefix; ++j) for (int k = 0; k < D2; ++k) {
+                        const size_t ix = off + j * st + k * sd;
+                        dst[j * D2 + k] = half ? (float) ((const __fp16 *) src)[ix] : ((const float *) src)[ix];
+                    }
+                }
+            } else {
+                copy_array_to_fp32(oa, att_out[i]);
+            }
             copy_array_to_fp32(oc, cnn_out[i]);
         }
         return 0;

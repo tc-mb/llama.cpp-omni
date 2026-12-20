@@ -1,4 +1,5 @@
 #include "omni-impl.h"
+#include "duplex-phase.h"
 #include "vision.h"
 #include "audition.h"
 #if defined(__APPLE__)
@@ -8079,6 +8080,26 @@ static void merge_wav_files(const std::string& output_dir, int num_chunks) {
 // TTS Thread Function - Duplex Mode
 // ==============================================================================
 void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * params) {
+    // Optional duplex measurements. Keep both speech models loaded in B and C.
+    const char * bench = std::getenv("OMNI_SPEECH_BENCH");
+    const bool resident_only = bench && !std::strcmp(bench, "B");
+    const bool skip_wave = bench && (resident_only || !std::strcmp(bench, "C"));
+    auto * talker = ctx_omni->ctx_tts_llama;
+    ggml_threadpool_t pool = nullptr;
+    if (const char * env = std::getenv("OMNI_TALKER_THREADS")) {
+        const int n = std::atoi(env);
+        if (n > 0 && n <= 16) {
+            llama_set_n_threads(talker, n, n);
+            if (const char * v = std::getenv("OMNI_TALKER_POOL"); v && std::atoi(v) == 1) {
+                auto spec = ggml_threadpool_params_default(n);
+                spec.poll = 0;
+                pool = ggml_threadpool_new(&spec);
+                if (pool) llama_attach_threadpool(talker, pool, pool);
+            }
+        }
+    }
+    if (bench) print_with_timestamp("[speech] mode=%s threads=%d batch=%d pool=%d default=%d\n",
+        bench, llama_n_threads(talker), llama_n_threads_batch(talker), int(pool != nullptr), GGML_DEFAULT_N_THREADS);
     const int tts_n_embd       = llama_n_embd(llama_get_model(ctx_omni->ctx_tts_llama));
     const int audio_bos        = ctx_omni->tts_audio_bos_token_id;
     const int text_eos         = ctx_omni->tts_text_eos_token_id;
@@ -8088,6 +8109,9 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
     const float repetition_penalty = 1.05f;
 
     std::mt19937 rng(params->sampling.seed == LLAMA_DEFAULT_SEED ? std::random_device{}() : params->sampling.seed);
+    const char * retry_env = std::getenv("OMNI_TTS_RETRY_FIRST");
+    const bool retry_first = retry_env && !std::strcmp(retry_env, "1");
+    int first_pending = -1;
     int n_past_tts = 0;   // Python tts_text_start_pos: 0 exactly at the start of a speaking turn
     int unit_idx   = 0;
 
@@ -8097,7 +8121,8 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
         n_past_tts = 0;
     };
     uint64_t generation = ctx_omni->tts_thread_info->audio_generation.load();
-    auto push_t2w = [&](std::vector<int32_t> && tokens, bool is_final, bool is_chunk_end, int flush_mode, int round_idx) {
+    auto push_t2w = [&](std::vector<int32_t> && tokens, bool is_final, bool is_chunk_end, int flush_mode, int round_idx, bool retry_start = false) {
+        if (skip_wave) return;
         if (!ctx_omni->t2w_thread_info) {
             if (std::getenv("OMNI_T2W_DEBUG")) {
                 print_with_timestamp("[t2w drop] tokens=%d no t2w thread\n", (int) tokens.size());
@@ -8125,6 +8150,7 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
             out->is_final     = is_final;
             out->is_chunk_end = is_chunk_end;
             out->flush_mode   = flush_mode;
+            out->retry_start  = retry_start;
             out->round_idx    = round_idx;
             out->unit_index   = unit_idx;
             ctx_omni->t2w_thread_info->queue.push(out);
@@ -8191,7 +8217,10 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
             reset_talker();
             generation = item->audio_generation;
         }
-        if (item->is_listen) {
+        if (resident_only && !item->is_listen) {
+            print_with_timestamp("[speech] resident unit=%d\n", unit_idx);
+        }
+        if (resident_only || item->is_listen) {
             push_t2w({}, false, true, 0, item->round_idx);
             pop_item();
             done();
@@ -8302,20 +8331,38 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
             if (f) { fprintf(f, "%s\n", item->text.c_str()); fclose(f); }
         }
 
+        if (bench) {
+            uint64_t h = 14695981039346656037ULL;
+            for (int id : tokens) h = (h ^ uint64_t(id)) * 1099511628211ULL;
+            print_with_timestamp("[speech] unit=%d count=%zu ids=%016llx\n", unit_idx, tokens.size(), (unsigned long long) h);
+        }
         if (end_of_turn) reset_talker();
-        push_t2w(std::move(packet), end_of_turn, !end_of_turn, turn_start ? 1 : 0, item->round_idx);
+        // An initial unit under 10 tokens emitted no sound. Allow one short
+        // window at the next unit boundary while keeping all token IDs intact.
+        // Do not add playback delay when the second unit already fills a
+        // regular window. A zero-token first unit still needs a retry.
+        const int combined = first_pending + int(tokens.size());
+        const bool retry = retry_first && first_pending >= 0 && !turn_start && !end_of_turn && ok &&
+                           combined >= 10 && combined < omni::flow::Token2Mel::kDt;
+        first_pending = turn_start && !end_of_turn && ok && tokens.size() < 10 ? int(tokens.size()) : -1;
+        if (retry) print_with_timestamp("[speech] retry_first unit=%d\n", unit_idx);
+        push_t2w(std::move(packet), end_of_turn, !end_of_turn, (turn_start || retry) ? 1 : 0, item->round_idx, retry);
         {
             auto t_now = std::chrono::high_resolution_clock::now();
             double talker_ms = std::chrono::duration<double, std::milli>(t_now - t_talker_begin).count();
             print_with_timestamp("[prof] tts unit=%d n_text=%d cond=%d n_audio=%d talker_ms=%.1f end=%d start=%d\n",
                                  unit_idx, n_text, n_cond, (int) tokens.size(), talker_ms,
                                  (int) end_of_turn, (int) turn_start);
-            (void) talker_ms;
+            duplex_phase::log("talker unit=%d work=%.2f tokens=%d", unit_idx, talker_ms, int(tokens.size()));
         }
 
         pop_item();
         done();
         unit_idx++;
+    }
+    if (pool) {
+        llama_detach_threadpool(talker);
+        ggml_threadpool_free(pool);
     }
     print_with_timestamp("TTS thread (O5 duplex) stopped\n");
 }
@@ -10853,9 +10900,22 @@ static void t2w_thread_func_o5(omni_context * ctx) {
                     unit_pcm.insert(unit_pcm.begin(), 24000 - unit_pcm.size(), 0.0f);
                 }
                 if (ctx->audio_output_cb && (!unit_pcm.empty() || event->is_final) && !ctx->break_event.load()) {
+                    if (std::getenv("OMNI_SPEECH_BENCH")) {
+                        uint64_t h = 14695981039346656037ULL;
+                        size_t first = 0;
+                        while (first < unit_pcm.size() && std::abs(unit_pcm[first]) < 0.005f) ++first;
+                        for (float sample : unit_pcm) {
+                            uint32_t bits;
+                            std::memcpy(&bits, &sample, sizeof(bits));
+                            h = (h ^ bits) * 1099511628211ULL;
+                        }
+                        print_with_timestamp("[speech] pcm=%zu hash=%016llx final=%d first=%zu\n", unit_pcm.size(), (unsigned long long) h, int(event->is_final), first);
+                    }
+                    ctx->audio_retry_start = event->retry_start;
                     ctx->audio_output_unit_index.store(event->unit_index);
                     ctx->audio_output_cb(unit_pcm.empty() ? nullptr : unit_pcm.data(), unit_pcm.size(), 24000,
                                          event->is_final);
+                    ctx->audio_retry_start = false;
                 }
                 std::string dir = ctx->base_output_dir;
                 if (!ctx->duplex_mode) {
@@ -11407,6 +11467,7 @@ static void duplex_encoder_thread_func(omni_context * ctx_omni, common_params * 
 
         auto t_enc_end = std::chrono::high_resolution_clock::now();
         double enc_wall_ms = std::chrono::duration<double, std::milli>(t_enc_end - t_enc_begin).count();
+        duplex_phase::log("encoder id=%d vpm=%.2f apm=%.2f wall=%.2f", req->index, vpm_ms, apm_ms, enc_wall_ms);
 
         print_with_timestamp(
             "[prof] encoder index=%d VPM=%.1fms APM=%.1fms wall=%.1fms parallel_savings=%.1fms\n",
@@ -11668,6 +11729,17 @@ static bool duplex_do_prefill_one_fused(omni_context * ctx_omni, common_params *
     if (!dup->emb_cache.initialized) return false;
     if (dup->emb_cache.hidden_size != hidden_size) return false;
 
+#if defined(__APPLE__) && defined(__arm64__) && TARGET_OS_IPHONE
+    const bool profile_energy = std::getenv("OMNI_PF_METRICS") != nullptr;
+    auto read_power = [](task_power_info_v2_data_t & info) {
+        mach_msg_type_number_t n = TASK_POWER_INFO_V2_COUNT;
+        return task_info(mach_task_self(), TASK_POWER_INFO_V2, (task_info_t) &info, &n) == KERN_SUCCESS
+            && n >= TASK_POWER_INFO_V2_COUNT_OLD;
+    };
+    task_power_info_v2_data_t before{}, after{};
+    const bool have_before = profile_energy && read_power(before);
+#endif
+
     // FC input events are arbitrary ordinary token ids. Their rows come from
     // the same lazy GGUF reader as the fixed texts, so they can be fused too.
     // Consumed events are handed to the fallback through fc_prepared if any
@@ -11925,6 +11997,15 @@ static bool duplex_do_prefill_one_fused(omni_context * ctx_omni, common_params *
 
     auto t_end = std::chrono::high_resolution_clock::now();
     double ms = std::chrono::duration<double, std::milli>(t_end - t_begin).count();
+#if defined(__APPLE__) && defined(__arm64__) && TARGET_OS_IPHONE
+    if (profile_energy) {
+        const bool ok = have_before && read_power(after);
+        fprintf(stderr, "[pfenergy] past=%d ok=%d energy=%llu gpu=%llu wakes=%llu\n",
+            ctx_omni->n_past, int(ok), (unsigned long long) (after.task_energy - before.task_energy),
+            (unsigned long long) (after.gpu_energy.task_gpu_utilisation - before.gpu_energy.task_gpu_utilisation),
+            (unsigned long long) (after.cpu_energy.task_interrupt_wakeups - before.cpu_energy.task_interrupt_wakeups));
+    }
+#endif
     print_with_timestamp(
         "[prof] llm prefill (fused) n_past=%d->%d pos=+%d tokens=%d ms=%.1f (decode=%.1f slide=%.1f calls=%d rest=%.1f)\n",
         n_past_0, ctx_omni->n_past,
@@ -12093,7 +12174,7 @@ static void duplex_close_spoken_slot(omni_context * ctx_omni, common_params * pa
 }
 
 
-static llama_token duplex_sample_o5(struct omni_context * ctx_omni, common_params * params) {
+static llama_token duplex_sample_o5(struct omni_context * ctx_omni, common_params * params, bool decision) {
     const float * logits_in = llama_get_logits_ith(ctx_omni->ctx_llama, -1);
     const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(ctx_omni->ctx_llama)));
     std::vector<float> lg(logits_in, logits_in + n_vocab);
@@ -12111,6 +12192,22 @@ static llama_token duplex_sample_o5(struct omni_context * ctx_omni, common_param
 
     const auto & sp     = params->sampling;
     const bool   greedy = sp.temp <= 0.0f;
+    // Opt-in duplex experiment: reserve listen/speak for position zero.
+    // Keep text sampling independent of control-token history.
+    static const bool binary = [] {
+        const char * v = std::getenv("OMNI_O5_BINARY_LS");
+        return v && std::strcmp(v, "1") == 0;
+    }();
+    const llama_token listen = ctx_omni->special_token_listen;
+    const llama_token speak = ctx_omni->special_token_speak;
+    const bool use_binary = binary && listen >= 0 && listen < n_vocab && speak >= 0 && speak < n_vocab;
+    if (use_binary) {
+        if (decision) {
+            return !ctx_omni->current_turn_ended || lg[speak] > lg[listen] ? speak : listen;
+        }
+        mask(listen);
+        mask(speak);
+    }
     const llama_token chunk_eos = ctx_omni->special_token_chunk_eos;
     if (chunk_eos >= 0 && (greedy ? argmax(lg) == chunk_eos :
                            omni::o5_sampling::draw_selects(lg, chunk_eos, ctx_omni->duplex_rng))) {
@@ -12159,7 +12256,12 @@ static llama_token duplex_sample_o5(struct omni_context * ctx_omni, common_param
         probs.resize(keep);
         id = cand[omni::o5_sampling::multinomial(probs, ctx_omni->duplex_rng)];
     }
-    ctx_omni->duplex_generated_tokens.push_back(id);
+    if (!use_binary || (id != ctx_omni->special_token_turn_eos &&
+                        id != ctx_omni->special_token_chunk_tts_eos &&
+                        !(llama_vocab_get_attr(llama_model_get_vocab(llama_get_model(ctx_omni->ctx_llama)), id) &
+                          (LLAMA_TOKEN_ATTR_CONTROL | LLAMA_TOKEN_ATTR_USER_DEFINED)))) {
+        ctx_omni->duplex_generated_tokens.push_back(id);
+    }
     return id;
 }
 
@@ -12757,6 +12859,10 @@ static void duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
     const int max_new = std::max(2, ctx_omni->max_new_speak_tokens_per_chunk);
     const llama_token listen = ctx_omni->special_token_listen;
 
+    if (ctx_omni->n_past < 150 && std::getenv("OMNI_O5_BINARY_LS")) {
+        fprintf(stderr, "[o5-ls] binary=%s speak=%d listen=%d\n", std::getenv("OMNI_O5_BINARY_LS"),
+                ctx_omni->special_token_speak, listen);
+    }
     const bool continuing_turn = !ctx_omni->current_turn_ended;
     const bool force_listen = ctx_omni->force_listen_used < ctx_omni->force_listen_count;
     if (force_listen) ctx_omni->force_listen_used++;
@@ -12785,7 +12891,7 @@ static void duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
             if (duplex_trace_on()) {
                 step_trace += std::string(step_trace.empty() ? "" : ",") + "{" + duplex_trace_logits(ctx_omni) + "}";
             }
-            id = duplex_sample_o5(ctx_omni, params);
+            id = duplex_sample_o5(ctx_omni, params, j == 0);
             if (id == listen && !ctx_omni->current_turn_ended && ctx_omni->tts_bos_token_id >= 0) {
                 id = ctx_omni->tts_bos_token_id;
             }
@@ -13352,10 +13458,17 @@ static void duplex_llm_thread_func(omni_context * ctx_omni, common_params * para
                     }
                 }
                 FcUnitInput fc_prepared;
+                duplex_phase::Slot pf(0);
+                pf.enter(0);
+                const double start_pf = duplex_phase::now();
                 if (!duplex_do_prefill_one_fused(ctx_omni, params, packet, hidden_size, fc_prepared)) {
                     duplex_do_prefill_one(ctx_omni, params, packet, hidden_size,
                                           fc_prepared.prepared ? &fc_prepared : nullptr);
                 }
+                const double end_pf = duplex_phase::now();
+                pf.leave();
+                duplex_phase::log("pf id=%d start=%.3f work=%.2f wait=%.2f timeout=%d", packet->index,
+                                  start_pf, end_pf-start_pf, pf.wait, int(pf.timeout));
                 if (duplex_trace_on()) {
                     duplex_trace_line("{\"event\":\"prefill\",\"unit\":" + std::to_string(packet->index - 1) +
                                       ",\"n_past0\":" + std::to_string(trace_n_past0) +
@@ -13371,9 +13484,11 @@ static void duplex_llm_thread_func(omni_context * ctx_omni, common_params * para
 
         // ---- Phase 2: decode ----
         if (!ctx_omni->break_event.load()) {
+            const double begin_decode = duplex_phase::now();
             bool ok = decode_req->non_spoken
                 ? duplex_decode_non_spoken_o5(ctx_omni, params, decode_req->debug_dir)
                 : duplex_do_decode(ctx_omni, params, decode_req->debug_dir, decode_req->round_idx);
+            duplex_phase::log("decode id=%d work=%.2f", int(decode_req->round_idx), duplex_phase::now()-begin_decode);
             decode_req->ok.store(ok);
         } else {
             decode_req->ok.store(false);
@@ -14649,6 +14764,8 @@ static void duplex_session_decode_worker_func(omni_context * ctx_omni) {
             r.ms_total  = std::chrono::duration<double, std::milli>(t_dec_end - inf.t_push).count();
         }
         r.ms_prefill_submit = std::chrono::duration<double, std::milli>(inf.t_prefilled - inf.t_push).count();
+        duplex_phase::log("result id=%lld seq=%lld total=%.2f submit=%.2f wait_llm=%.2f", (long long) inf.frame_id,
+                          (long long) r.user_seq, r.ms_total, r.ms_prefill_submit, r.ms_decode);
 
         {
             std::unique_lock<std::mutex> lk(sess->done_mtx);
