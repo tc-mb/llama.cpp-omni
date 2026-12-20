@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 
 namespace omni {
 namespace flow {
@@ -206,6 +207,37 @@ bool Token2WavSession::begin_turn() {
     return true;
 }
 
+namespace {
+int fc_env_int(const char * name, int fallback) {
+    const char * e = std::getenv(name);
+    if (!e || !*e) { return fallback; }
+    char * end = nullptr;
+    const long v = std::strtol(e, &end, 10);
+    return (end && *end == '\0') ? (int) v : fallback;
+}
+double fc_env_double(const char * name, double fallback) {
+    const char * e = std::getenv(name);
+    if (!e || !*e) { return fallback; }
+    char * end = nullptr;
+    const double v = std::strtod(e, &end);
+    return (end && *end == '\0') ? v : fallback;
+}
+}  // namespace
+
+void Token2WavSession::set_fc_turn_start(bool enabled, int prefix_tokens, int floor_frames, double notch_half_ms) {
+    fc_turn_start_ = enabled;
+    if (prefix_tokens < 0) { prefix_tokens = fc_env_int("OMNI_T2W_FC_PREFIX", 3); }
+    if (floor_frames < 0) { floor_frames = fc_env_int("OMNI_T2W_FC_MEL_FLOOR_FRAMES", 2); }
+    if (notch_half_ms < 0) { notch_half_ms = fc_env_double("OMNI_T2W_FC_SEAM_NOTCH_MS", 30.0); }
+    if (enabled && prefix_tokens > 0) {
+        fc_prefix_tokens_ = prefix_tokens;
+        t2w.configure_fc_turn_start(prefix_tokens, floor_frames, notch_half_ms);
+    } else {
+        fc_prefix_tokens_ = 0;
+        t2w.configure_fc_turn_start(0, 0, 0.0);
+    }
+}
+
 bool Token2WavSession::feed_unit(const std::vector<int32_t> & tokens, bool force_flush, bool final,
                                  std::vector<float> & pcm) {
     pcm.clear();
@@ -221,7 +253,12 @@ bool Token2WavSession::feed_unit(const std::vector<int32_t> & tokens, bool force
         }
     }
     pending_.insert(pending_.end(), tokens.begin(), tokens.end());
-    const size_t minimum = force_flush ? 10 : Token2Mel::kDt;
+    const bool fc_start = fc_turn_start_ && fc_prefix_tokens_ > 0 && force_flush;
+    if (fc_start) {
+        pending_.insert(pending_.begin(), (size_t) fc_prefix_tokens_, Token2Mel::kPadToken);
+        t2w.arm_fc_turn_start();
+    }
+    const size_t minimum = (force_flush && !fc_start) ? 10 : (size_t) Token2Mel::kDt;
     while (pending_.size() >= minimum) {
         size_t count = std::min<size_t>(Token2Mel::kDt, pending_.size());
         std::vector<float> chunk;

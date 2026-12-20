@@ -4207,6 +4207,10 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
         ctx_omni->t2w_thread_info = new T2WThreadInfo(25);  // Queue size of 10 chunks
         
         // Initialize C++ Token2Wav session
+        // The Mac FC release must not fall back to an unrelated local voice.
+        const char * require_cache = std::getenv("OMNI_O5_REQUIRE_PROMPT_CACHE");
+        const bool strict_cache = ctx_omni->version == omni::OmniVersion::O5 &&
+                                  require_cache && std::string(require_cache) == "1";
         // Try to load token2wav GGUF models from {model_dir}/token2wav-gguf/
         // Fallback to tools/omni/token2wav-gguf if not found
         ctx_omni->token2wav_initialized = false;
@@ -4228,11 +4232,11 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
         std::string encoder_test = ctx_omni->token2wav_model_dir + "/encoder.gguf";
         {
             std::ifstream f(encoder_test);
-            if (!f.good()) {
+            if (!f.good() && !strict_cache) {
                 // 尝试备用路径 (本地开发用)
                 ctx_omni->token2wav_model_dir = "tools/omni/token2wav-gguf";
                 print_with_timestamp("Token2Wav: trying fallback path %s\n", ctx_omni->token2wav_model_dir.c_str());
-            } else {
+            } else if (f.good()) {
                 print_with_timestamp("Token2Wav: found models in %s\n", ctx_omni->token2wav_model_dir.c_str());
             }
         }
@@ -4246,9 +4250,11 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
         // Check if all files exist
         bool all_files_exist = true;
         std::vector<std::string> gguf_files = {encoder_gguf, flow_matching_gguf, flow_extra_gguf, vocoder_gguf};
+        if (strict_cache) { gguf_files.push_back(prompt_cache_gguf); }
         for (const auto& file : gguf_files) {
             std::ifstream f(file);
             if (!f.good()) {
+                LOG_ERR("Token2Wav: missing or unreadable file: %s\n", file.c_str());
                 all_files_exist = false;
                 break;
             } else {
@@ -4275,7 +4281,7 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
                 print_with_timestamp("Token2Wav: vocoder using %s\n", device_vocoder.c_str());
             }
             
-            // 🔧 优先使用 prompt_bundle (setup_cache 路径)，否则 fallback 到 prompt_cache.gguf
+            // Only non-strict deployments may rebuild from a local prompt bundle.
             std::string prompt_bundle_dir = "tools/omni/assets/default_ref_audio";
             std::string spk_file = prompt_bundle_dir + "/spk_f32.bin";
             std::string tokens_file = prompt_bundle_dir + "/prompt_tokens_i32.bin";
@@ -4289,7 +4295,8 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
             
             bool init_ok = false;
             // 优先级: prompt_cache.gguf > prompt_bundle (实时计算 fallback)
-            print_with_timestamp("Token2Wav: using prompt_cache from %s\n", prompt_cache_gguf.c_str());
+            print_with_timestamp("Token2Wav: using prompt_cache from %s (steps=%d, strict=%d)\n",
+                                 prompt_cache_gguf.c_str(), ctx_omni->t2w_config.n_timesteps, (int) strict_cache);
 
             // CoreML 后端选择：通过 params->token2wav_coreml_model_path 控制。
             // - 空字符串（默认）：纯 GPU/GGUF 路径，不启用 CoreML。
@@ -4345,7 +4352,7 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
                     encoder_gguf, flow_matching_gguf, flow_extra_gguf, prompt_cache_gguf,
                     vocoder_gguf, device_token2mel, device_vocoder, ctx_omni->t2w_config, coreml_model_path,
                     trt_vocoder_engine);
-            if (!init_ok && use_prompt_bundle) {
+            if (!init_ok && use_prompt_bundle && !strict_cache) {
                 print_with_timestamp("Token2Wav: prompt_cache failed, fallback to prompt_bundle from %s\n", prompt_bundle_dir.c_str());
                 init_ok = ctx_omni->token2wav_session->init_from_prompt_bundle(
                         encoder_gguf, flow_matching_gguf, flow_extra_gguf, prompt_bundle_dir,
@@ -4354,7 +4361,8 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
             }
             // Fallback to CPU
             if (!init_ok) {
-                print_with_timestamp("Token2Wav: GPU init failed, trying CPU mode...\n");
+                LOG_WRN("Token2Wav: initialization failed; retrying on CPU with cache=%s, steps=%d\n",
+                        prompt_cache_gguf.c_str(), ctx_omni->t2w_config.n_timesteps);
                 ctx_omni->token2wav_session.reset();
                 ctx_omni->token2wav_session = std::make_unique<omni::flow::Token2WavSession>();
                 init_ok = ctx_omni->token2wav_session->init_from_prompt_cache_gguf(
@@ -8623,10 +8631,9 @@ static bool start_python_t2w_service(struct omni_context * ctx_omni) {
     return false;
 }
 
-// 停止 Python Token2Wav 服务进程
+// Stop the Python Token2Wav service process.
 static void stop_python_t2w_service(struct omni_context * ctx_omni) {
     if (ctx_omni->python_t2w_stdin) {
-        // 发送退出命令
         fprintf(ctx_omni->python_t2w_stdin, "{\"cmd\":\"quit\"}\n");
         fflush(ctx_omni->python_t2w_stdin);
         fclose(ctx_omni->python_t2w_stdin);

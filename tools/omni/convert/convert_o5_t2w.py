@@ -78,10 +78,10 @@ def convert(args):
         source = args.reference / "extras/minicpmo-utils/src"
         sys.path.insert(0, str(source))
         from stepaudio2.token2wav import Token2wav
-        model = Token2wav(args.assets, float16=False, n_timesteps=10)
+        model = Token2wav(args.assets, float16=False, n_timesteps=args.steps)
         cache, _ = model.set_stream_cache(args.prompt_wav)
         _, _, spk, _, _ = model.cache[str(args.prompt_wav)]
-        write_prompt(args.output / "prompt_cache.gguf", cache, spk)
+        write_prompt(args.output / "prompt_cache.gguf", cache, spk, steps=args.steps)
 
 
 if __name__ == "__main__":
@@ -90,4 +90,6 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--reference", type=Path)
     parser.add_argument("--prompt-wav", type=Path)
+    parser.add_argument("--steps", type=int, choices=(5, 10), default=10,
+                        help="DiT prompt cache steps: 5 for the Mac/device five-step cache, 10 for the reference")
     convert(parser.parse_args())
