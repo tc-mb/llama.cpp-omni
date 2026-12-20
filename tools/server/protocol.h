@@ -94,6 +94,23 @@ struct ParsedSessionInit {
 
     // opaque pass-through config (sampling params)
     json config;
+
+    // ---- O5 FC (Semantic Realtime API v5) ----
+    // protocol_version is not parsed: this backend does not branch on the
+    // API revision.
+    bool fc_duplex = false;
+    std::string input_mode;         // "audio" or "omni"
+    json system;                    // {segments:[...], tools:[...]} (raw)
+    std::string tts_prompt_audio_b64;  // WAV container bytes, base64
+    bool generate_audio = true;
+    int  max_spoken_tokens = 24;
+    // decoding_policy: constrained_decoding by default — the DPO checkpoint emits
+    // `</think` as its first non-spoken token under raise_protocol_error, which
+    // closes every FC session; the constrained mask keeps the FSM consistent.
+    bool fc_constrained = true;
+    bool fc_greedy = true;          // decode_mode=greedy
+    std::vector<int> non_spoken_budgets_listening;  // [30]
+    std::vector<int> non_spoken_budgets_speaking;   // [15]
 };
 
 struct ParsedInput {
@@ -105,6 +122,8 @@ struct ParsedInput {
     std::vector<std::string> video_frames_b64;     // base64 JPEG frames
     int max_slice_nums = -1;
     bool force_listen = false;            // full_duplex: force this step to LISTEN
+    std::string input_id;                 // opaque per-unit id, echoed in events
+    int sample_rate = 16000;              // PCM sample rate hint
 
     // Turn-based fields
     bool streaming = true;

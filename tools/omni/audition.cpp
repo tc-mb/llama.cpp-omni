@@ -2162,6 +2162,11 @@ int audition_stream_encode(struct audition_ctx * ctx, int n_threads, const float
     const bool   is_first       = st.chunk_idx == 0;
 
     st.pending.insert(st.pending.end(), pcm, pcm + n_samples);
+    if (std::getenv("OMNI_FC_TRACE")) {
+        fprintf(stderr, "[fc-trace] stream_encode: in=%zu pending=%zu chunk_idx=%d is_first=%d\n",
+                n_samples, st.pending.size(), (int) st.chunk_idx, (int) is_first);
+        fflush(stderr);
+    }
     if (is_first && st.pending.size() < first_required) {
         st.pending.insert(st.pending.begin(), first_required - st.pending.size(), 0.0f);
     }

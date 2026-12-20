@@ -4162,6 +4162,10 @@ bool llama_memory_can_shift(llama_memory_t mem) {
     return mem->get_can_shift();
 }
 
+bool llama_memory_update(llama_context * ctx) {
+    return ctx->memory_update(false);
+}
+
 void llama_memory_recr_tail_set_pos(
         llama_memory_t mem,
           llama_seq_id seq_id,

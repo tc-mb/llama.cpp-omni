@@ -838,6 +838,9 @@ extern "C" {
     // Check if the memory supports shifting
     LLAMA_API bool llama_memory_can_shift(llama_memory_t mem);
 
+    // Apply any pending memory updates (e.g. a queued K-shift) before reading the state.
+    LLAMA_API bool llama_memory_update(struct llama_context * ctx);
+
     // Move the recurrent-state tail position of a sequence.
     LLAMA_API void llama_memory_recr_tail_set_pos(
             llama_memory_t mem,

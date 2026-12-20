@@ -232,6 +232,35 @@ static std::string strip_data_url_prefix(const std::string & value) {
     return value;
 }
 
+// FC system / tts_prompt_audio: {"source":"base64","format":"wav","data":"..."}
+static std::string extract_fc_audio_b64(const json & value) {
+    if (value.is_object()) {
+        return json_str_any(value, {"data", "audio_base64", "base64"});
+    }
+    if (value.is_string()) {
+        return strip_data_url_prefix(value.get<std::string>());
+    }
+    return "";
+}
+
+static void parse_int_list(const json & value, std::vector<int> & out) {
+    out.clear();
+    if (value.is_number_integer()) {
+        out.push_back(value.get<int>());
+        return;
+    }
+    if (!value.is_array()) {
+        return;
+    }
+    for (const auto & item : value) {
+        if (item.is_number_integer()) {
+            out.push_back(item.get<int>());
+        } else if (item.is_null()) {
+            out.push_back(-1);  // SDK None == unlimited
+        }
+    }
+}
+
 // Accept audio/image as either a bare base64 string or an object carrying it
 // under one of several common key names; always return clean base64.
 static std::string extract_audio_b64(const json & value) {
@@ -299,6 +328,96 @@ ParsedSessionInit parse_session_init(const json & msg) {
         out.config = p.at("config");
     }
 
+    // ---- O5 FC ----
+    // protocol_version is intentionally ignored: this backend does not branch
+    // on the API revision.
+    out.fc_duplex = json_bool(p, "fc_duplex", false);
+    out.input_mode = json_str(p, "input_mode");
+    if (p.contains("system") && p.at("system").is_object()) {
+        out.system = p.at("system");
+    }
+    if (p.contains("tts_prompt_audio")) {
+        out.tts_prompt_audio_b64 = extract_fc_audio_b64(p.at("tts_prompt_audio"));
+    }
+    out.generate_audio = json_bool(p, "generate_audio", out.use_tts);
+
+    if (out.fc_duplex) {
+        // v3 prepare fields are rejected by the SDK runtime; fail loudly instead
+        // of silently degrading the session.
+        static const char * const kLegacyKeys[] = {
+            "system_prompt", "instructions", "tools", "ref_audio_path",
+            "ref_audio_base64", "prompt_wav_path", "tts_ref", "tts_ref_audio",
+            "tts_ref_audio_path",
+        };
+        for (const char * key : kLegacyKeys) {
+            if (p.contains(key)) {
+                out.error = std::string("FC session.init rejects legacy field: ") + key
+                          + "; use system / system.tools / tts_prompt_audio / generate_audio";
+                return out;
+            }
+        }
+    }
+
+    // FC model-side knobs: config first, then top-level.
+    auto pick = [&](const char * key) -> const json * {
+        if (out.config.is_object() && out.config.contains(key)) {
+            return &out.config.at(key);
+        }
+        if (p.contains(key)) {
+            return &p.at(key);
+        }
+        return nullptr;
+    };
+
+    if (const json * value = pick("max_spoken_tokens")) {
+        if (value->is_number_integer()) {
+            out.max_spoken_tokens = value->get<int>();
+        }
+    }
+    if (const json * value = pick("decode_mode")) {
+        if (value->is_string()) {
+            out.fc_greedy = value->get<std::string>() == "greedy";
+        }
+    }
+    if (const json * value = pick("decoding_policy")) {
+        if (value->is_string()) {
+            const std::string policy = value->get<std::string>();
+            if (policy == "constrained_decoding") {
+                out.fc_constrained = true;
+            } else if (policy == "raise_protocol_error") {
+                out.fc_constrained = false;
+            } else {
+                out.error = "invalid decoding_policy: " + policy;
+                return out;
+            }
+        }
+    }
+
+    // unit_policy / scalar budget shorthands.
+    auto read_budgets = [&](const char * key, std::vector<int> & target) {
+        if (out.config.is_object() && out.config.contains("unit_policy") &&
+            out.config.at("unit_policy").is_object() &&
+            out.config.at("unit_policy").contains(key)) {
+            parse_int_list(out.config.at("unit_policy").at(key), target);
+            if (!target.empty()) return;
+        }
+        if (const json * value = pick(key)) {
+            parse_int_list(*value, target);
+        }
+    };
+    read_budgets("non_spoken_budgets_while_listening", out.non_spoken_budgets_listening);
+    read_budgets("non_spoken_budgets_while_speaking", out.non_spoken_budgets_speaking);
+    if (out.non_spoken_budgets_listening.empty()) {
+        if (const json * value = pick("non_spoken_budget_while_listening")) {
+            parse_int_list(*value, out.non_spoken_budgets_listening);
+        }
+    }
+    if (out.non_spoken_budgets_speaking.empty()) {
+        if (const json * value = pick("non_spoken_budget_while_speaking")) {
+            parse_int_list(*value, out.non_spoken_budgets_speaking);
+        }
+    }
+
     out.ok = true;
     return out;
 }
@@ -317,6 +436,9 @@ ParsedInput parse_input_append(const json & msg) {
     }
 
     const json & in = msg.at("input");
+
+    out.input_id = json_str(in, "input_id");
+    out.sample_rate = json_int(in, "sample_rate", 16000);
 
     // Full-duplex audio aliases: audio, audio.data/base64, audio_base64, audio_data.
     out.audio_b64 = json_str_any(in, {"audio_base64", "audio_data"});

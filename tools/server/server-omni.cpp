@@ -172,6 +172,9 @@ int main(int argc, char ** argv) {
         int media_type = data.value("msg_type", data.value("media_type", 2));
         bool use_tts   = data.value("use_tts", true);
         bool duplex_mode = data.value("duplex_mode", false);
+        bool fc_mode   = data.value("fc_mode", false);
+        bool fc_constrained = data.value("fc_constrained", true);
+        bool fc_greedy = data.value("fc_greedy", true);
         int tts_gpu_layers = data.value("tts_gpu_layers", 100);
         std::string token2wav_device = data.value("token2wav_device", "gpu:0");
         std::string output_dir = data.value("output_dir", "./tools/omni/output");
@@ -226,10 +229,23 @@ int main(int argc, char ** argv) {
 
         omni_context * octx = omni_init(&params, media_type, use_tts, params.tts_bin_dir, tts_gpu_layers,
                                          token2wav_device, duplex_mode,
-                                         /*existing_model=*/nullptr, /*existing_ctx=*/nullptr, output_dir);
+                                         /*existing_model=*/nullptr, /*existing_ctx=*/nullptr, output_dir,
+                                         /*version_request*/ omni::OmniVersion::Auto,
+                                         /*fc_mode*/ fc_mode);
         if (!octx) {
             res_error(res, format_error_response("omni_init failed"));
             return;
+        }
+
+        if (fc_mode) {
+            std::string fc_error;
+            if (!omni_fc_setup_session(octx, /*tools_json*/ "", {},
+                                       /*generate_audio*/ use_tts,
+                                       fc_constrained, fc_greedy, fc_error)) {
+                res_error(res, format_error_response("FC session setup failed: " + fc_error));
+                omni_free(octx);
+                return;
+            }
         }
 
         // voice clone / assistant prompt
@@ -315,6 +331,9 @@ int main(int argc, char ** argv) {
             {
                 std::lock_guard<std::mutex> lock(state.octx_mutex);
                 ok = stream_decode(state.octx, debug_dir, round_idx);
+                if (ok && state.octx->fc_mode) {
+                    ok = stream_decode_non_spoken(state.octx, debug_dir, round_idx);
+                }
             }
             if (!ok) {
                 res_error(res, format_error_response("stream_decode failed"));
@@ -325,8 +344,11 @@ int main(int argc, char ** argv) {
         }
 
         // SSE streaming
+        // Capture the request-local values by value: the content provider runs
+        // after this handler returns, so [&] would leave debug_dir/round_idx
+        // dangling. `state` lives in main() for the server lifetime.
         res.set_chunked_content_provider("text/event-stream",
-            [&](size_t, httplib::DataSink & sink) -> bool {
+            [&state, debug_dir, round_idx](size_t, httplib::DataSink & sink) -> bool {
                 // reset state
                 {
                     std::lock_guard<std::mutex> lock(state.octx->text_mtx);
@@ -338,7 +360,10 @@ int main(int argc, char ** argv) {
                 // start decode in background thread
                 std::thread worker([&](std::string dd, int ri) {
                     std::lock_guard<std::mutex> lock(state.octx_mutex);
-                    (void) stream_decode(state.octx, dd, ri);
+                    const bool ok = stream_decode(state.octx, dd, ri);
+                    if (ok && state.octx->fc_mode) {
+                        stream_decode_non_spoken(state.octx, dd, ri);
+                    }
                 }, debug_dir, round_idx);
 
                 // poll text queue
@@ -382,6 +407,20 @@ int main(int argc, char ** argv) {
             });
     });
 
+    // POST /v1/stream/break — cooperative interruption for the legacy HTTP
+    // duplex clients (the O45 demo's worker calls this on stop/disconnect).
+    svr.Post("/v1/stream/break", [&](const httplib::Request &, httplib::Response & res) {
+        {
+            std::lock_guard<std::mutex> lock(state.octx_mutex);
+            if (state.octx == nullptr) {
+                res_error(res, format_error_response("omni context not initialized"));
+                return;
+            }
+            omni_abort_audio(state.octx);
+        }
+        res_ok(res, {{"success", true}});
+    });
+
     // POST /v1/stream/update_session_config
     svr.Post("/v1/stream/update_session_config", [&](const httplib::Request & req, httplib::Response & res) {
         json data = json::parse(req.body);
@@ -396,6 +435,22 @@ int main(int argc, char ** argv) {
             if (media_type > 0) {
                 state.octx->media_type = media_type;
             }
+            // sliding window settings (same fields as the WS session init)
+            auto & sw = state.octx->sliding_window_config;
+            if (data.contains("sliding_window_mode") && data.at("sliding_window_mode").is_string()) {
+                sw.mode = data.at("sliding_window_mode").get<std::string>();
+            }
+            if (data.contains("sliding_window_high_water") && data.at("sliding_window_high_water").is_number_integer()) {
+                sw.high_water_tokens = data.at("sliding_window_high_water").get<int>();
+            }
+            if (data.contains("sliding_window_low_water") && data.at("sliding_window_low_water").is_number_integer()) {
+                sw.low_water_tokens = data.at("sliding_window_low_water").get<int>();
+            }
+            res_ok(res, {{"success", true},
+                         {"sliding_window", {{"mode", sw.mode},
+                                             {"high_water_tokens", sw.high_water_tokens},
+                                             {"low_water_tokens", sw.low_water_tokens}}}});
+            return;
         }
 
         res_ok(res, {{"success", true}});
@@ -423,10 +478,12 @@ int main(int argc, char ** argv) {
 
         state.session_mgr.request_transport_close(session_id);
 
-        // close is a completion primitive: do not return until inference
-        // threads are stopped and the shared omni_context is safe to reuse.
+        // Ask the in-flight unit to stop, then wait for the WS handler thread
+        // to finish its unit and run omni_prepare_for_reuse itself. Calling
+        // omni_prepare_for_reuse here raced with the WS decode thread (it
+        // destroys duplex / DuplexDecodeReq while the llm thread was still
+        // decoding, causing use-after-free crashes on client close).
         {
-            std::lock_guard<std::mutex> octx_lock(state.octx_mutex);
             auto * closing = state.session_mgr.get(session_id);
             if (closing && closing->octx) {
                 omni_abort_audio(closing->octx);
@@ -436,9 +493,24 @@ int main(int argc, char ** argv) {
                     closing->octx->text_done_flag = true;
                 }
                 closing->octx->text_cv.notify_all();
+            }
+        }
+        bool closed_by_handler = false;
+        for (int i = 0; i < 2500; ++i) {  // up to 25s for the in-flight unit to unwind
+            if (state.session_mgr.get(session_id) == nullptr) {
+                closed_by_handler = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (!closed_by_handler) {
+            LOG_WRN("Close session %s timed out waiting for WS handler; forcing cleanup\n",
+                    session_id.c_str());
+            std::lock_guard<std::mutex> octx_lock(state.octx_mutex);
+            auto * closing = state.session_mgr.get(session_id);
+            if (closing && closing->octx) {
                 omni_prepare_for_reuse(closing->octx);
             }
-
             state.session_mgr.close(session_id);
         }
 
