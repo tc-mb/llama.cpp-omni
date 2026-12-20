@@ -2772,7 +2772,7 @@ struct llama_moe_slot_runtime::impl {
 
     void prefetch_next(int layer, int32_t rows, std::vector<int32_t> & free_slots, const ggml_tensor * prediction) {
         prefill_target = -1;
-        if (free_slots.empty() || layer > last_moe_layer) { return; }
+        if (spec_cap == 0 || free_slots.empty() || layer > last_moe_layer) { return; }
         auto & target = layers[layer];
         if (!prediction && target.previous_prefill_rows != rows) { return; }
         std::vector<int32_t> predicted;
@@ -2790,7 +2790,7 @@ struct llama_moe_slot_runtime::impl {
                 if ((zero_copy_prefill || target.same_window_pack) && target.expert_to_slot[e] >= 0) { continue; }
                 prefill_batch.push_back({e, free_slots.back(), -1});
                 free_slots.pop_back();
-                if (free_slots.empty() || prefill_batch.size() == 64) { break; }
+                if (free_slots.empty() || prefill_batch.size() == (size_t) spec_cap) { break; }
             }
         }
         if (prefill_batch.empty()) { return; }
@@ -2982,6 +2982,14 @@ struct llama_moe_slot_runtime::impl {
     }
 
     std::shared_ptr<llama_model::moe_window_group> window_users;
+    // Accumulate after joining the previous layer's prefetch, under the window owner lock.
+    int profile_layers = 0, profile_spec = 0, profile_hits = 0, profile_disk = 0, profile_copies = 0;
+    int64_t profile_wait = 0, profile_install = 0, profile_sum = 0, profile_max = 0;
+    const bool profile_pf = moe_env_on("OMNI_PF_METRICS", false);
+    const int spec_cap = [] {
+        const char * raw = std::getenv("OMNI_PF_SPEC_CAP");
+        return raw && *raw ? std::clamp(std::atoi(raw), 0, 64) : 64;
+    }();
     std::vector<pending_install> prefill_batch;
     int32_t prefill_target = -1;
 
@@ -3673,6 +3681,7 @@ void llama_moe_slot_runtime::process(
     }
 
     // Wait for the previous layer speculative read before allocating slots.
+    int64_t spec_wait_ns = 0;
     std::unique_lock<std::mutex> owner(pimpl->model.moe_window_users_mutex, std::defer_lock);
     if (pimpl->window_users) {
         owner.lock();
@@ -3685,7 +3694,8 @@ void llama_moe_slot_runtime::process(
                 // Speculative read failed; treat as a miss.
                 pimpl->prefill_target = -1;
             }
-            pimpl->install_ns.fetch_add(now_ns() - start, std::memory_order_relaxed);
+            spec_wait_ns = now_ns() - start;
+            pimpl->install_ns.fetch_add(spec_wait_ns, std::memory_order_relaxed);
         } else {
             pimpl->prefill_target = -1;
         }
@@ -3900,6 +3910,19 @@ void llama_moe_slot_runtime::process(
     std::vector<int32_t> free_for_next;
     if (separate_prefill) {
         free_for_next = pimpl->map_prefill(layer, n_rows, predict_prefill, experts, request_index, slots, pending);
+        if (pimpl->profile_pf) {
+            ++pimpl->profile_layers;
+            pimpl->profile_wait += spec_wait_ns;
+            if (predict_prefill && pimpl->prefill_target == layer) {
+                pimpl->profile_spec += (int) pimpl->prefill_batch.size();
+                for (const auto & r : pimpl->prefill_batch) pimpl->profile_hits += request_index[r.expert] >= 0;
+            }
+            for (const auto & r : pending) {
+                if (r.window_slot >= 0) ++pimpl->profile_copies;
+                else ++pimpl->profile_disk;
+            }
+
+        }
     }
     for (size_t pos = 0; !separate_prefill && pos < count; ++pos) {
         const int32_t expert = experts[pos];
@@ -3981,6 +4004,26 @@ void llama_moe_slot_runtime::process(
     const llama_moe_slot_runtime::impl::install_timing timing =
         pimpl->install_pending(state, pending, window_mode);
     pimpl->install_ns.fetch_add(timing.wall_ns, std::memory_order_relaxed);
+    if (separate_prefill && pimpl->profile_pf) {
+        pimpl->profile_install += timing.wall_ns;
+        pimpl->profile_sum += timing.pread_sum_ns;
+        pimpl->profile_max = std::max(pimpl->profile_max, timing.pread_max_ns);
+        if (layer == pimpl->last_moe_layer) {
+            char row[320];
+            snprintf(row, sizeof(row),
+                "[pfio] layers=%d rows=%d cap=%d spec=%d hits=%d demand=%d copies=%d wait_us=%lld install_us=%lld sum_us=%lld max_us=%lld\n",
+                pimpl->profile_layers, n_rows, pimpl->spec_cap, pimpl->profile_spec, pimpl->profile_hits,
+                pimpl->profile_disk, pimpl->profile_copies, (long long)(pimpl->profile_wait/1000),
+                (long long)(pimpl->profile_install/1000), (long long)(pimpl->profile_sum/1000), (long long)(pimpl->profile_max/1000));
+            fputs(row, stderr);
+            if (const char *path = std::getenv("OMNI_PHASE_FILE")) {
+                if (FILE *fp = fopen(path, "a")) { fputs(row, fp); fclose(fp); }
+            }
+            pimpl->profile_layers = pimpl->profile_spec = pimpl->profile_hits = 0;
+            pimpl->profile_disk = pimpl->profile_copies = 0;
+            pimpl->profile_wait = pimpl->profile_install = pimpl->profile_sum = pimpl->profile_max = 0;
+        }
+    }
     if (predict_prefill) {
         pimpl->prefetch_next(layer + 1, n_rows, free_for_next, lookahead_pred);
     }

@@ -1,6 +1,7 @@
 
 
 #include "token2wav-impl.h"
+#include "../duplex-phase.h"
 #include "token2wav-profile.h"
 
 #include <atomic>
@@ -907,7 +908,7 @@ bool fmCausalConditionalCFM::run_o5_chunk_coreml(const float * mu_bct,
                                                  ggml_tensor * att_packed,
                                                  ggml_tensor * cnn_packed,
                                                  const float * x_init_bct,
-                                                 std::vector<float> & mel_bct_out) const {
+                                                 std::vector<float> & mel_bct_out, bool paired) const {
     (void) temperature;
     if (!dit_coreml_ || !att_packed || !cnn_packed || !mu_bct || !spk_b80 || !x_init_bct) {
         return false;
@@ -1013,15 +1014,26 @@ bool fmCausalConditionalCFM::run_o5_chunk_coreml(const float * mu_bct,
         row_select[(size_t) (b * S + (T - 1)) * 2 + 1] = 1.f;
     }
 
+    const char * compact_env = std::getenv("OMNI_DIT_PREFIX");
+    const bool compact = compact_env && !std::strcmp(compact_env, "1");
+    const int64_t out_rows = compact ? T : MC;
+    if (paired && (H != 8 || !att_direct || !ggml_is_contiguous(att_packed))) return false;
+    const bool direct_input = paired && TC == MC && preserve_o5_prompt_ && T <= flow::kO5EstimatorHistoryFrames;
+    auto plane_offset = [&](int64_t slot, int64_t b, int64_t h) -> size_t {
+        return paired ? ((slot * BT + b) * H + h) * a_nb[2] : (slot * H + h) * a_nb[2] + b * a_nb[3];
+    };
+    if (timing) fprintf(stderr, "[pipeline] paired=%d direct=%d tc=%lld t=%lld\n",
+                        int(paired), int(direct_input), (long long)TC, (long long)T);
+    if (compact && timing) fprintf(stderr, "[speech] dit rows=%lld/%lld\n", (long long) T, (long long) MC);
     const size_t att_layer_elems = (size_t) BT * (size_t) H * (size_t) MC * (size_t) D2;
     const size_t cnn_layer_elems = (size_t) BT * 1024 * 2;
     std::vector<std::vector<float>> att_in_v(L), cnn_in_v(L), att_out_v(L), cnn_out_v(L);
     std::vector<const float *> att_in_p(L), cnn_in_p(L);
     std::vector<float *> att_out_p(L), cnn_out_p(L);
     for (int64_t i = 0; i < L; ++i) {
-        att_in_v[i].assign(att_layer_elems, 0.f);
+        if (!direct_input) att_in_v[i].assign(att_layer_elems, 0.f);
         cnn_in_v[i].assign(cnn_layer_elems, 0.f);
-        att_out_v[i].assign(att_layer_elems, 0.f);
+        att_out_v[i].assign(BT * H * out_rows * D2, 0.f);
         cnn_out_v[i].assign(cnn_layer_elems, 0.f);
         att_in_p[i]  = att_in_v[i].data();
         cnn_in_p[i]  = cnn_in_v[i].data();
@@ -1050,11 +1062,13 @@ bool fmCausalConditionalCFM::run_o5_chunk_coreml(const float * mu_bct,
         for (int64_t l = 0; l < L; ++l) {
             const int64_t slot = (int64_t) step * L + l;
             auto & ai = att_in_v[l];
-            for (int64_t b = 0; b < BT; ++b) {
+            if (direct_input) {
+                att_in_p[l] = reinterpret_cast<const float *>(att_host + plane_offset(slot, 0, 0));
+            }
+            for (int64_t b = 0; !direct_input && b < BT; ++b) {
                 for (int64_t h = 0; h < H; ++h) {
-                    const int64_t i2 = slot * H + h;
                     const uint8_t * plane = att_host + (size_t) (capacity - TC) * a_nb[1] +
-                                            (size_t) i2 * a_nb[2] + (size_t) b * a_nb[3];
+                                            plane_offset(slot, b, h);
                     float * dst = &ai[(size_t) (b * H + h) * (size_t) MC * (size_t) D2];
                     if (a_nb[1] == (size_t) D2 * sizeof(float)) {
                         std::memcpy(dst, plane, (size_t) TC * (size_t) D2 * sizeof(float));
@@ -1083,7 +1097,7 @@ bool fmCausalConditionalCFM::run_o5_chunk_coreml(const float * mu_bct,
         const int rc = t2w_dit_predict_layered(dit_coreml_, x_btc.data(), mu_btc.data(), t_h.data(),
                                                spks_btc.data(), cond_btc.data(), mask.data(), row_select.data(),
                                                att_in_p.data(), att_out_p.data(), cnn_in_p.data(),
-                                               cnn_out_p.data(), feat.data(), (int32_t) L);
+                                               cnn_out_p.data(), feat.data(), (int32_t) L, compact ? (int32_t) T : 0);
         ms_predict += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tp0).count();
         if (rc != 0) {
             static bool warned = false;
@@ -1108,15 +1122,23 @@ bool fmCausalConditionalCFM::run_o5_chunk_coreml(const float * mu_bct,
             const int64_t slot = (int64_t) step * L + l;
             for (int64_t b = 0; b < BT; ++b) {
                 for (int64_t h = 0; h < H; ++h) {
-                    const int64_t i2 = slot * H + h;
-                    const size_t plane_off = (size_t) i2 * a_nb[2] + (size_t) b * a_nb[3];
+                    const size_t plane_off = plane_offset(slot, b, h);
+                    if (direct_input) {
+                        // Prediction has finished. Shift the live history first to
+                        // preserve overlapping rows, leaving the prompt untouched.
+                        auto * dst = att_host + plane_off;
+                        const auto * fresh = att_out_v[l].data() + (b * H + h) * out_rows * D2;
+                        std::memmove(dst + T * a_nb[1], dst, (capacity - prompt_frames - T) * a_nb[1]);
+                        std::memcpy(dst, fresh, T * a_nb[1]);
+                        continue;
+                    }
                     // The staged CoreML input still contains the old plane, so
                     // overlapping history can be copied without another scratch buffer.
                     const size_t offset = (size_t) (b * H + h) * MC * D2;
                     auto copy_time = [&](int64_t src, int64_t dst, int64_t count) {
                         for (int64_t i = 0; i < count; ++i) {
                             const int64_t t = src + i;
-                            const float * row = t < T ? att_out_v[l].data() + offset + t * D2
+                            const float * row = t < T ? att_out_v[l].data() + ((b * H + h) * out_rows + t) * D2
                                                       : att_in_v[l].data() + offset + (t - T) * D2;
                             std::memcpy(att_host + plane_off + (base_off + dst + i) * a_nb[1], row,
                                         (size_t) D2 * sizeof(float));
@@ -1163,6 +1185,7 @@ bool fmCausalConditionalCFM::run_o5_chunk_coreml(const float * mu_bct,
         }
         avail = (double) os_proc_available_memory() / 1048576.0;
 #endif
+        duplex_phase::log("dit predict=%.2f work=%.2f", ms_predict, ms(t_beg, t_end));
         fprintf(stderr,
                 "[t2w-dit-timing] T=%lld L=%d H=%d steps=%d TC=%lld cap=%lld | read=%.1fms predict=%.1fms "
                 "write=%.1fms total=%.1fms fp=%.0fMiB avail=%.0fMiB\n",
@@ -8098,8 +8121,17 @@ ggml_tensor * o5_trim_conformer_cache(ggml_context * ctx, ggml_tensor * att, int
     return ggml_concat(ctx, token, mel, 3);
 }
 
+// Snapshots use [batch, step*layer, head] planes. The optional CoreML
+// layout stores [step*layer, batch, head] to wrap each layer without packing.
+static int64_t o5_plane(int64_t i, int64_t planes_per_batch, bool paired) {
+    if (!paired) return i;
+    constexpr int heads = 8;
+    const int64_t inner = i % planes_per_batch;
+    return (inner / heads * 2 + i / planes_per_batch) * heads + inner % heads;
+}
+
 bool o5_copy_cache_to_device(ggml_tensor * dst, const std::vector<uint8_t> & bytes, int64_t frames,
-                             size_t offset = 0, int64_t resident_frames = 0) {
+                             size_t offset = 0, int64_t resident_frames = 0, bool paired = false) {
     if (frames <= 0 || frames > dst->ne[1]) {
         return false;
     }
@@ -8127,26 +8159,26 @@ bool o5_copy_cache_to_device(ggml_tensor * dst, const std::vector<uint8_t> & byt
     if (ggml_backend_buffer_is_host_addressable(dst->buffer)) {
         auto * target = static_cast<uint8_t *>(dst->data);
         for (int64_t i = 0; i < dst->ne[2] * dst->ne[3]; ++i) {
-            pack(target + i * pitch, i);
+            pack(target + o5_plane(i, dst->ne[2], paired) * pitch, i);
         }
         return true;
     }
     std::vector<uint8_t> plane_buf(pitch);
     for (int64_t i = 0; i < dst->ne[2] * dst->ne[3]; ++i) {
         pack(plane_buf.data(), i);
-        ggml_backend_tensor_set(dst, plane_buf.data(), (size_t) i * pitch, pitch);
+        ggml_backend_tensor_set(dst, plane_buf.data(), o5_plane(i, dst->ne[2], paired) * pitch, pitch);
     }
     return true;
 }
 
 void o5_read_cache(ggml_tensor * src, int64_t frames, std::vector<uint8_t> & bytes, std::vector<int64_t> & ne,
-                   size_t offset = 0) {
+                   size_t offset = 0, bool paired = false) {
     const size_t row = static_cast<size_t>(src->ne[0] * frames) * sizeof(float);
     std::vector<uint8_t> padded(ggml_nbytes(src));
     ggml_backend_tensor_get(src, padded.data(), 0, padded.size());
     bytes.resize(row * src->ne[2] * src->ne[3]);
     for (int64_t i = 0; i < src->ne[2] * src->ne[3]; ++i) {
-        std::memcpy(bytes.data() + i * row, padded.data() + i * src->nb[2] + offset, row);
+        std::memcpy(bytes.data() + i * row, padded.data() + o5_plane(i, src->ne[2], paired) * src->nb[2] + offset, row);
     }
     ne = {src->ne[0], frames, src->ne[2], src->ne[3]};
 }
@@ -8224,6 +8256,7 @@ struct flowGGUFModelRunner::O5Session {
     ggml_tensor * conf_att = nullptr;
     ggml_tensor * est_cnn = nullptr;
     ggml_tensor * est_att = nullptr;
+    bool paired = false; // CoreML only: adjacent batches per (step, layer).
     ggml_tensor * spk = nullptr;
     int64_t conf_frames = 0;
     int64_t est_frames = 0;
@@ -8523,6 +8556,11 @@ bool flowGGUFModelRunner::o5_init_cache(const flowStreamCacheHost & cache, const
         }
         flow_mem_mark("o5: conditions prepared");
     }
+    const char * paired = std::getenv("OMNI_DIT_PAIRED");
+    session->paired = paired && !std::strcmp(paired, "1") && loader_.decoder()->dit_coreml_ready()
+        && loader_.decoder()->preserve_o5_prompt() && cache.estimator_att_ne[3] == 2
+        && ggml_is_contiguous(session->est_att)
+        && ggml_backend_buffer_is_host_addressable(session->est_att->buffer);
     session->temperature = temperature;
     session->init_noise(frames);
     session->base.cache = cache;
@@ -8560,7 +8598,7 @@ bool flowGGUFModelRunner::snapshot(O5FlowSnapshot & out) const {
     o5_read_cache(o5_->conf_att, o5_->conf_frames, cache.conformer_att_cache, cache.conformer_att_ne);
     o5_read_cache(o5_->est_cnn, o5_->est_cnn->ne[1], cache.estimator_cnn_cache, cache.estimator_cnn_ne);
     o5_read_cache(o5_->est_att, o5_->est_frames, cache.estimator_att_cache, cache.estimator_att_ne,
-                  o5_cache_tail_offset(o5_->est_att, o5_->est_frames));
+                  o5_cache_tail_offset(o5_->est_att, o5_->est_frames), o5_->paired);
     return true;
 }
 
@@ -8613,7 +8651,7 @@ bool flowGGUFModelRunner::restore(const O5FlowSnapshot & state) {
         !o5_copy_cache_to_device(o5_->conf_att, c.conformer_att_cache, c.conformer_att_ne[1]) ||
         !o5_copy_cache_to_device(o5_->est_cnn, c.estimator_cnn_cache, c.estimator_cnn_ne[1]) ||
         !o5_copy_cache_to_device(o5_->est_att, c.estimator_att_cache, c.estimator_att_ne[1],
-                                 o5_cache_tail_offset(o5_->est_att, c.estimator_att_ne[1]), resident)) {
+                                 o5_cache_tail_offset(o5_->est_att, c.estimator_att_ne[1]), resident, o5_->paired)) {
         return false;
     }
     o5_->conf_frames = c.conformer_att_ne[1];
@@ -8747,7 +8785,7 @@ bool flowGGUFModelRunner::o5_inference(const int32_t * tokens, int64_t count, bo
         before_estimator_write(T);
         if (!loader_.decoder()->run_o5_chunk_coreml(mu_bct.data(), T, spk80.data(), o5_->steps, o5_->temperature,
                                                     o5_->est_frames, o5_->base.prompt_frames, o5_->est_att,
-                                                    o5_->est_cnn, x_init.data(), mel_out)) {
+                                                    o5_->est_cnn, x_init.data(), mel_out, o5_->paired)) {
             fprintf(stderr, "[o5] DiT CoreML chunk failed (T=%lld)\n", (long long) T);
             return false;
         }
@@ -11126,6 +11164,8 @@ bool Token2Wav::push_tokens_window(const int32_t *      tokens,
     const bool                  is_first = (cid == 0);
 
     std::vector<float> mel_bct;
+    duplex_phase::Slot phase(1);
+    if (version() == T2WVersion::O5) phase.enter(1);
     const auto         t_t2m0 = clock::now();
     if (!t2m_.push_tokens(tokens, n_tokens, is_final, mel_bct)) {
         LOG_ERROR("Token2Wav.push_tokens_window: Token2Mel.push_tokens failed\n");
@@ -11149,12 +11189,20 @@ bool Token2Wav::push_tokens_window(const int32_t *      tokens,
     }
 
     if (version() == T2WVersion::O5) {
+        phase.enter(2);
         const auto voc_start = clock::now();
         if (!causal_runner_->stream(mel_bct, is_final, wave_bt_out)) {
             std::fprintf(stderr, "[voc] stream failed: mel=%zu final=%d\n", mel_bct.size(), (int) is_final);
             std::fflush(stderr);
             return false;
         }
+        const auto voc_end = clock::now();
+        phase.leave();
+        duplex_phase::log("t2w start=%.3f mel=%.2f voc_start=%.3f voc=%.2f wait=%.2f timeout=%d final=%d n=%lld",
+            std::chrono::duration<double, std::milli>(t_t2m0.time_since_epoch()).count(), t2m_ms,
+            std::chrono::duration<double, std::milli>(voc_start.time_since_epoch()).count(),
+            std::chrono::duration<double, std::milli>(voc_end-voc_start).count(), phase.wait, int(phase.timeout),
+            int(is_final), (long long)n_tokens);
         if (fc_turn_armed_ && notch_half_ > 0 && !wave_bt_out.empty()) {
             const int64_t before = gate_pos_;
             const int64_t n      = (int64_t) wave_bt_out.size();
@@ -11179,7 +11227,7 @@ bool Token2Wav::push_tokens_window(const int32_t *      tokens,
         }
         out_T_audio = wave_bt_out.size();
         profile::record_ms("token2mel", t2m_ms);
-        profile::record_ms("vocoder", std::chrono::duration<double, std::milli>(clock::now() - voc_start).count());
+        profile::record_ms("vocoder", std::chrono::duration<double, std::milli>(voc_end - voc_start).count());
         profile::record_ms("total", std::chrono::duration<double, std::milli>(clock::now() - t_total0).count());
         profile::record_audio_samples(out_T_audio, kSampleRate);
         return true;

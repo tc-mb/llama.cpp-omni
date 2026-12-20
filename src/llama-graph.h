@@ -1235,6 +1235,12 @@ ggml_tensor * ggml_top_k_mask(ggml_context * ctx, ggml_tensor * mask, ggml_tenso
 
 ggml_tensor * llama_mul_mat_hadamard(ggml_context * ctx0, ggml_tensor * x, const ggml_tensor & rot);
 
+// Experimental (LLAMA_MOE_ROUTER_MASK_FILE): set the router logits of banned expert ids
+// to -inf for the layers listed in the JSON file (key = layer, value = banned ids).
+// LLAMA_MOE_ROUTER_MASK_PHASE limits the mask to "prefill" or "decode" (default: both).
+// Returns `logits` unchanged when the env var is unset or the layer has no mask.
+ggml_tensor * llm_apply_router_expert_mask(ggml_context * ctx, ggml_tensor * logits, int layer, bool prefill);
+
 // qwen4exp hyper-connection fusions. Composed from ordinary ggml ops so they stay correct
 // on every backend; a backend may later fuse the sequence. Both are off unless
 // cparams.fused_dsv4_hc_pre / _post is set, so the common path never reaches them.

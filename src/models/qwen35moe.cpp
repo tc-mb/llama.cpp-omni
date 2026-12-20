@@ -640,6 +640,7 @@ llama_model_qwen35moe::graph::graph(const llama_model & model, const llm_graph_p
             (need_lookahead || les2_stale_layer(il + 1));
         if (need_pred) {
             pred_logits = build_lora_mm(model.layers[il + 1].ffn_gate_inp, attn_post_norm);
+            pred_logits = llm_apply_router_expert_mask(ctx0, pred_logits, il + 1, !decode_step);
             cb(pred_logits, "prefetch_router_logits", il);
             if (need_lookahead) {
                 lookahead_next = ggml_cont(ctx0, ggml_argsort_top_k(ctx0, pred_logits, prefetch_width));

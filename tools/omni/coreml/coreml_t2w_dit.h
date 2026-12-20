@@ -92,6 +92,9 @@ int t2w_dit_predict_buffer_sizes(t2w_dit_handle_t h,
 
 ///
 ///
+/// `att_in[i]` / `att_out[i]` is [B, heads, max_cache, 2*head_dim] per layer.
+/// With att_prefix > 0, att_out returns the first att_prefix rows.
+/// `cnn_in[i]` / `cnn_out[i]` is [B, 1024, 2]. Arrays hold `depth` entries.
 int t2w_dit_predict_layered(t2w_dit_handle_t h,
                             const float * x,
                             const float * mu,
@@ -105,7 +108,7 @@ int t2w_dit_predict_layered(t2w_dit_handle_t h,
                             const float * const * cnn_in,
                             float * const * cnn_out,
                             float * feat_out,
-                            int32_t n_layers);
+                            int32_t n_layers, int32_t att_prefix);
 
 // 释放。
 void t2w_dit_free(t2w_dit_handle_t h);
