@@ -1,4 +1,10 @@
 #include "models.h"
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <unordered_map>
+#include <queue>
 #include "llama-memory-recurrent.h"
 #include "llama-moe-experts.h"
 #include "llama-moe-slot.h"
@@ -355,16 +361,27 @@ void llama_model_qwen35moe::load_arch_tensors(llama_model_loader & ml) {
                     }
                 }
 
-                // Each layer gets its own rotating sub-segment view of base.
+                // Prefill view for each layer in the group (optional zero-copy
+                // full-group view via OMNI_P_ZEROCOPY).
+                static const bool zero_copy_prefill = [] {
+                    const char * z = std::getenv("OMNI_P_ZEROCOPY");
+                    return z && *z && *z != '0';
+                }();
+                int64_t group_total = 0;
+                for (int il : members) {
+                    group_total += width_of(il);
+                }
                 for (size_t j = 0; j < members.size(); ++j) {
                     auto & L = layers[members[j]];
                     const std::string orig = ggml_get_name(j == 0 ? base : L.*fams[fi].pf);
                     if (j == 0) {
                         ggml_set_name(base, (orig + ".base").c_str());
                     }
-                    const int64_t seg = (int64_t) (j % (size_t) pf_layers) * pf_width;
+                    const bool zc_view = zero_copy_prefill && pf_layers == 1 && dec_enabled;
+                    const int64_t seg = zc_view ? 0 : (int64_t) (j % (size_t) pf_layers) * pf_width;
+                    const int64_t view_w = zc_view ? (prefill_cap + group_total) : pf_width;
                     L.*fams[fi].pf = ml.window_expert_slot_tensor(
-                        orig.c_str(), base, seg, pf_width, e->bytes_per_expert);
+                        orig.c_str(), base, seg, view_w, e->bytes_per_expert);
                     n_win++;
                     if (dec_enabled) {
                         const std::string n2 = format("%s.dec", ggml_get_name(L.*fams[fi].pf));
@@ -437,7 +454,7 @@ llama_model_qwen35moe::graph::graph(const llama_model & model, const llm_graph_p
         if (prediction_gate <= 0) {
             return 0;
         }
-        if (!align_prefetch_width || ubatch.n_tokens == 1) {
+        if (!align_prefetch_width) {
             return prediction_gate;
         }
         const int64_t k = moe_n_expert_used(target, n_expert_used);
@@ -463,67 +480,232 @@ llama_model_qwen35moe::graph::graph(const llama_model & model, const llm_graph_p
         }
     }
 
-    for (int il = 0; il < n_transformer_layers; ++il) {
-        res->t_layer_inp[il] = inpL;
+    const bool decode_step = ubatch.n_tokens == 1;
 
-        ggml_tensor * inpSA = inpL;
+    // ── LES 2.0 experiment switches (decode only) ────────────────────────────
+    // LLAMA_LES2_STALE=1                    : layer l uses router logits predicted
+    //                                         from layer l-1's MoE input (zero fallback)
+    // LLAMA_LES2_FILTER=1                   : compute the true router, then keep
+    //                                         only T ∩ P ∩ R (floor 2) on the same
+    //                                         layers stale routing would touch
+    // LLAMA_LES2_STALE_EXCEPT=39,2,1,10     : protected layers keep true routing
+    // LLAMA_LES2_FOLD=27-28,29-30,31-32,33-34: parallel residual layer groups
+    bool les2_stale = false;
+    bool les2_filter = false;
+    std::vector<uint8_t> les2_stale_except(n_transformer_layers, 0);
+    if (const char * e = std::getenv("LLAMA_LES2_STALE"); e && e[0] != '\0' && std::strcmp(e, "0") != 0) {
+        les2_stale = decode_step;
+    }
+    if (const char * e = std::getenv("LLAMA_LES2_FILTER"); e && e[0] != '\0' && std::strcmp(e, "0") != 0) {
+        les2_filter = decode_step && !cparams.warmup;
+    }
+    if (const char * e = std::getenv("LLAMA_LES2_STALE_EXCEPT"); e && e[0] != '\0') {
+        const char * p = e;
+        while (*p) {
+            while (*p == ' ' || *p == ',' || *p == '+') ++p;
+            if (!*p) break;
+            char * end = nullptr;
+            const long v = std::strtol(p, &end, 10);
+            if (end == p) { ++p; continue; }
+            if (v >= 0 && v < n_transformer_layers) les2_stale_except[(size_t) v] = 1;
+            p = end;
+        }
+    }
+    std::vector<uint8_t> les2_layer_resident(n_transformer_layers, 0);
+    if (les2_stale || les2_filter) {
+        const std::vector<int32_t> lw = model.moe_layer_windows();
+        if ((int) lw.size() >= n_transformer_layers) {
+            for (int il = 0; il < n_transformer_layers; ++il) {
+                if (lw[(size_t) il] >= (int32_t) hparams.n_expert) {
+                    les2_layer_resident[(size_t) il] = 1;
+                }
+            }
+        }
+    }
+    auto les2_stale_layer = [&](int il) -> bool {
+        return les2_stale && il > 0 &&
+               !les2_stale_except[(size_t) il] &&
+               !les2_layer_resident[(size_t) il];
+    };
+    auto les2_filter_layer = [&](int il) -> bool {
+        return les2_filter && il > 0 &&
+               !les2_stale_except[(size_t) il] &&
+               !les2_layer_resident[(size_t) il];
+    };
 
-        cur = build_norm(inpL, model.layers[il].attn_norm, nullptr, LLM_NORM_RMS, il);
-        cb(cur, "attn_norm", il);
+    std::vector<int> les2_fold_g(n_transformer_layers, 0);
+    int les2_fold_pairs = 0;
+    if (const char * e = std::getenv("LLAMA_LES2_FOLD"); e && e[0] != '\0' && decode_step) {
+        const char * p = e;
+        while (*p) {
+            while (*p == ' ' || *p == ',') ++p;
+            if (!*p) break;
+            char * end = nullptr;
+            const long a = std::strtol(p, &end, 10);
+            if (end == p) { ++p; continue; }
+            p = end;
+            long b = a;
+            if (*p == '-') {
+                ++p;
+                b = std::strtol(p, &end, 10);
+                if (end != p) p = end;
+            }
+            if (a < 0 || b < a || b >= n_transformer_layers) {
+                LLAMA_LOG_WARN("%s: bad LLAMA_LES2_FOLD range %ld-%ld, ignored\n", __func__, a, b);
+                continue;
+            }
+            les2_fold_g[(size_t) a] = (int)(b - a + 1);
+            les2_fold_pairs += (int)(b - a + 1) - 1;
+        }
+    }
+    if (les2_stale || les2_filter || les2_fold_pairs > 0) {
+        std::string stale_layers, filter_layers;
+        size_t n_resident = 0, n_stale = 0, n_filter = 0;
+        for (int il = 0; il < n_transformer_layers; ++il) {
+            if (les2_layer_resident[(size_t) il]) n_resident++;
+            if (les2_stale_layer(il)) {
+                n_stale++;
+                stale_layers += (stale_layers.empty() ? "" : ",") + std::to_string(il);
+            }
+            if (les2_filter_layer(il)) {
+                n_filter++;
+                filter_layers += (filter_layers.empty() ? "" : ",") + std::to_string(il);
+            }
+        }
+        LLAMA_LOG_INFO("%s: LES2 decode overrides: stale=%d filter=%d protected=%zu resident=%zu stale_layers=%zu filter_layers=%zu fold_depth_delta=%d\n",
+            __func__, (int) les2_stale, (int) les2_filter,
+            (size_t) std::count(les2_stale_except.begin(), les2_stale_except.end(), (uint8_t) 1),
+            n_resident, n_stale, n_filter, les2_fold_pairs);
+        static bool layers_logged = false;
+        if (!layers_logged) {
+            layers_logged = true;
+            fprintf(stderr, "[les] LES2 hybrid: resident(true router)=%zu stale_layers(%zu)=[%s] protected=%zu\n",
+                    n_resident, n_stale, stale_layers.c_str(),
+                    (size_t) std::count(les2_stale_except.begin(), les2_stale_except.end(), (uint8_t) 1));
+            if (les2_filter) {
+                fprintf(stderr, "[les] LES2 filter: layers(%zu)=[%s] prediction_gate=%d\n",
+                        n_filter, filter_layers.c_str(), prediction_gate);
+            }
+        }
+    }
 
-        ggml_build_forward_expand(gf, cur);
+    // Predictor logits for the current layer (produced at the previous layer from
+    // its attn_post_norm; nullptr at layer 0).
+    ggml_tensor * stale_pred = nullptr;
+
+    auto build_one = [&](int il, ggml_tensor * lin, ggml_tensor * probs_in,
+                         ggml_tensor ** next_pred_out) -> ggml_tensor * {
+        res->t_layer_inp[il] = lin;
+
+        ggml_tensor * inpSA = lin;
+
+        ggml_tensor * c = build_norm(lin, model.layers[il].attn_norm, nullptr, LLM_NORM_RMS, il);
+        cb(c, "attn_norm", il);
+
+        ggml_build_forward_expand(gf, c);
 
         // Determine layer type and build appropriate attention mechanism
         if (hparams.is_recurrent(il)) {
             // Linear attention layer (gated delta net)
-            cur = build_layer_attn_linear(inp->get_recr(), cur, il);
+            c = build_layer_attn_linear(inp->get_recr(), c, il);
         } else {
             // Full attention layer
-            cur = build_layer_attn(inp->get_attn(), cur, inp_pos, sections, il);
+            c = build_layer_attn(inp->get_attn(), c, inp_pos, sections, il);
         }
 
         if (il == n_transformer_layers - 1 && inp_out_ids && cparams.embeddings_pre_norm_masked) {
-            cur   = ggml_get_rows(ctx0, cur, inp_out_ids);
+            c     = ggml_get_rows(ctx0, c, inp_out_ids);
             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
         }
 
         // Residual connection
-        cur = ggml_add(ctx0, cur, inpSA);
-        cb(cur, "attn_residual", il);
+        c = ggml_add(ctx0, c, inpSA);
+        cb(c, "attn_residual", il);
 
         // Save the tensor before post-attention norm for residual connection
-        ggml_tensor * ffn_residual = cur;
+        ggml_tensor * ffn_residual = c;
 
         // Post-attention norm
-        ggml_tensor * attn_post_norm = build_norm(cur, model.layers[il].attn_post_norm, nullptr, LLM_NORM_RMS, il);
+        ggml_tensor * attn_post_norm = build_norm(c, model.layers[il].attn_post_norm, nullptr, LLM_NORM_RMS, il);
         cb(attn_post_norm, "attn_post_norm", il);
 
         ggml_tensor * lookahead_next = nullptr;
-        const int prefetch_width = il + 1 < n_layer && model.layers[il + 1].ffn_gate_inp != nullptr
+        ggml_tensor * pred_logits = nullptr;
+        const int prefetch_width = il + 1 < n_transformer_layers &&
+                                   model.layers[il + 1].ffn_gate_inp != nullptr
                                  ? prefetch_width_for(il + 1) : 0;
-        if (prefetch_width > 0) {
-            ggml_tensor * prefetch_router_logits = build_lora_mm(model.layers[il + 1].ffn_gate_inp, attn_post_norm);
-            cb(prefetch_router_logits, "prefetch_router_logits", il);
-            lookahead_next = ggml_cont(ctx0, ggml_argsort_top_k(ctx0, prefetch_router_logits, prefetch_width));
-            cb(lookahead_next, "prefetch_topk", il);
-            ggml_build_forward_expand(gf, lookahead_next);
+        const bool need_lookahead = prefetch_width > 0;
+        const bool need_pred = il + 1 < n_transformer_layers &&
+            model.layers[il + 1].ffn_gate_inp != nullptr &&
+            (need_lookahead || les2_stale_layer(il + 1));
+        if (need_pred) {
+            pred_logits = build_lora_mm(model.layers[il + 1].ffn_gate_inp, attn_post_norm);
+            cb(pred_logits, "prefetch_router_logits", il);
+            if (need_lookahead) {
+                lookahead_next = ggml_cont(ctx0, ggml_argsort_top_k(ctx0, pred_logits, prefetch_width));
+                cb(lookahead_next, "prefetch_topk", il);
+                ggml_build_forward_expand(gf, lookahead_next);
+            }
         }
         if (moe_slots) {
             moe_slots->set_lookahead_pred(lookahead_next);
         }
         // MOE FFN layer
-        cur = build_layer_ffn(attn_post_norm, il);
-        cb(cur, "ffn_out", il);
+        c = build_layer_ffn(attn_post_norm, il, probs_in, les2_filter_layer(il));
+        cb(c, "ffn_out", il);
 
         // Residual connection for FFN - add to the tensor from before post_attention_layernorm
-        cur = ggml_add(ctx0, cur, ffn_residual);
-        cb(cur, "post_moe", il);
+        c = ggml_add(ctx0, c, ffn_residual);
+        cb(c, "post_moe", il);
 
-        cur = build_cvec(cur, il);
-        cb(cur, "l_out", il);
+        c = build_cvec(c, il);
+        cb(c, "l_out", il);
 
-        // Input for next layer
-        inpL = cur;
+        if (next_pred_out) {
+            *next_pred_out = pred_logits;
+        }
+        return c;
+    };
+
+    struct Les2FoldGroup {
+        ggml_tensor * base;
+        std::vector<ggml_tensor *> outs;
+    };
+    std::vector<Les2FoldGroup> les2_fold_groups;
+
+    for (int il = 0; il < n_transformer_layers; ) {
+        const int g = (decode_step && les2_fold_g[(size_t) il] > 0)
+            ? std::min(les2_fold_g[(size_t) il], n_transformer_layers - il) : 1;
+        if (g <= 1) {
+            ggml_tensor * probs_in = (les2_stale_layer(il) && !les2_filter_layer(il) && stale_pred)
+                ? stale_pred : nullptr;
+            ggml_tensor * next_pred = nullptr;
+            cur = build_one(il, inpL, probs_in, &next_pred);
+            stale_pred = next_pred;
+            inpL = cur;
+            il += 1;
+        } else {
+            ggml_tensor * base = inpL;
+            ggml_tensor * acc = nullptr;
+            Les2FoldGroup grp;
+            grp.base = base;
+            for (int j = 0; j < g; ++j) {
+                const int li = il + j;
+                ggml_tensor * probs_in = (les2_stale_layer(li) && !les2_filter_layer(li) && stale_pred)
+                    ? stale_pred : nullptr;
+                ggml_tensor * next_pred = nullptr;
+                ggml_tensor * out = build_one(li, base, probs_in, &next_pred);
+                stale_pred = next_pred;
+                grp.outs.push_back(out);
+                acc = acc ? ggml_add(ctx0, acc, out) : out;
+            }
+            les2_fold_groups.push_back(std::move(grp));
+            // delta merge: base + sum_j (out_j - base) = sum_j out_j - (g-1)*base
+            ggml_tensor * sub = ggml_scale(ctx0, base, (float) (g - 1));
+            inpL = ggml_sub(ctx0, acc, sub);
+            cb(inpL, "fold_merge", il);
+            il += g;
+        }
     }
     cur = inpL;
 
@@ -547,6 +729,167 @@ llama_model_qwen35moe::graph::graph(const llama_model & model, const llm_graph_p
     res->t_logits = cur;
 
     ggml_build_forward_expand(gf, cur);
+
+    //
+    if (!les2_fold_groups.empty()) {
+        const char * e = std::getenv("LLAMA_LES2_INTERLEAVE");
+        if (e && e[0] != '\0' && std::strcmp(e, "0") != 0) {
+            const int n_nodes = ggml_graph_n_nodes(gf);
+            ggml_tensor ** nodes = ggml_graph_nodes(gf);
+            std::unordered_map<const ggml_tensor *, int> producer;
+            producer.reserve((size_t) n_nodes * 2);
+            for (int i = 0; i < n_nodes; ++i) {
+                if (!producer.count(nodes[i])) producer[nodes[i]] = i;
+            }
+            std::unordered_map<const ggml_tensor *, int> last_seen;
+            last_seen.reserve((size_t) n_nodes * 2);
+            auto collect_anc = [&](ggml_tensor * root) {
+                std::vector<uint8_t> seen((size_t) n_nodes, 0);
+                std::vector<ggml_tensor *> stack;
+                if (root) stack.push_back(root);
+                while (!stack.empty()) {
+                    ggml_tensor * t = stack.back();
+                    stack.pop_back();
+                    auto it = producer.find(t);
+                    if (it == producer.end()) continue;
+                    const int idx = it->second;
+                    if (seen[(size_t) idx]) continue;
+                    seen[(size_t) idx] = 1;
+                    ggml_tensor * node = nodes[idx];
+                    if (node->view_src) stack.push_back(node->view_src);
+                    for (int s = 0; s < GGML_MAX_SRC; ++s) {
+                        if (node->src[s]) stack.push_back(node->src[s]);
+                    }
+                }
+                return seen;
+            };
+            int reordered_groups = 0;
+            for (auto & grp : les2_fold_groups) {
+                if (grp.outs.size() < 2) continue;
+                const auto anc_base = collect_anc(grp.base);
+                std::vector<std::vector<int>> branches;
+                branches.reserve(grp.outs.size());
+                std::vector<uint8_t> shared((size_t) n_nodes, 0);
+                for (ggml_tensor * out : grp.outs) {
+                    const auto anc = collect_anc(out);
+                    std::vector<int> list;
+                    for (int i = 0; i < n_nodes; ++i) {
+                        if (anc[(size_t) i] && !anc_base[(size_t) i]) {
+                            if (shared[(size_t) i]) { /* handled below */ }
+                            list.push_back(i);
+                        }
+                    }
+                    branches.push_back(std::move(list));
+                }
+                // union of all branch nodes; mark any node that shows up in more than one branch as shared
+                std::vector<int> count((size_t) n_nodes, 0);
+                for (auto & b : branches) for (int idx : b) count[(size_t) idx]++;
+                std::vector<int> union_idx;
+                for (int i = 0; i < n_nodes; ++i) {
+                    if (count[(size_t) i] > 0 && count[(size_t) i] < (int) branches.size()) union_idx.push_back(i);
+                }
+                if (union_idx.empty()) continue;
+                // remove shared nodes from branch lists (they keep their original slot)
+                for (auto & b : branches) {
+                    b.erase(std::remove_if(b.begin(), b.end(), [&](int idx) {
+                        return count[(size_t) idx] != 1;
+                    }), b.end());
+                }
+                // proportional merge preserving each branch's topo order
+                std::vector<int> merged;
+                merged.reserve(union_idx.size());
+                std::vector<size_t> pos(branches.size(), 0);
+                while (merged.size() < union_idx.size()) {
+                    int best = -1;
+                    double best_ratio = 1e9;
+                    for (size_t bi = 0; bi < branches.size(); ++bi) {
+                        if (pos[bi] >= branches[bi].size()) continue;
+                        double ratio = branches[bi].size() ? (double) pos[bi] / (double) branches[bi].size() : 0.0;
+                        if (ratio < best_ratio) { best_ratio = ratio; best = (int) bi; }
+                    }
+                    if (best < 0) break;
+                    merged.push_back(branches[(size_t) best][pos[(size_t) best]++]);
+                }
+                if (merged.size() != union_idx.size()) continue;
+                // Build desired slot assignment: interleaved branch nodes fill the slots the
+                // union nodes originally occupied (1:1).  Only the relative order among union
+                // nodes changes, so we can topologically sort just the union subset.
+                const size_t nu = union_idx.size();
+                std::vector<int> slot_of_node((size_t) n_nodes, -1); // node index -> compact union id
+                for (size_t k = 0; k < nu; ++k) slot_of_node[(size_t) union_idx[k]] = (int) k;
+                std::vector<int> prio((size_t) nu);
+                for (int k = 0; k < (int) nu; ++k) prio[(size_t) k] = k;       // original slot order
+                for (size_t k = 0; k < nu; ++k) {
+                    const int uid = slot_of_node[(size_t) merged[k]];
+                    prio[(size_t) uid] = (int) k;                              // desired slot position
+                }
+                std::vector<int> indeg((size_t) nu, 0);
+                std::vector<std::vector<int>> out_edges((size_t) nu);
+                for (size_t uid = 0; uid < nu; ++uid) {
+                    const int i = union_idx[uid];
+                    ggml_tensor * node = nodes[(size_t) i];
+                    auto add_dep = [&](const ggml_tensor * dep) {
+                        if (!dep || dep == node) return;
+                        auto it = producer.find(dep);
+                        if (it == producer.end()) return;
+                        const int pu = slot_of_node[(size_t) it->second];
+                        if (pu < 0 || pu == (int) uid) return;
+                        out_edges[(size_t) pu].push_back((int) uid);
+                        indeg[(size_t) uid]++;
+                    };
+                    add_dep(node->view_src);
+                    for (int s = 0; s < GGML_MAX_SRC; ++s) add_dep(node->src[s]);
+                }
+                std::priority_queue<std::pair<int,int>, std::vector<std::pair<int,int>>, std::greater<std::pair<int,int>>> pq;
+                for (size_t uid = 0; uid < nu; ++uid) {
+                    if (indeg[uid] == 0) pq.push({prio[uid], (int) uid});
+                }
+                std::vector<int> order;
+                order.reserve(nu);
+                while (!pq.empty()) {
+                    const auto [pr, uid] = pq.top(); pq.pop();
+                    (void) pr;
+                    order.push_back(uid);
+                    for (int v : out_edges[(size_t) uid]) {
+                        if (--indeg[(size_t) v] == 0) pq.push({prio[(size_t) v], v});
+                    }
+                }
+                if (order.size() != nu) {
+                    LLAMA_LOG_WARN("%s: LES2 interleave rejected (union cycle: %zu/%zu)\n", __func__, order.size(), nu);
+                    continue;
+                }
+                std::vector<ggml_tensor *> new_at_slot(nu);
+                for (size_t k = 0; k < nu; ++k) {
+                    new_at_slot[k] = nodes[union_idx[(size_t) order[k]]];
+                }
+                // full validation: every dependency of a moved node must still precede it,
+                // including non-union nodes that happen to sit inside the union slot range.
+                std::vector<ggml_tensor *> cand(nodes, nodes + n_nodes);
+                for (size_t k = 0; k < nu; ++k) cand[union_idx[k]] = new_at_slot[k];
+                std::unordered_map<const ggml_tensor *, int> cand_pos;
+                cand_pos.reserve((size_t) n_nodes * 2);
+                for (int i = 0; i < n_nodes; ++i) if (!cand_pos.count(cand[i])) cand_pos[cand[i]] = i;
+                bool bad = false;
+                for (int i = 0; i < n_nodes && !bad; ++i) {
+                    ggml_tensor * node = cand[i];
+                    auto chk = [&](const ggml_tensor * dep) {
+                        if (!dep || dep == node) return;
+                        auto it = cand_pos.find(dep);
+                        if (it != cand_pos.end() && it->second > i) bad = true;
+                    };
+                    chk(node->view_src);
+                    for (int s = 0; s < GGML_MAX_SRC; ++s) chk(node->src[s]);
+                }
+                if (bad) continue;
+                for (int i = 0; i < n_nodes; ++i) nodes[i] = cand[i];
+                reordered_groups++;
+            }
+            if (reordered_groups > 0 || std::getenv("LLAMA_LES2_INTERLEAVE_DBG")) {
+                LLAMA_LOG_WARN("%s: LES2 interleaved %d/%zu fold group(s) for Metal dispatch concurrency\n",
+                               __func__, reordered_groups, les2_fold_groups.size());
+            }
+        }
+    }
 }
 
 std::pair<ggml_tensor *, ggml_tensor *> llama_model_qwen35moe::graph::build_qkvz(
@@ -791,7 +1134,7 @@ ggml_tensor * llama_model_qwen35moe::graph::build_layer_attn_linear(
     return cur;
 }
 
-ggml_tensor * llama_model_qwen35moe::graph::build_layer_ffn(ggml_tensor * cur, const int il) {
+ggml_tensor * llama_model_qwen35moe::graph::build_layer_ffn(ggml_tensor * cur, const int il, ggml_tensor * probs_in, bool filter_decode) {
     // Check if this is an MoE layer
     GGML_ASSERT(model.layers[il].ffn_gate_inp != nullptr);
 
@@ -814,10 +1157,11 @@ ggml_tensor * llama_model_qwen35moe::graph::build_layer_ffn(ggml_tensor * cur, c
             LLM_FFN_SILU, true,
             hparams.expert_weights_scale,
             LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
-            nullptr, p_gu,
+            probs_in, p_gu,
             model.layers[il].ffn_up_exps_s,
             model.layers[il].ffn_gate_exps_s,
-            model.layers[il].ffn_down_exps_s);
+            model.layers[il].ffn_down_exps_s,
+            filter_decode);
     cb(moe_out, "ffn_moe_out", il);
 
     // Add shared experts if present - following Qwen3Next reference implementation

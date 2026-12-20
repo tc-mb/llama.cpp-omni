@@ -429,6 +429,19 @@ public:
         ext[i] = p;
     }
 
+    // Replace absolute position without scheduling a K-shift (canvas reemit
+    // already rewrote the key at the new T/H/W).
+    // note: call only if the cell is not empty
+    void pos_replace(uint32_t i, llama_pos p) {
+        assert(i < pos.size());
+        assert(pos[i] != -1);
+        assert(p >= 0);
+
+        seq_pos_rm(i);
+        pos[i] = p;
+        seq_pos_add(i);
+    }
+
     // pos[i] = pos[i] + d
     // sets "has_shift" to true
     // note: call only if the cell is not empty

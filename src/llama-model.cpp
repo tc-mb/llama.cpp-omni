@@ -2279,27 +2279,40 @@ int32_t llama_model::moe_experts_layer_count() const {
     return pimpl->moe_experts ? pimpl->moe_experts->layer_count() : 0;
 }
 
-int32_t llama_model::moe_decode_window() const {
+int32_t llama_model::moe_prefill_resident() const {
     if (!pimpl->moe_experts) {
         return 0;
     }
-    const char * s = std::getenv("LLAMA_MOE_DECODE_WINDOW");
-    if (!s || !*s) {
-        return 0;                       // 未设置 = 关闭
+    const char * s = std::getenv("LLAMA_MOE_PREFILL_RESIDENT");
+    int32_t want = (s && *s) ? std::atoi(s) : params.moe_prefill_resident;
+    if (want <= 0) {
+        return 0;
+    }
+    const int32_t w = moe_decode_window();
+    return w > 0 ? std::min(want, w) : 0;
+}
+
+int32_t llama_model::moe_decode_window() const {
+    if (!pimpl->moe_experts) {
+        return 0;
     }
     const int32_t n_moe = pimpl->moe_experts->layer_count();
     if (n_moe <= 0) {
         return 0;
     }
 
+    const char * s = std::getenv("LLAMA_MOE_DECODE_WINDOW");
     int32_t want;
-    if (strcmp(s, "auto") == 0) {
-        want = params.moe_slot_bank / n_moe;
-    } else {
-        want = atoi(s);
+    if (s && *s) {
+        want = strcmp(s, "auto") == 0 ? params.moe_slot_bank / n_moe : atoi(s);
         // "0" 表示**关闭**，不是「自动」。以前 0 会落到 auto 分支算出
         // bank/层数（本模型是 6），而 6 < n_expert_used(8) —— 一个 token 装不下，
         // 会在运行时抛错。这个语义陷阱让 `-moeDecodeWindow 0` 直接崩，已修。
+        if (want <= 0) {
+            return 0;
+        }
+    } else {
+        want = params.moe_decode_window;
         if (want <= 0) {
             return 0;
         }
@@ -2698,6 +2711,8 @@ llama_model_params llama_model_default_params() {
         /*.progress_callback_user_data =*/ nullptr,
         /*.kv_overrides                =*/ nullptr,
         /*.moe_slot_bank               =*/ 0,
+        /*.moe_decode_window           =*/ 0,
+        /*.moe_prefill_resident        =*/ 0,
         /*.moe_expert_predictor        =*/ false,
         /*.vocab_only                  =*/ false,
         /*.use_mmap                    =*/ true,

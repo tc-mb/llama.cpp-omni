@@ -2,10 +2,17 @@
 
 #include "ggml.h"
 #include "ggml-backend.h"
+#include "llama-hparams.h"
 
 #include <memory>
 
 struct llama_model;
+
+/// Effective per-layer top-k used in decode, shared by the graph router, the
+/// lookahead prefetch truncation and the decode filter. Order matches
+/// llm_graph_context::moe_n_expert_used: per-layer env table, global env
+/// override, then the model metadata table, capped by n_default.
+int32_t llama_moe_decode_k(const llama_hparams & hparams, int layer, int32_t n_default);
 
 class llama_moe_slot_runtime {
 public:
@@ -45,6 +52,20 @@ public:
     ggml_tensor * build_slot_ids_tensor(
         ggml_context * ctx,
         ggml_tensor * expert_ids,
+        int layer);
+    /// LES2 filter mode: restrict a layer's true-router top-k to experts that
+    /// were predicted by the previous layer and are already resident in the
+    /// layer window (T ∩ P ∩ R), padding from T up to a floor of 2 experts.
+    ggml_tensor * build_decode_filter(
+        ggml_context * ctx,
+        ggml_tensor * selected_experts,
+        int layer);
+    /// Zero the weights of duplicate filler expert ids produced by
+    /// build_decode_filter (must run before the norm_w sum_rows).
+    ggml_tensor * build_mask_duplicate_weights(
+        ggml_context * ctx,
+        ggml_tensor * weights_2d,
+        ggml_tensor * filtered_ids,
         int layer);
     void process(int layer, const ggml_tensor * expert_ids, ggml_tensor * slot_ids,
                  const ggml_tensor * lookahead_pred = nullptr);
@@ -109,6 +130,19 @@ private:
         int nth,
         void * userdata);
     static void map_custom_lookahead(
+        ggml_tensor * dst,
+        const ggml_tensor * a,
+        const ggml_tensor * b,
+        int ith,
+        int nth,
+        void * userdata);
+    static void map_custom_filter(
+        ggml_tensor * dst,
+        const ggml_tensor * src,
+        int ith,
+        int nth,
+        void * userdata);
+    static void map_custom_mask_weights(
         ggml_tensor * dst,
         const ggml_tensor * a,
         const ggml_tensor * b,
