@@ -4,6 +4,7 @@ import SwiftUI
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
+    @State private var duplexPreview: DuplexController?
 
     var body: some View {
         @Bindable var model = model
@@ -18,6 +19,11 @@ struct RootView: View {
                 // QA: the reply typography, with no model and no download. Screenshot this to check
                 // block spacing, quote bars and list rhythm against the reference app.
                 MarkdownSelftest()
+            } else if (ProcessInfo.processInfo.arguments.contains("-duplex")
+                      || ProcessInfo.processInfo.arguments.contains("-duplex-live")),
+                      let controller = duplexPreview {
+                // QA: land straight on the duplex screen, so its layout and states can be
+                DuplexVoiceView().environment(controller)
             } else if model.onboarding != nil {
                 OnboardingView()
             } else {
@@ -32,7 +38,30 @@ struct RootView: View {
             ShareSheet(url: file.url)
         }
         .task {
-            await model.start()
+            // `-engine-selftest` drives the engine on its own. Starting the app's model here would
+            // load a second model into the same process, and the two loads race on the
+            // process-global MoE env (`LLAMA_MOE_DECODE_WINDOW` / prefetch) — the symptom is a
+            // selftest that silently runs with the decode window off, or an OOM when both fit their
+            // own windows into one budget.
+            if !ProcessInfo.processInfo.arguments.contains("-engine-selftest"),
+               !ProcessInfo.processInfo.arguments.contains("-duplex-selftest"),
+               !ProcessInfo.processInfo.arguments.contains("-mic-probe"),
+               !ProcessInfo.processInfo.arguments.contains("-ane-probe") {
+                await model.start()
+            }
+            if (ProcessInfo.processInfo.arguments.contains("-duplex")
+                || ProcessInfo.processInfo.arguments.contains("-duplex-live")),
+               duplexPreview == nil {
+                let controller = DuplexController()
+                duplexPreview = controller
+                if ProcessInfo.processInfo.arguments.contains("-duplex-live") {
+                    let preferred = model.loadedOptionID ?? model.currentOptionID
+                    Task { await DuplexLauncher.start(controller, model: model, preferredID: preferred) }
+                }
+            }
+            if ProcessInfo.processInfo.arguments.contains("-duplex-shot") {
+                DuplexShot.run()
+            }
             if ProcessInfo.processInfo.arguments.contains("-camera-selftest") { CameraCapture.selfTest() }
         }
         .onChange(of: scenePhase) { _, phase in

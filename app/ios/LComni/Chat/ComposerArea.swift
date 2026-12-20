@@ -236,6 +236,7 @@ struct ComposerArea: View {
     /// Closed on send and when a destination is taken; `-open-tray` starts it open for screenshots.
     @Binding var showsTray: Bool
     @State private var recent = RecentPhotos()
+    @State private var duplex: DuplexController?
 
     private var hasContent: Bool { model.draft.hasContent }
 
@@ -300,6 +301,27 @@ struct ComposerArea: View {
             // The tray can start open (`-open-tray`), so the library is asked for here too and not
             // only from the change handler.
             if showsTray { Task { await recent.loadIfNeeded() } }
+            // QA: `-duplex-auto` drives the same code path as tapping the voice button;
+            // `-duplex-auto-stop <ms>` closes it after ms (to exercise closing while loading),
+            // `-duplex-auto-restart` immediately opens it again.
+            let qaArgs = ProcessInfo.processInfo.arguments
+            if qaArgs.contains("-duplex-auto"), duplex == nil {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(800))
+                    startDuplex()
+                    guard let i = qaArgs.firstIndex(of: "-duplex-auto-stop"),
+                          qaArgs.indices.contains(i + 1), let ms = Int(qaArgs[i + 1]) else { return }
+                    try? await Task.sleep(for: .milliseconds(ms))
+                    FileHandle.standardError.write(Data("duplex-ui: qa stop after \(ms)ms\n".utf8))
+                    duplex?.stop()
+                    if qaArgs.contains("-duplex-auto-restart") {
+                        duplex = nil
+                        try? await Task.sleep(for: .milliseconds(600))
+                        FileHandle.standardError.write(Data("duplex-ui: qa restart\n".utf8))
+                        startDuplex()
+                    }
+                }
+            }
         }
         .onChange(of: showsTray) { _, open in
             // First open is where the library is asked for. Denied means no strip, not an error.
@@ -333,10 +355,9 @@ struct ComposerArea: View {
             .padding(.horizontal, 4)
             .padding(.top, 4)
 
-            // No mic: speech input is not implemented, and a button that cannot work is worse than
-            // no button. Attach and send are one set — see `ComposerCircle`.
             HStack(spacing: 6) {
                 Spacer(minLength: 0)
+                voiceButton
                 addButton
                 sendButton
             }
@@ -351,10 +372,39 @@ struct ComposerArea: View {
         }
     }
 
+    private var voiceButton: some View {
+        Button {
+            startDuplex()
+        } label: {
+            Image(systemName: "waveform")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Color.jadeWave)
+                .frame(width: ComposerCircle.size, height: ComposerCircle.size)
+                .background(Color.jadeWave.opacity(0.14), in: .circle)
+                .overlay { Circle().strokeBorder(Color.jadeWave.opacity(0.28), lineWidth: 1) }
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("全双工对话")
+        .accessibilityHint("进入全双工语音/视频对话")
+        .fullScreenCover(item: $duplex) { controller in
+            DuplexVoiceView()
+                .environment(controller)
+        }
+    }
+
+    private func startDuplex() {
+        let preferred = model.loadedOptionID ?? model.currentOptionID
+        let controller = DuplexController()
+        duplex = controller
+        Task {
+            await DuplexLauncher.start(controller, model: model, preferredID: preferred)
+        }
+    }
+
     /// Opens the tray rather than a `Menu`: see `AttachmentTray`. The glyph turns into a ✕ while
     /// open, so the same control closes it.
-    private var addButton: some View {
-        Button {
+    private var addButton: some View {        Button {
             withAnimation(.snappy(duration: 0.2)) { showsTray.toggle() }
         } label: {
             Image(systemName: showsTray ? "xmark" : "plus")

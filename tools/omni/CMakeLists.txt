@@ -92,6 +92,8 @@ endif()
 add_library(omni
             omni.cpp
             omni.h
+            omni-ios.cpp
+            omni-ios.h
             tts-condition-graph.cpp
             tts-condition-graph.h
             audition.cpp
@@ -284,6 +286,13 @@ add_executable         (${TARGET_DUPLEX_TEST} test/test-duplex.cpp)
 set_target_properties  (${TARGET_DUPLEX_TEST} PROPERTIES OUTPUT_NAME llama-omni-test-duplex)
 target_link_libraries  (${TARGET_DUPLEX_TEST} PRIVATE llama-common omni Threads::Threads)
 target_compile_features(${TARGET_DUPLEX_TEST} PRIVATE cxx_std_17)
+
+# iOS bridge smoke test: feed 1-second PCM pushes from a wav file.
+set(TARGET_IOS_BRIDGE llama-omni-test-ios-bridge)
+add_executable         (${TARGET_IOS_BRIDGE} test/test-ios-bridge.cpp)
+set_target_properties  (${TARGET_IOS_BRIDGE} PROPERTIES OUTPUT_NAME llama-omni-test-ios-bridge)
+target_link_libraries  (${TARGET_IOS_BRIDGE} PRIVATE llama-common omni Threads::Threads)
+target_compile_features(${TARGET_IOS_BRIDGE} PRIVATE cxx_std_17)
 
 # Vision A/B: ggml tower vs CoreML/ANE encoder on identical pixels.
 if(ENABLE_COREML)

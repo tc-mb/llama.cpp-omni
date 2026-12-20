@@ -1,0 +1,97 @@
+//
+//
+//
+#pragma once
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct omni_ios_session omni_ios_session;
+
+typedef struct {
+    int64_t frame_id;
+    int64_t user_seq;
+    int32_t ok;
+    int32_t is_speak;      ///< 0 = LISTEN，1 = SPEAK
+    int32_t n_past;
+    double  ms_prefill;
+    double  ms_decode;
+    double  ms_total;
+    char    text[1024];
+} omni_ios_result;
+
+int32_t omni_ios_sample_rate(void);
+
+///
+int32_t omni_ios_probe_encoder(const char * modelc_path);
+
+///
+///
+int32_t omni_ios_probe_dit(const char * modelc_path, int32_t iters);
+
+///
+///
+///
+int32_t omni_ios_probe_read_bw(const char * path, int32_t threads, int32_t budget_mb);
+
+///
+///
+omni_ios_session * omni_ios_create(const char * llm_path,
+                                   const char * mmproj_path,
+                                   const char * audio_path,
+                                   const char * tts_path,
+                                   const char * t2w_dir,
+                                   const char * out_dir,
+                                   int32_t      n_ctx,
+                                   int32_t      n_gpu_layers,
+                                   int32_t      moe_slot_bank,
+                                   char *       err,
+                                   int32_t      err_len);
+
+///
+omni_ios_session * omni_ios_create_ex(const char * llm_path,
+                                      const char * mmproj_path,
+                                      const char * audio_path,
+                                      const char * tts_path,
+                                      const char * t2w_dir,
+                                      const char * out_dir,
+                                      const char * coreml_dir,
+                                      int32_t      n_ctx,
+                                      int32_t      n_gpu_layers,
+                                      int32_t      moe_slot_bank,
+                                      char *       err,
+                                      int32_t      err_len);
+
+int32_t omni_ios_begin(omni_ios_session * s, const char * ref_audio);
+
+///
+///
+int32_t omni_ios_take_pcm(omni_ios_session * s, float * out, int32_t cap, int32_t * rate);
+
+int64_t omni_ios_pcm_stats(omni_ios_session * s, int64_t * queued, int64_t * dropped);
+
+int64_t omni_ios_push_pcm(omni_ios_session * s,
+                          const float *      samples,
+                          int32_t            n_samples,
+                          int64_t            user_seq);
+
+int64_t omni_ios_push_frame(omni_ios_session * s,
+                            const float *      samples,
+                            int32_t            n_samples,
+                            const char *       img_path,
+                            int64_t            user_seq);
+
+int32_t omni_ios_wait(omni_ios_session * s, omni_ios_result * out, int32_t timeout_ms);
+
+void omni_ios_end(omni_ios_session * s);
+
+int32_t omni_ios_decode_wav(const char * path, float * out, int32_t cap);
+
+void omni_ios_destroy(omni_ios_session * s);
+
+#ifdef __cplusplus
+}
+#endif
