@@ -304,6 +304,21 @@ add_executable(test-t2w-o5-session test/test_t2w_o5_session.cpp)
 target_link_libraries(test-t2w-o5-session PRIVATE omni ggml Threads::Threads)
 target_compile_features(test-t2w-o5-session PRIVATE cxx_std_17)
 
+if (LLAMA_BUILD_TESTS)
+    add_executable(test-audition-cache test/test_audition_cache.cpp)
+    target_link_libraries(test-audition-cache PRIVATE omni ggml)
+    target_compile_features(test-audition-cache PRIVATE cxx_std_17)
+
+    add_executable(test-o5-sampling test/test_o5_sampling.cpp)
+    target_compile_features(test-o5-sampling PRIVATE cxx_std_17)
+    add_test(NAME o5-duplex-sampling COMMAND test-o5-sampling)
+
+    add_executable(test-tts-head test/test_tts_head.cpp)
+    target_link_libraries(test-tts-head PRIVATE omni llama)
+    target_compile_features(test-tts-head PRIVATE cxx_std_17)
+    add_test(NAME tts-head-logits COMMAND test-tts-head)
+endif()
+
 # Keep this check independent of model fixtures so upstream sync detects a lost omni extension.
 if (LLAMA_BUILD_TESTS AND GGML_CUDA AND GGML_CUDA_GRAPHS)
     add_test(NAME t2w-cuda-graph-control COMMAND test-t2w-o5 --cuda-graph-control CUDA0)

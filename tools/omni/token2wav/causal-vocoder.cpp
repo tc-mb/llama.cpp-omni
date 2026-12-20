@@ -24,12 +24,16 @@ std::vector<float> mel_slice(const std::vector<float> & mel, int64_t start, int6
     return result;
 }
 
-ggml_tensor * time_slice(ggml_context * ctx, ggml_tensor * x, int64_t start, int64_t frames) {
-    return ggml_cont(ctx, ggml_view_3d(ctx, x, frames, x->ne[1], x->ne[2], x->nb[1], x->nb[2], start * x->nb[0]));
+ggml_tensor * time_view(ggml_context * ctx, ggml_tensor * x, int64_t start, int64_t frames) {
+    return ggml_view_3d(ctx, x, frames, x->ne[1], x->ne[2], x->nb[1], x->nb[2], start * x->nb[0]);
+}
+
+ggml_tensor * time_suffix(ggml_context * ctx, ggml_tensor * x, int64_t start) {
+    return start ? time_view(ctx, x, start, x->ne[0] - start) : x;
 }
 
 ggml_tensor * time_zeros(ggml_context * ctx, ggml_tensor * x, int64_t frames) {
-    auto * one = time_slice(ctx, x, 0, 1);
+    auto * one = ggml_cont(ctx, time_view(ctx, x, 0, 1));
     auto * zero = ggml_scale(ctx, one, 0.0f);
     auto * shape = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, frames, x->ne[1], x->ne[2]);
     return ggml_repeat(ctx, zero, shape);
@@ -42,7 +46,7 @@ ggml_tensor * pad_time(ggml_context * ctx, ggml_tensor * x, int64_t left, int64_
     if (right > 0) {
         x = ggml_concat(ctx, x, time_zeros(ctx, x, right), 0);
     }
-    return ggml_cont(ctx, x);
+    return ggml_is_contiguous(x) ? x : ggml_cont(ctx, x);
 }
 
 ggml_tensor * constant_like(ggml_context * ctx, ggml_tensor * x, float value) {
@@ -147,14 +151,70 @@ struct CausalHiFTModel::Impl {
         }
         return conv(ctx, x, w, tensor(prefix + ".bias"), stride, dilation, left, right);
     }
-    ggml_tensor * residual(ggml_context * ctx, ggml_tensor * x, const std::string & prefix) {
-        for (int i = 0; i < 3; ++i) {
+    static constexpr int residual_pairs = 3;
+    static int residual_dilation(int i) { return 2 * i + 1; }
+
+    struct ResidualHistory {
+        std::array<int64_t, residual_pairs> first{}, second{};
+        int64_t total = 0;
+    };
+    struct DecoderScale {
+        int rate;
+        int stride;
+        ResidualHistory source{};
+        std::array<ResidualHistory, 3> branches{};
+        int64_t longest = 0;
+        int64_t up_left = 0;
+    };
+    static constexpr size_t scale_count = 3;
+    std::array<DecoderScale, scale_count> scales = {{{8, 15}, {5, 3}, {3, 1}}};
+    int64_t post_history = 0;
+
+    ResidualHistory residual_history(const std::string & prefix) {
+        ResidualHistory result;
+        for (int i = 0; i < residual_pairs; ++i) {
+            const auto suffix = std::to_string(i) + ".weight";
+            result.first[i] = (tensor(prefix + ".convs1." + suffix)->ne[0] - 1) * residual_dilation(i);
+            result.second[i] = tensor(prefix + ".convs2." + suffix)->ne[0] - 1;
+            result.total += result.first[i] + result.second[i];
+        }
+        return result;
+    }
+    void load_decoder_history() {
+        constexpr int hop = hg2_stft16_params::HG2_HOP;
+        post_history = (hg2_stft16_params::HG2_N_FFT + hop - 1) / hop + tensor("conv_post.weight")->ne[0] - 1;
+        for (size_t i = 0; i < scales.size(); ++i) {
+            auto & scale = scales[i];
+            const auto stage = std::to_string(i);
+            scale.source = residual_history("source_resblocks." + stage);
+            // The last upsampler also inserts one left reflection.
+            scale.up_left = tensor("ups." + stage + ".weight")->ne[0] - 1 + (i + 1 == scales.size());
+            for (size_t j = 0; j < scale.branches.size(); ++j) {
+                auto & branch = scale.branches[j];
+                branch = residual_history("resblocks." + std::to_string(i * scale.branches.size() + j));
+                scale.longest = std::max(scale.longest, branch.total);
+            }
+        }
+    }
+    ggml_tensor * residual(ggml_context * ctx, ggml_tensor * x, const std::string & prefix,
+                           const ResidualHistory & history, int64_t skip) {
+        std::array<int64_t, residual_pairs + 1> start{};
+        std::array<int64_t, residual_pairs> middle{};
+        // Both sides of each residual addition must begin at the requested output position.
+        start.back() = skip;
+        for (int i = residual_pairs - 1; i >= 0; --i) {
+            middle[i] = std::max<int64_t>(0, start[i + 1] - history.second[i]);
+            start[i] = std::max<int64_t>(0, middle[i] - history.first[i]);
+        }
+        x = time_suffix(ctx, x, start.front());
+        for (int i = 0; i < residual_pairs; ++i) {
             auto suffix = std::to_string(i);
             auto * h = hg2_snake::hg_snake_build_graph(ctx, x, tensor(prefix + ".activations1." + suffix + ".alpha"));
-            h = convolution(ctx, h, prefix + ".convs1." + suffix, 1, 2 * i + 1);
+            h = convolution(ctx, h, prefix + ".convs1." + suffix, 1, residual_dilation(i),
+                            history.first[i] - (middle[i] - start[i]));
             h = hg2_snake::hg_snake_build_graph(ctx, h, tensor(prefix + ".activations2." + suffix + ".alpha"));
-            h = convolution(ctx, h, prefix + ".convs2." + suffix);
-            x = ggml_add(ctx, x, h);
+            h = convolution(ctx, h, prefix + ".convs2." + suffix, 1, 1, history.second[i] - (start[i + 1] - middle[i]));
+            x = ggml_add(ctx, time_suffix(ctx, x, start[i + 1] - start[i]), h);
         }
         return x;
     }
@@ -189,12 +249,18 @@ struct CausalHiFTModel::Impl {
         }
         return status == GGML_STATUS_SUCCESS;
     }
-    ggml_tensor * build_f0(ggml_context * ctx, ggml_tensor * mel, bool final) {
+    ggml_tensor * build_f0(ggml_context * ctx, ggml_tensor * mel, bool final, int64_t skip = 0) {
         auto * x = ggml_reshape_3d(ctx, ggml_cont(ctx, mel), mel->ne[0], 80, 1);
-        for (int layer = 0; layer < 5; ++layer) {
+        constexpr int layers = 5;
+        for (int layer = 0; layer < layers; ++layer) {
             const auto prefix = "f0_predictor.condnet." + std::to_string(layer * 2);
             auto * w = tensor(prefix + ".weight");
-            auto * padded = pad_time(ctx, x, layer == 0 ? 0 : 2, layer == 0 && final ? 3 : 0);
+            const int64_t left = layer == 0 ? 0 : w->ne[0] - 1;
+            // Later layers still need their receptive field before the first requested
+            // pitch. All causal layers use the same validated three-tap kernel.
+            const int64_t remaining_left = (layers - 1 - layer) * left;
+            const int64_t discard = std::clamp<int64_t>(skip - remaining_left, 0, left);
+            auto * padded = pad_time(ctx, x, left - discard, layer == 0 && final ? 3 : 0);
             auto * columns = ggml_im2col(ctx, w, padded, 1, 0, 0, 0, 1, 0, false, GGML_TYPE_F32);
             const int64_t kernel = columns->ne[0], frames = columns->ne[1];
             auto * expanded = ggml_repeat_4d(ctx, columns, kernel, frames, 512, 1);
@@ -235,7 +301,8 @@ struct CausalHiFTModel::Impl {
         auto * last_phase = ggml_view_2d(ctx, fractions, 1, 9, fractions->nb[1], (frames - 1) * sizeof(float));
         return {ggml_reshape_1d(ctx, source, frames * 480), last_phase};
     }
-    ggml_tensor * build_decoder(Graph & graph, ggml_tensor * mel, ggml_tensor * source, bool final) {
+    ggml_tensor * build_decoder(Graph & graph, ggml_tensor * mel, ggml_tensor * source, bool final,
+                                int64_t skip_samples = 0) {
         auto * ctx = graph.ctx;
         graph.dsp = dsp;
         ggml_tensor * real = nullptr;
@@ -246,30 +313,50 @@ struct CausalHiFTModel::Impl {
         real = ggml_cont(ctx, ggml_permute(ctx, real, 1, 0, 2, 3));
         imag = ggml_cont(ctx, ggml_permute(ctx, imag, 1, 0, 2, 3));
         if (!final) {
-            real = time_slice(ctx, real, 0, real->ne[0] - 480);
-            imag = time_slice(ctx, imag, 0, imag->ne[0] - 480);
+            real = time_view(ctx, real, 0, real->ne[0] - 480);
+            imag = time_view(ctx, imag, 0, imag->ne[0] - 480);
         }
         auto * spectrum = ggml_concat(ctx, real, imag, 1);
-        auto * x = convolution(ctx, mel, "conv_pre", 1, 1, 0, final ? 4 : 0);
-        const int rates[] = {8, 5, 3};
-        const int strides[] = {15, 3, 1};
-        for (int i = 0; i < 3; ++i) {
+        struct Start {
+            int64_t input = 0, source = 0, output = 0;
+        };
+        std::array<Start, scale_count> starts{};
+        constexpr int hop = hg2_stft16_params::HG2_HOP;
+        // Walk backward from the first requested sample. Positions at each scale
+        // are in its own time units, before any prefix has been removed.
+        int64_t needed = std::max<int64_t>(0, skip_samples / hop - post_history);
+        for (int i = int(scales.size()) - 1; i >= 0; --i) {
+            const auto & scale = scales[i];
+            auto & start = starts[i];
+            start.output = needed;
+            start.input = std::max<int64_t>(0, needed - scale.longest);
+            // The source downsampler pads its left input by stride - 1.
+            start.source = std::max<int64_t>(0, start.input - scale.source.total - (scale.stride > 1));
+            needed = std::max<int64_t>(0, start.input - scale.up_left) / scale.rate;
+        }
+        skip_samples -= starts.back().output * hop;
+        auto * x = convolution(ctx, time_suffix(ctx, mel, needed), "conv_pre", 1, 1, 0, final ? 4 : 0);
+        int64_t previous_start = needed;
+        for (size_t i = 0; i < scales.size(); ++i) {
+            const auto & scale = scales[i];
+            const auto & start = starts[i];
+            const auto stage = std::to_string(i);
             x = ggml_leaky_relu(ctx, x, slope, false);
-            x = upsample_time_nearest(ctx, x, rates[i]);
-            x = convolution(ctx, x, "ups." + std::to_string(i));
-            if (i == 2) {
-                x = ggml_pad_reflect_1d(ctx, x, 1, 0);
-            }
-            auto * source =
-                convolution(ctx, spectrum, "source_downs." + std::to_string(i), strides[i], 1, strides[i] - 1);
-            source = residual(ctx, source, "source_resblocks." + std::to_string(i));
-            x = ggml_add(ctx, x, source);
+            x = upsample_time_nearest(ctx, x, scale.rate);
+            x = convolution(ctx, x, "ups." + stage);
+            if (i + 1 == scales.size()) { x = ggml_pad_reflect_1d(ctx, x, 1, 0); }
+            auto * source = convolution(ctx, time_suffix(ctx, spectrum, start.source * scale.stride),
+                                        "source_downs." + stage, scale.stride, 1, scale.stride - 1);
+            source = residual(ctx, source, "source_resblocks." + stage, scale.source, start.input - start.source);
+            x = ggml_add(ctx, time_suffix(ctx, x, start.input - previous_start * scale.rate), source);
             ggml_tensor * sum = nullptr;
-            for (int j = 0; j < 3; ++j) {
-                auto * h = residual(ctx, x, "resblocks." + std::to_string(i * 3 + j));
+            for (size_t j = 0; j < scale.branches.size(); ++j) {
+                const auto block = std::to_string(i * scale.branches.size() + j);
+                auto * h = residual(ctx, x, "resblocks." + block, scale.branches[j], start.output - start.input);
                 sum = sum ? ggml_add(ctx, sum, h) : h;
             }
-            x = ggml_scale(ctx, sum, 1.0f / 3.0f);
+            x = ggml_scale(ctx, sum, 1.0f / scale.branches.size());
+            previous_start = start.output;
         }
         x = convolution(ctx, ggml_leaky_relu(ctx, x, 0.01f, false), "conv_post");
         auto * magnitude = ggml_view_3d(ctx, x, x->ne[0], 9, 1, x->nb[1], x->nb[2], 0);
@@ -285,7 +372,9 @@ struct CausalHiFTModel::Impl {
         if (!final) {
             pcm = ggml_cont(ctx, ggml_view_2d(ctx, pcm, pcm->ne[0] - 480, 1, pcm->nb[1], 0));
         }
-        return ggml_clamp(ctx, pcm, -audio_limit, audio_limit);
+        pcm = ggml_clamp(ctx, pcm, -audio_limit, audio_limit);
+        if (skip_samples >= pcm->ne[0]) { return nullptr; }
+        return skip_samples ? ggml_view_1d(ctx, pcm, pcm->ne[0] - skip_samples, skip_samples * sizeof(float)) : pcm;
     }
     std::unique_ptr<Graph> build(int64_t frames, bool final) {
         auto result = make_graph();
@@ -341,7 +430,8 @@ bool CausalHiFTModel::load(const std::string & path, const std::string & device,
             }
         }
     }
-    if (!model->backend || !model->weights.hg_gguf_model_loader_load_from_file(path, model->backend)) {
+    if (!model->backend || !omni_use_independent_metal_queue(model->backend) ||
+        !model->weights.hg_gguf_model_loader_load_from_file(path, model->backend)) {
         return false;
     }
     try {
@@ -389,6 +479,7 @@ bool CausalHiFTModel::load(const std::string & path, const std::string & device,
         model->dsp.hg_stft16_params_upload_consts(model->backend);
         const float harmonics[] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
         ggml_backend_tensor_set(model->harmonics, harmonics, 0, sizeof(harmonics));
+        model->load_decoder_history();
         if (!model->build(52, false)) {
             return false;
         }
@@ -679,11 +770,11 @@ bool BoundedVocoderRunner::process(const std::vector<float> & fresh, bool final,
         if (source_new) {
             next->noise = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 9, source_new * kHop);
             ggml_set_input(next->noise);
-            next->f0 = model.build_f0(ctx, d.mel_view(ctx, f0_start - s.mel_offset, received - f0_start), final);
             const int64_t skip_f0 = s.source_end - f0_start;
+            next->f0 = model.build_f0(ctx, d.mel_view(ctx, f0_start - s.mel_offset, received - f0_start), final, skip_f0);
             for (int64_t part = 0; part < source_new; part += kBlockFrames) {
                 const int64_t count = std::min<int64_t>(kBlockFrames, source_new - part);
-                auto * f0 = ggml_view_1d(ctx, next->f0, count, (skip_f0 + part) * sizeof(float));
+                auto * f0 = ggml_view_1d(ctx, next->f0, count, part * sizeof(float));
                 auto * noise = ggml_view_2d(ctx, next->noise, 9, count * kHop, next->noise->nb[1],
                                             part * kHop * 9 * sizeof(float));
                 auto result = model.build_source(ctx, f0, noise, d.phase);
@@ -699,12 +790,12 @@ bool BoundedVocoderRunner::process(const std::vector<float> & fresh, bool final,
                                          frames, 80, 1);
             auto * source = ggml_view_2d(ctx, d.source, frames * kHop, 1, d.source->nb[1],
                                          (decoder_start - s.source_offset) * kHop * sizeof(float));
-            auto * speech = model.build_decoder(*next, mel, source, final);
             const int64_t skip = (emitted - decoder_start) * kHop;
-            if (!speech || ggml_nelements(speech) - skip != output_samples) {
+            auto * speech = model.build_decoder(*next, mel, source, final, skip);
+            if (!speech || ggml_nelements(speech) != output_samples) {
                 return false;
             }
-            next->pcm = ggml_cont(ctx, ggml_view_1d(ctx, speech, output_samples, skip * sizeof(float)));
+            next->pcm = ggml_cont(ctx, speech);
             ggml_set_output(next->pcm);
             ggml_build_forward_expand(next->graph, next->pcm);
         }

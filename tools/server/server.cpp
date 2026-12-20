@@ -5974,7 +5974,7 @@ int main(int argc, char ** argv) {
             SRV_INF("%s: break requested, reason=%s\n", __func__, reason.c_str());
             
             // 1. 设置打断标志 - 原子操作，线程安全
-            ctx_server.octx->break_event = true;
+            omni_abort_audio(ctx_server.octx);
             ctx_server.octx->current_turn_ended = true;
             
             // 2. 清空 text_queue 并通知等待的消费者

@@ -29,6 +29,7 @@
 struct vision_ctx;
 struct audition_ctx;
 struct audition_audio_f32;
+class tts_output_head;
 
 // Forward declaration for C++ Token2Wav
 namespace omni {
@@ -357,7 +358,8 @@ struct omni_context {
     std::map<int, DuplexFrameTiming> frame_timing;
     
     volatile bool need_speek = false;
-    volatile bool speek_done = true;
+    // Shared across LLM, TTS and caller threads; must be atomic.
+    std::atomic<bool> speek_done{true};
     
     // 预热标志：第一轮对话视为预热（例如音色克隆参考音频），完成后设为 true
     std::atomic<bool> warmup_done{false};
@@ -468,10 +470,8 @@ struct omni_context {
     int emb_code_hidden_size = 0; // hidden_size = 768
     bool emb_code_stored_as_transposed = false; // true if stored as [hidden_size, num_audio_tokens] = [768, 6562]
     
-    // emb_text: (vocab_size=152064, hidden_size=768)
-    float * emb_text_weight = nullptr;
-    int emb_text_vocab_size = 0;
-    int emb_text_hidden_size = 0;
+    // Native text embedding rows; the shared owner keeps their storage alive.
+    std::shared_ptr<const ggml_tensor> emb_text_weight;
 
     // TTS protocol token ids (LLM-vocabulary ids, resolved per version).
     int tts_audio_bos_token_id = 151687;
@@ -492,7 +492,7 @@ struct omni_context {
     
     // head_code: Linear layer (hidden_size=768 -> num_audio_tokens=6562)
     // Note: num_vq=1, so we only need one head_code layer
-    float * head_code_weight = nullptr;  // (768, 6562) - stored as (hidden_size, num_audio_tokens)
+    tts_output_head * head_code_weight = nullptr;
     int head_code_hidden_size = 0;  // 768
     int head_code_num_audio_tokens = 0;  // 6562
     
@@ -552,10 +552,10 @@ struct omni_context {
     // 每次取 28 个 tokens (25 main + 3 lookahead)，处理后移动 25 个，保留 3 个重叠
     std::vector<int32_t> token2wav_buffer;
     int token2wav_wav_idx = 0;  // 输出 WAV 文件计数器
-    int wav_turn_base = 0;      // 每轮对话结束时 +1000，用于区分不同轮次的 WAV 文件
+    std::atomic<int> wav_turn_base{0};  // +1000 per turn to separate WAV files
     
     // 🔧 [单工模式] 当前轮次索引（用于创建 round_000、round_001 等子目录）
-    int simplex_round_idx = 0;
+    std::atomic<int> simplex_round_idx{0};
     
     // ==================== 特殊 Token ID ====================
     // 在 omni_init 时从词表查找并缓存
