@@ -1,10 +1,13 @@
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <memory>
 #include <thread>
 #include <vector>
 
@@ -143,14 +146,16 @@ static void ensure_omni_model_paths(common_params & params) {
     if (root.empty()) {
         return;
     }
+    // canonical O45 names first (existing deployments), then any *.gguf in the
+    // component dir so O5 / future model layouts resolve without code changes.
     if (params.vpm_model.empty()) {
-        params.vpm_model = root + "/vision/MiniCPM-o-4_5-vision-F16.gguf";
+        params.vpm_model = omni_resolve_model_file(root + "/vision", "MiniCPM-o-4_5-vision-F16.gguf", /*want_projector=*/false);
     }
     if (params.apm_model.empty()) {
-        params.apm_model = root + "/audio/MiniCPM-o-4_5-audio-F16.gguf";
+        params.apm_model = omni_resolve_model_file(root + "/audio", "MiniCPM-o-4_5-audio-F16.gguf", /*want_projector=*/false);
     }
     if (params.tts_model.empty()) {
-        params.tts_model = root + "/tts/MiniCPM-o-4_5-tts-F16.gguf";
+        params.tts_model = omni_resolve_model_file(root + "/tts", "MiniCPM-o-4_5-tts-F16.gguf", /*want_projector=*/false);
     }
     if (params.tts_bin_dir.empty()) {
         params.tts_bin_dir = root + "/tts";
@@ -180,6 +185,13 @@ static void reset_octx_for_session(omni_context * octx, const ParsedSessionInit 
     octx->duplex_mode = duplex_mode;
     octx->base_output_dir = output_dir;
 
+    // Per-session callbacks must not leak into the next session.
+    octx->audio_output_cb = nullptr;
+    octx->fc_event_cb = nullptr;
+    if (octx->fc_mode) {
+        omni_fc_reset_session(octx);
+    }
+
     octx->break_event.store(false);
     octx->current_turn_ended = false;
     octx->llm_generation_done = false;
@@ -193,6 +205,42 @@ static void reset_octx_for_session(omni_context * octx, const ParsedSessionInit 
     octx->wav_turn_base = 0;
     octx->round_start_positions.clear();
     octx->force_listen_used = 0;
+
+    // Reset all sliding-window / kv_surgery / canvas bookkeeping: on a reused
+    // octx these otherwise leak from the previous session. A video session's
+    // kv_extra_cells left stale "live cells" mismatched for a following
+    // audio-only session, so kv_surgery skipped every unit and the session died
+    // with context_full after ~8 minutes.
+    octx->sliding_window_config = SlidingWindowConfig{};
+    octx->unit_history.clear();
+    octx->next_unit_id = 0;
+    octx->pending_unit_id = -1;
+    octx->pending_unit_start_cache_len = 0;
+    octx->pending_gen_end_cache_len = -1;
+    octx->system_preserve_length = 0;
+    octx->position_offset = 0;
+    octx->kv_dropped_pos = 0;
+    octx->kv_extra_cells.clear();
+    octx->sliding_event_count = 0;
+    octx->total_dropped_tokens = 0;
+    octx->total_dropped_units = 0;
+    octx->total_dropped_turns = 0;
+    octx->total_unit_fallbacks = 0;
+    octx->current_turn_id = 0;
+    octx->ctx_prefix_len = 0;
+    octx->ctx_suffix_tokens.clear();
+    octx->ctx_previous_tokens.clear();
+    octx->ctx_previous_text.clear();
+    octx->ctx_has_previous = false;
+    octx->ctx_previous_content_length = 0;
+    octx->canvas_feeds.clear();
+    octx->canvas_prefix_pos = -1;
+    octx->canvas_stream_pos = 0;
+    octx->canvas_track_enabled = false;
+    octx->ended_with_listen.store(false);
+    octx->slide_last_was_listen.store(true);
+    octx->duplex_unit_gen_tokens.clear();
+    octx->duplex_unit_gen_text.clear();
 
     octx->tts_all_generated_tokens.clear();
     octx->tts_token_buffer.clear();
@@ -233,6 +281,48 @@ static void reset_octx_for_session(omni_context * octx, const ParsedSessionInit 
 static void apply_session_config(common_params & params, omni_context * octx, const ParsedSessionInit & init) {
     if (!init.config.is_object()) {
         return;
+    }
+    // local-deploy: wire the sliding-window config the playground already sends
+    // (sliding_window_mode / basic_window_high_tokens / basic_window_low_tokens).
+    // Without this the WS duplex path never enables the window and the KV grows
+    // unbounded, making CPU prefill latency climb every unit.
+    if (init.config.contains("sliding_window_mode") && init.config.at("sliding_window_mode").is_string()) {
+        octx->sliding_window_config.mode = init.config.at("sliding_window_mode").get<std::string>();
+    }
+    if (octx->fc_mode) {
+        if (octx->sliding_window_config.mode != "off" &&
+            octx->sliding_window_config.mode != "kv_surgery") {
+            LOG_WRN("WS /backend: FC session ignores sliding_window_mode=%s; forced off\n",
+                    octx->sliding_window_config.mode.c_str());
+            octx->sliding_window_config.mode = "off";
+        } else if (octx->sliding_window_config.mode == "kv_surgery") {
+            LOG_INF("WS /backend: FC session using sliding_window_mode=kv_surgery\n");
+        }
+    }
+    if (init.config.contains("context_max_units") && init.config.at("context_max_units").is_number_integer()) {
+        octx->sliding_window_config.context_max_units = init.config.at("context_max_units").get<int>();
+    }
+    if (init.config.contains("text_sink") && init.config.at("text_sink").is_number_integer()) {
+        octx->sliding_window_config.text_sink = init.config.at("text_sink").get<int>();
+    }
+    if (init.config.contains("text_sliding_window") && init.config.at("text_sliding_window").is_number_integer()) {
+        octx->sliding_window_config.text_sliding_window = init.config.at("text_sliding_window").get<int>();
+    }
+    if (init.config.contains("basic_window_high_tokens") && init.config.at("basic_window_high_tokens").is_number_integer()) {
+        octx->sliding_window_config.high_water_tokens = init.config.at("basic_window_high_tokens").get<int>();
+    }
+    if (init.config.contains("basic_window_low_tokens") && init.config.at("basic_window_low_tokens").is_number_integer()) {
+        octx->sliding_window_config.low_water_tokens = init.config.at("basic_window_low_tokens").get<int>();
+    }
+    // latency guard for this 32GB Mac: cap the effective watermarks (env-tunable)
+    static const int sw_high_cap = getenv("OMNI_SW_HIGH") ? atoi(getenv("OMNI_SW_HIGH")) : 2500;
+    if (octx->sliding_window_config.high_water_tokens > sw_high_cap) {
+        LOG_WRN("WS /backend: [SW] local cap: high_water %d -> %d\n",
+                octx->sliding_window_config.high_water_tokens, sw_high_cap);
+        octx->sliding_window_config.high_water_tokens = sw_high_cap;
+    }
+    if (octx->sliding_window_config.low_water_tokens >= octx->sliding_window_config.high_water_tokens) {
+        octx->sliding_window_config.low_water_tokens = octx->sliding_window_config.high_water_tokens - 500;
     }
     if (init.config.contains("length_penalty") && init.config.at("length_penalty").is_number()) {
         octx->length_penalty = init.config.at("length_penalty").get<float>();
@@ -524,21 +614,25 @@ static omni_context * create_session_octx(common_params & params, const ParsedSe
     int media_type = 2; // omni
     bool duplex_mode = (init.mode == "full_duplex");
     bool use_tts = init.use_tts;
+    const bool fc_mode = init.fc_duplex;
 
     // Build params for omni_init
     auto & p = params;
     p.n_predict = 2048;
     ensure_omni_model_paths(p);
+    if (fc_mode && init.config.is_object() && !init.config.contains("temperature")) {
+        p.sampling.temp = 0.7f;
+    }
 
     // Reuse the server-owned context if it matches this session's mode (avoids
     // reloading the model); otherwise tear it down and build a fresh one.
-    // Reuse must also match the modality.
     if (shared_octx && shared_octx->media_type == media_type
-        && shared_octx->duplex_mode == duplex_mode && shared_octx->use_tts == use_tts) {
+        && shared_octx->duplex_mode == duplex_mode && shared_octx->use_tts == use_tts
+        && shared_octx->fc_mode == fc_mode) {
         reset_octx_for_session(shared_octx, init, output_dir);
         apply_session_config(p, shared_octx, init);
-        LOG_INF("create_session_octx: reused shared octx, duplex=%d, output_dir=%s\n",
-                duplex_mode, output_dir.c_str());
+        LOG_INF("create_session_octx: reused shared octx, duplex=%d, fc=%d, output_dir=%s\n",
+                duplex_mode, (int) fc_mode, output_dir.c_str());
         return shared_octx;
     }
 
@@ -549,7 +643,9 @@ static omni_context * create_session_octx(common_params & params, const ParsedSe
 
     omni_context * octx = omni_init(&p, media_type, use_tts, p.tts_bin_dir, /*tts_gpu_layers*/99,
                                      /*token2wav_device*/"gpu:0", duplex_mode,
-                                     model, ctx, output_dir);
+                                     model, ctx, output_dir,
+                                     /*version_request*/ omni::OmniVersion::Auto,
+                                     /*fc_mode*/ fc_mode);
     if (!octx) {
         LOG_ERR("create_session_octx: omni_init failed\n");
         return nullptr;
@@ -565,9 +661,407 @@ static omni_context * create_session_octx(common_params & params, const ParsedSe
     }
     shared_octx = octx;
 
-    LOG_INF("create_session_octx: session octx created, duplex=%d, output_dir=%s\n",
-            duplex_mode, output_dir.c_str());
+    LOG_INF("create_session_octx: session octx created, duplex=%d, fc=%d, output_dir=%s\n",
+            duplex_mode, (int) fc_mode, output_dir.c_str());
     return octx;
+}
+
+// ============================================================================
+// O5 FC helpers
+// ============================================================================
+
+// Outbound FC event queue. The FC event sink and the audio callback run on the
+// LLM / T2W threads and only enqueue; a dedicated writer thread performs every
+// send so a single WebSocket is never written from two threads.
+struct FcOutboundQueue {
+    std::mutex mtx;
+    std::condition_variable cv;
+    std::deque<json> q;
+};
+
+static double fc_server_ts() {
+    return std::chrono::duration<double>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+static void fc_enqueue(FcOutboundQueue & out, json ev) {
+    // enqueue_ts is when the event entered the queue; the writer adds send_ts
+    // immediately before the actual WebSocket write. server_send_ts is kept for
+    // compatibility and still means enqueue time.
+    const double now = fc_server_ts();
+    ev["enqueue_ts"] = now;
+    ev["server_send_ts"] = now;
+    {
+        std::lock_guard<std::mutex> lk(out.mtx);
+        out.q.push_back(std::move(ev));
+    }
+    out.cv.notify_all();
+}
+
+// Serializes every WebSocket write and close in one session. The terminal flag
+// prevents queued audio/events from being written after session.closed.
+struct WsSendState {
+    httplib::ws::WebSocket & ws;
+    std::mutex mtx;
+    std::atomic<bool> terminated{false};
+
+    explicit WsSendState(httplib::ws::WebSocket & socket) : ws(socket) {}
+
+    bool send(const json & ev) {
+        std::lock_guard<std::mutex> lk(mtx);
+        if (terminated.load() || !ws.is_open()) {
+            return false;
+        }
+        return ws.send(ev.dump());
+    }
+
+    void send_terminal(const json & ev) {
+        std::lock_guard<std::mutex> lk(mtx);
+        if (terminated.exchange(true)) {
+            return;
+        }
+        if (ws.is_open()) {
+            ws.send(ev.dump());
+        }
+    }
+
+    void close(httplib::ws::CloseStatus status = httplib::ws::CloseStatus::Normal,
+               const std::string & reason = "") {
+        std::lock_guard<std::mutex> lk(mtx);
+        ws.close(status, reason);
+    }
+};
+
+// Dedicated FC writer: continuously drains the queue so TTS/token2wav audio is
+// sent as soon as it is produced instead of waiting for the next input frame.
+// Holds shared_ptrs so declaration order of locals cannot dangle the queue.
+struct FcOutboundWriter {
+    std::shared_ptr<FcOutboundQueue> out;
+    std::shared_ptr<WsSendState> sender;
+    std::atomic<bool> running{true};
+    std::thread thread;
+
+    FcOutboundWriter(std::shared_ptr<FcOutboundQueue> queue, std::shared_ptr<WsSendState> send_state)
+        : out(std::move(queue)), sender(std::move(send_state)), thread([this] { run(); }) {}
+
+    ~FcOutboundWriter() { stop(); }
+
+    void stop() {
+        running.store(false);
+        out->cv.notify_all();
+        if (thread.joinable()) {
+            thread.join();
+        }
+    }
+
+    void run() {
+        while (running.load()) {
+            std::deque<json> ready;
+            {
+                std::unique_lock<std::mutex> lk(out->mtx);
+                out->cv.wait(lk, [&] { return !out->q.empty() || !running.load(); });
+                if (!running.load()) {
+                    break;
+                }
+                ready.swap(out->q);
+            }
+            for (auto & ev : ready) {
+                if (!running.load() || sender->terminated.load()) {
+                    return;
+                }
+                ev["send_ts"] = fc_server_ts();
+                if (!sender->send(ev)) {
+                    return;
+                }
+            }
+        }
+    }
+};
+
+// session.init audio: {"source":"base64","format":"wav","data":"..."}.
+// The bytes are a complete WAV container; write them verbatim and let the
+// APM loader decode them.
+static std::string fc_extract_wav_b64(const json & value) {
+    if (value.is_object()) {
+        for (const char * key : {"data", "base64", "audio_base64"}) {
+            if (value.contains(key) && value.at(key).is_string()) {
+                return value.at(key).get<std::string>();
+            }
+        }
+    } else if (value.is_string()) {
+        return value.get<std::string>();
+    }
+    return "";
+}
+
+static std::string fc_write_wav_file(const std::string & b64,
+                                     const std::string & temp_dir, int counter) {
+    if (b64.empty()) {
+        return "";
+    }
+    const auto raw = b64_decode(b64);
+    if (raw.empty()) {
+        return "";
+    }
+    return TempMediaFiles::write_temp_file(
+        temp_dir, "fc_system_audio_", "." + std::to_string(counter) + ".wav",
+        raw.data(), raw.size());
+}
+
+static bool fc_build_system_segments(const ParsedSessionInit & init,
+                                     const std::string & temp_dir, int & counter,
+                                     std::vector<omni_context::FcSystemSegment> & out,
+                                     std::string & error) {
+    out.clear();
+    error.clear();
+    if (!init.system.is_object() || !init.system.contains("segments")) {
+        return true;
+    }
+    const auto & segments = init.system.at("segments");
+    if (!segments.is_array()) {
+        error = "system.segments must be an array";
+        return false;
+    }
+    for (const auto & segment : segments) {
+        if (!segment.is_object() || !segment.contains("kind") ||
+            !segment.at("kind").is_string()) {
+            error = "system.segments[] must be objects with a string kind";
+            return false;
+        }
+        const std::string kind = segment.at("kind").get<std::string>();
+        omni_context::FcSystemSegment part;
+        if (kind == "text") {
+            part.audio = false;
+            if (segment.contains("text") && segment.at("text").is_string()) {
+                part.text = segment.at("text").get<std::string>();
+            }
+            out.push_back(std::move(part));
+            continue;
+        }
+        if (kind == "audio") {
+            part.audio = true;
+            const std::string b64 = segment.contains("audio")
+                ? fc_extract_wav_b64(segment.at("audio"))
+                : "";
+            part.audio_path = fc_write_wav_file(b64, temp_dir, counter++);
+            if (part.audio_path.empty()) {
+                error = "system audio segment: failed to decode the WAV payload";
+                return false;
+            }
+            out.push_back(std::move(part));
+            continue;
+        }
+        error = "unsupported system segment kind: " + kind;
+        return false;
+    }
+    return true;
+}
+
+static std::string fc_tools_json(const ParsedSessionInit & init) {
+    if (!init.system.is_object() || !init.system.contains("tools")) {
+        return "";
+    }
+    const auto & tools = init.system.at("tools");
+    if (!tools.is_array() || tools.empty()) {
+        return "";
+    }
+    return tools.dump(-1, ' ', /*ensure_ascii*/ false);
+}
+
+// One FC output event -> zero or more API events.
+static void fc_translate_event(const std::string & session_id,
+                               const omni::fc::FcOutputEvent & ev,
+                               FcOutboundQueue & out) {
+    (void) session_id;
+    using Type = omni::fc::FcOutputEventType;
+
+    switch (ev.type) {
+        case Type::UnitStarted: {
+            json tool_events = json::array();
+            for (const auto & item : ev.tool_events) {
+                json t;
+                t["type"] = item.type;
+                t["tool_call_id"] = item.tool_call_id;
+                tool_events.push_back(std::move(t));
+            }
+            json standalone = json::array();
+            for (const auto & id : ev.standalone_event_ids) {
+                json s;
+                if (!id.empty()) {
+                    s["event_id"] = id;
+                }
+                standalone.push_back(std::move(s));
+            }
+            json j;
+            j["type"] = "response.unit.started";
+            j["input_id"] = ev.input_id;
+            j["unit_index"] = ev.unit_index;
+            j["tool_events"] = std::move(tool_events);
+            j["standalone_events"] = std::move(standalone);
+            fc_enqueue(out, std::move(j));
+            return;
+        }
+        case Type::SpokenEnd: {
+            if (!ev.full_text.empty() && ev.reason != "listen") {
+                json step;
+                step["kind"] = "text";
+                step["text"] = ev.full_text;
+                json j;
+                j["type"] = "response.spoken.delta";
+                j["unit_index"] = ev.unit_index;
+                j["steps"] = json::array({std::move(step)});
+                fc_enqueue(out, std::move(j));
+            }
+            json j;
+            j["type"] = "response.spoken.end";
+            j["unit_index"] = ev.unit_index;
+            j["reason"] = ev.reason;
+            if (ev.reason == "turn_eos") {
+                j["full_text"] = ev.full_text;
+            }
+            fc_enqueue(out, std::move(j));
+            return;
+        }
+        case Type::ThinkBegin: {
+            json j;
+            j["type"] = "response.think.begin";
+            j["unit_index"] = ev.unit_index;
+            fc_enqueue(out, std::move(j));
+            return;
+        }
+        case Type::ThinkDelta: {
+            json step;
+            step["kind"] = "text";
+            step["text"] = ev.text;
+            json j;
+            j["type"] = "response.think.delta";
+            j["unit_index"] = ev.unit_index;
+            j["steps"] = json::array({std::move(step)});
+            fc_enqueue(out, std::move(j));
+            return;
+        }
+        case Type::ThinkEnd: {
+            json j;
+            j["type"] = "response.think.end";
+            j["unit_index"] = ev.unit_index;
+            j["full_text"] = ev.full_text;
+            fc_enqueue(out, std::move(j));
+            return;
+        }
+        case Type::ToolCallBegin: {
+            json j;
+            j["type"] = "response.tool_call.begin";
+            j["tool_call_id"] = ev.tool_call_id;
+            j["unit_index"] = ev.unit_index;
+            fc_enqueue(out, std::move(j));
+            return;
+        }
+        case Type::ToolCallDelta: {
+            json step;
+            step["kind"] = "text";
+            step["text"] = ev.text;
+            json j;
+            j["type"] = "response.tool_call.delta";
+            j["tool_call_id"] = ev.tool_call_id;
+            j["unit_index"] = ev.unit_index;
+            j["steps"] = json::array({std::move(step)});
+            fc_enqueue(out, std::move(j));
+            return;
+        }
+        case Type::ToolCallDone: {
+            json j;
+            j["type"] = "response.tool_call.done";
+            j["tool_call_id"] = ev.tool_call_id;
+            j["unit_index"] = ev.unit_index;
+            j["full_text"] = ev.text;
+            if (!ev.error.empty()) {
+                j["error"] = ev.error;
+            } else {
+                json call;
+                call["name"] = ev.name;
+                if (!ev.arguments_json.empty()) {
+                    json args = json::parse(ev.arguments_json, nullptr, false);
+                    call["arguments"] = args.is_discarded() ? json(ev.arguments_json) : args;
+                } else {
+                    call["arguments"] = json::object();
+                }
+                j["call"] = std::move(call);
+            }
+            fc_enqueue(out, std::move(j));
+            return;
+        }
+        case Type::NonSpokenEnd: {
+            json j;
+            j["type"] = "response.non_spoken.end";
+            j["unit_index"] = ev.unit_index;
+            j["reason"] = ev.reason;
+            fc_enqueue(out, std::move(j));
+            return;
+        }
+        case Type::UnitCommitted: {
+            json resume;
+            resume["status"] = "unavailable";
+            resume["reason"] = "unsupported";
+            json j;
+            j["type"] = "response.unit.committed";
+            j["unit_index"] = ev.unit_index;
+            j["resume"] = std::move(resume);
+            fc_enqueue(out, std::move(j));
+            return;
+        }
+        case Type::Warning: {
+            json j;
+            j["type"] = "response.warning";
+            j["unit_index"] = ev.unit_index;
+            if (!ev.name.empty()) {
+                j["code"] = ev.name;
+            }
+            j["message"] = ev.text;
+            fc_enqueue(out, std::move(j));
+            return;
+        }
+    }
+}
+
+static json fc_make_audio_delta(int unit_index, const std::string & audio_b64, int sample_rate) {
+    json j;
+    j["type"] = "response.spoken.delta";
+    j["unit_index"] = unit_index;
+    j["audio"] = audio_b64;
+    j["sample_rate"] = sample_rate;
+    return j;
+}
+
+// FC upstream event names: tool results and standalone events are queued for
+// the next Unit; both the direct top-level form and the worker-wrapped form
+// dispatch through this predicate.
+static bool fc_is_upstream_event(const std::string & type) {
+    return type == "tool_result" || type == "tool_result.delta" ||
+           type == "tool_result.done" || type == "standalone_event";
+}
+
+// worker.py / py_backend forwards FC upstream events as input.append with
+// input.type = one of the names above. Rewrite that shape to the top-level
+// form the dispatch expects. Only fc_duplex sessions may call this; the legacy
+// O45 input.append path must stay untouched.
+static void fc_normalize_upstream_message(json & msg, std::string & msg_type) {
+    if (msg_type != "input.append" || !msg.contains("input") ||
+        !msg.at("input").is_object()) {
+        return;
+    }
+    const json & in = msg.at("input");
+    if (!in.contains("type") || !in.at("type").is_string()) {
+        return;
+    }
+    const std::string inner = in.at("type").get<std::string>();
+    if (!fc_is_upstream_event(inner)) {
+        return;
+    }
+    msg_type = inner;
+    json normalized;
+    normalized["type"] = inner;
+    normalized["payload"] = in;
+    msg = std::move(normalized);
 }
 
 // ============================================================================
@@ -586,23 +1080,30 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
     int msg_counter = 0;
     std::vector<std::string> retained_media_files;
 
-    // Helper: fail-fast — send session.closed and close WS
+    // All writes go through one serialized sender. The FC writer keeps a
+    // shared_ptr to it so late audio can be sent without racing the handler.
+    auto send_state = std::make_shared<WsSendState>(ws);
+    std::shared_ptr<FcOutboundWriter> fc_writer;
+
+    // Helper: send a JSON event over WS
+    auto send_event = [&](const json & ev) -> bool {
+        return send_state->send(ev);
+    };
+
+    // Helper: fail-fast — stop the writer, send session.closed, close WS
     auto fail_fast = [&](const std::string & session_id, const std::string & reason) {
+        if (fc_writer) {
+            fc_writer->stop();
+        }
         if (!session_id.empty()) {
-            std::string ev = make_session_closed(session_id, reason).dump();
-            ws.send(ev);
+            send_state->send_terminal(make_session_closed(session_id, reason));
         }
         session_mgr.close(session_id);
         for (const auto & path : retained_media_files) {
             fs::remove(path);
         }
         retained_media_files.clear();
-        ws.close();
-    };
-
-    // Helper: send a JSON event over WS
-    auto send_event = [&](const json & ev) -> bool {
-        return ws.send(ev.dump());
+        send_state->close();
     };
 
     // ================================================================
@@ -643,6 +1144,25 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
         return;
     }
 
+    // ---- O5 FC init validation: fail fast, never silently degrade. ----
+    // protocol_version is not checked: this backend implements one protocol
+    // surface only, so there is no other revision to handle or reject.
+    if (parsed_init.fc_duplex) {
+        if (parsed_init.mode != "full_duplex") {
+            fail_fast(session_id, "fc_requires_full_duplex");
+            return;
+        }
+        if (!parsed_init.input_mode.empty() &&
+            parsed_init.input_mode != "audio" && parsed_init.input_mode != "omni") {
+            fail_fast(session_id, "input_mode_error");
+            return;
+        }
+        if (parsed_init.max_spoken_tokens <= 0) {
+            fail_fast(session_id, "invalid_max_spoken_tokens");
+            return;
+        }
+    }
+
     std::string session_output_dir = (fs::path(temp_dir) / session_id).string();
 
     omni_context * octx = nullptr;
@@ -658,6 +1178,61 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
     // Full-duplex requires index=0 prefill before the first frame. This
     // initializes the system prompt and starts the duplex encoder/LLM pipeline.
     if (parsed_init.mode == "full_duplex" || !parsed_init.ref_audio_b64.empty()) {
+        // FC system content (ordered text/audio segments + tools) must be in
+        // place before the index=0 prefill; it is encoded there.
+        if (parsed_init.fc_duplex) {
+            std::vector<omni_context::FcSystemSegment> segments;
+            std::string fc_error;
+            int counter = msg_counter;
+            if (!fc_build_system_segments(parsed_init, temp_dir, counter, segments, fc_error)) {
+                LOG_ERR("WS /backend: FC system content invalid: %s\n", fc_error.c_str());
+                fail_fast(session_id, "system_content_error");
+                return;
+            }
+            msg_counter = counter;
+            for (const auto & segment : segments) {
+                if (segment.audio && !segment.audio_path.empty()) {
+                    retained_media_files.push_back(segment.audio_path);
+                }
+            }
+            if (!parsed_init.tts_prompt_audio_b64.empty()) {
+                LOG_WRN("WS /backend: tts_prompt_audio is accepted but the native O5 "
+                        "Token2Wav uses the deployment prompt cache; audio timbre follows "
+                        "the server-side reference\n");
+            }
+            if (parsed_init.config.is_object() &&
+                parsed_init.config.contains("tts_pad_protocol") &&
+                parsed_init.config.at("tts_pad_protocol") == "legacy") {
+                LOG_WRN("WS /backend: FC implements the revised tts_pad protocol "
+                        "(<|speak|> <|tts_pad|> <|spoken_slot_eos|>); the legacy tts_pad "
+                        "checkpoint protocol is not supported\n");
+            }
+            std::lock_guard<std::mutex> lock(octx_mutex);
+            if (parsed_init.generate_audio && !octx->use_tts) {
+                LOG_ERR("WS /backend: generate_audio=true but this session has no TTS model\n");
+                fail_fast(session_id, "tts_unavailable");
+                return;
+            }
+            octx->fc_budget.non_spoken_listening = parsed_init.non_spoken_budgets_listening.empty()
+                ? std::vector<int>{omni::fc::FcBudgetSchedule::kDefaultListening}
+                : parsed_init.non_spoken_budgets_listening;
+            octx->fc_budget.non_spoken_speaking = parsed_init.non_spoken_budgets_speaking.empty()
+                ? std::vector<int>{omni::fc::FcBudgetSchedule::kDefaultSpeaking}
+                : parsed_init.non_spoken_budgets_speaking;
+            if (!omni_fc_setup_session(octx, fc_tools_json(parsed_init), segments,
+                                       parsed_init.generate_audio,
+                                       parsed_init.fc_constrained,
+                                       parsed_init.fc_greedy, fc_error)) {
+                LOG_ERR("WS /backend: omni_fc_setup_session failed: %s\n", fc_error.c_str());
+                fail_fast(session_id, "fc_session_setup_failed");
+                return;
+            }
+            octx->max_new_speak_tokens_per_chunk = parsed_init.max_spoken_tokens;
+            // The Python FC runtime has no force-listen window.
+            octx->force_listen_count = 0;
+            octx->force_listen_used = 0;
+        }
+
         std::string voice_wav;
         if (!parsed_init.ref_audio_b64.empty()) {
             voice_wav = TempMediaFiles::write_audio_wav(parsed_init.ref_audio_b64, temp_dir, msg_counter++);
@@ -687,18 +1262,50 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
             fail_fast(session_id, "activate_failed");
             return;
         }
-        session_mgr.set_close_callback(session_id, [&ws, session_id]() {
-            // Preserve protocol ordering for older runtimes: emit session.closed
-            // before the transport close wakes a blocked ws.read().
-            ws.send(make_session_closed(session_id, "client_closed").dump());
-            ws.close(httplib::ws::CloseStatus::Normal, "client_closed");
+        session_mgr.set_close_callback(session_id, [send_state, session_id]() {
+            // Preserve protocol ordering: emit session.closed before the
+            // transport close wakes a blocked ws.read(). The terminal flag
+            // prevents any queued FC audio from being written after it.
+            send_state->send_terminal(make_session_closed(session_id, "client_closed"));
+            send_state->close(httplib::ws::CloseStatus::Normal, "client_closed");
         });
     }
 
     // Send session.created
-    send_event(make_session_created(session_id, parsed_init.mode, make_runtime_metrics(octx)));
+    {
+        json created = make_session_created(session_id, parsed_init.mode,
+                                            make_runtime_metrics(octx));
+        if (parsed_init.fc_duplex) {
+            // protocol_version and the model generation are separate axes; the
+            // latter is resolved from the GGUF.
+            // Mirror the Python backend's model.model_family so clients do not
+            // have to infer O45/O5 from the protocol version.
+            const char * model_family =
+                octx->version == omni::OmniVersion::O5 ? "o5" :
+                octx->version == omni::OmniVersion::O45 ? "o45" : "unknown";
+            created["model_family"] = model_family;
 
-    LOG_INF("WS /backend: session %s activated, mode=%s\n", session_id.c_str(), parsed_init.mode.c_str());
+            json cfg;
+            cfg["model_family"] = model_family;
+            cfg["input_mode"] = parsed_init.input_mode.empty() ? "audio" : parsed_init.input_mode;
+            cfg["decoding_policy"] = parsed_init.fc_constrained
+                ? "constrained_decoding" : "raise_protocol_error";
+            cfg["decode_mode"] = parsed_init.fc_greedy ? "greedy" : "sampling";
+            cfg["tts_pad_protocol"] = "revised";
+            cfg["max_spoken_tokens"] = parsed_init.max_spoken_tokens;
+            cfg["generate_audio"] = parsed_init.generate_audio;
+            json policy;
+            policy["unit_sec"] = 1.0;
+            policy["non_spoken_budgets_while_listening"] = octx->fc_budget.non_spoken_listening;
+            policy["non_spoken_budgets_while_speaking"] = octx->fc_budget.non_spoken_speaking;
+            cfg["unit_policy"] = std::move(policy);
+            created["session_config"] = std::move(cfg);
+        }
+        send_event(created);
+    }
+
+    LOG_INF("WS /backend: session %s activated, mode=%s, fc=%d\n",
+            session_id.c_str(), parsed_init.mode.c_str(), (int) parsed_init.fc_duplex);
 
     // ================================================================
     // Setup audio output callback — sends audio_delta events via WS
@@ -707,6 +1314,7 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
         std::string session_id;
         std::string response_id; // updated per-turn
         httplib::ws::WebSocket * ws = nullptr;
+        std::shared_ptr<WsSendState> sender;
         omni_context * octx = nullptr;
         std::mutex mtx;
         std::chrono::steady_clock::time_point response_start = std::chrono::steady_clock::now();
@@ -719,6 +1327,7 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
     auto audio_state = std::make_shared<AudioCbState>();
     audio_state->session_id = session_id;
     audio_state->ws = &ws;
+    audio_state->sender = send_state;
     audio_state->octx = octx;
 
     octx->audio_output_cb = [audio_state](const float * samples, int n_samples, int /*sample_rate*/, bool /*is_final*/) {
@@ -747,15 +1356,39 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
             ProtocolMetrics metrics = make_runtime_metrics(
                 audio_state->octx, 0.0, 0.0, elapsed_ms(response_start));
             json ev = make_audio_delta(audio_state->session_id, response_id, b64, metrics);
-            audio_state->ws->send(ev.dump());
+            if (audio_state->sender) {
+                audio_state->sender->send(ev);
+            }
         }
     };
+
+    // FC: all output (events + audio) goes through one queue drained by a
+    // dedicated writer thread; the FC sink and T2W callback only enqueue.
+    auto fc_out = std::make_shared<FcOutboundQueue>();
+    if (parsed_init.fc_duplex) {
+        octx->fc_event_cb = [fc_out](const omni::fc::FcOutputEvent & ev) {
+            fc_translate_event("", ev, *fc_out);
+        };
+        octx->audio_output_cb = [fc_out, octx](const float * samples, int n_samples,
+                                               int sample_rate, bool /*is_final*/) {
+            if (samples == nullptr || n_samples <= 0) {
+                return;
+            }
+            const std::string b64 = float32_pcm_to_b64(samples, n_samples);
+            fc_enqueue(*fc_out, fc_make_audio_delta(octx->audio_output_unit_index.load(),
+                                                    b64, sample_rate));
+        };
+        // Continuous writer: sends late T2W audio immediately instead of
+        // waiting for the next input frame.
+        fc_writer = std::make_shared<FcOutboundWriter>(fc_out, send_state);
+    }
 
     // ================================================================
     // Step 3: Read loop — process input.append messages
     // ================================================================
     std::string raw;
     int response_seq = 0;
+    std::map<std::string, std::string> fc_tool_deltas;  // tool_call_id -> accumulated deltas
 
     while (true) {
         read_result = ws.read(raw);
@@ -775,6 +1408,71 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
         std::string msg_type;
         if (msg.contains("type") && msg.at("type").is_string()) {
             msg_type = msg.at("type").get<std::string>();
+        }
+
+        // FC upstream events may arrive wrapped by worker.py; normalize them
+        // before the generic dispatch. Non-FC sessions never enter this path.
+        if (parsed_init.fc_duplex) {
+            fc_normalize_upstream_message(msg, msg_type);
+        }
+
+        // FC upstream: tool results and standalone events enter the pending
+        // input_event queue and are written in the next Unit's prefill.
+        if (fc_is_upstream_event(msg_type)) {
+            if (!parsed_init.fc_duplex) {
+                fail_fast(session_id, "unexpected_message_type");
+                return;
+            }
+            const json payload = (msg.contains("payload") && msg.at("payload").is_object())
+                ? msg.at("payload") : msg;
+            auto payload_str = [&payload](const char * key) -> std::string {
+                if (!payload.contains(key)) {
+                    return "";
+                }
+                const json & value = payload.at(key);
+                if (value.is_string()) {
+                    return value.get<std::string>();
+                }
+                if (value.is_null()) {
+                    return "";
+                }
+                return value.dump();
+            };
+
+            const std::string call_id = payload_str("tool_call_id");
+            std::string error;
+            if (msg_type == "standalone_event") {
+                omni_fc_queue_standalone_event(octx, payload_str("content"),
+                                               payload_str("event_id"));
+            } else if (msg_type == "tool_result") {
+                if (!omni_fc_queue_tool_result(octx, call_id, payload_str("content"), error)) {
+                    LOG_ERR("WS /backend: tool_result rejected: %s\n", error.c_str());
+                    fail_fast(session_id, "tool_result_error");
+                    return;
+                }
+            } else if (msg_type == "tool_result.delta") {
+                if (call_id.empty() || !payload.contains("delta")) {
+                    fail_fast(session_id, "tool_result_error");
+                    return;
+                }
+                fc_tool_deltas[call_id] += payload_str("delta");
+            } else {  // tool_result.done
+                const auto it = fc_tool_deltas.find(call_id);
+                if (it == fc_tool_deltas.end()) {
+                    LOG_ERR("WS /backend: tool_result.done without delta for '%s'\n",
+                            call_id.c_str());
+                    fail_fast(session_id, "tool_result_error");
+                    return;
+                }
+                const std::string content = it->second;
+                fc_tool_deltas.erase(it);
+                if (!omni_fc_queue_tool_result(octx, call_id, content, error)) {
+                    LOG_ERR("WS /backend: tool_result rejected: %s\n", error.c_str());
+                    fail_fast(session_id, "tool_result_error");
+                    return;
+                }
+            }
+            continue;
         }
 
         if (msg_type != "input.append") {
@@ -799,6 +1497,105 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
             audio_state->response_id = response_id; // update for audio callback
             audio_state->response_start = t_request_start;
             audio_state->emitted_audio = false;
+        }
+
+        // ================================================================
+        // O5 FC unit processing
+        // ================================================================
+        if (parsed_init.fc_duplex) {
+            if (!parsed_input.messages.is_null()) {
+                fail_fast(session_id, "mode_mismatch");
+                return;
+            }
+            if (parsed_input.audio_b64.empty()) {
+                fail_fast(session_id, "missing_audio");
+                return;
+            }
+            const std::string input_mode = parsed_init.input_mode.empty()
+                ? "audio" : parsed_init.input_mode;
+            const size_t n_frames = parsed_input.video_frames_b64.size();
+            if (input_mode == "audio" && n_frames != 0) {
+                LOG_ERR("WS /backend: audio mode does not accept video frames (%zu)\n", n_frames);
+                fail_fast(session_id, "input_mode_error");
+                return;
+            }
+            if (input_mode == "omni" && n_frames != 1) {
+                LOG_ERR("WS /backend: omni mode requires exactly 1 video frame, got %zu\n", n_frames);
+                fail_fast(session_id, "input_mode_error");
+                return;
+            }
+
+            const int input_index = ++msg_counter;
+            std::string audio_path = TempMediaFiles::write_audio_wav(
+                parsed_input.audio_b64, temp_dir, input_index);
+            if (audio_path.empty()) {
+                fail_fast(session_id, "audio_decode_failed");
+                return;
+            }
+            std::string image_path;
+            if (n_frames == 1) {
+                image_path = TempMediaFiles::write_image_jpeg(
+                    parsed_input.video_frames_b64[0], temp_dir, input_index);
+                if (image_path.empty()) {
+                    fs::remove(audio_path);
+                    fail_fast(session_id, "video_decode_failed");
+                    return;
+                }
+            }
+            retained_media_files.push_back(audio_path);
+            if (!image_path.empty()) {
+                retained_media_files.push_back(image_path);
+            }
+
+            const std::string input_id = parsed_input.input_id.empty()
+                ? ("unit_" + std::to_string(response_seq)) : parsed_input.input_id;
+
+            omni_fc_set_input_id(octx, input_id);
+
+            {
+                std::lock_guard<std::mutex> lock(octx_mutex);
+                if (!stream_prefill(octx, audio_path, image_path, input_index,
+                                    parsed_input.max_slice_nums)) {
+                    fail_fast(session_id, "prefill_failed");
+                    return;
+                }
+            }
+
+            // Spoken then non-spoken; both segments are one Unit of KV.
+            auto fc_done = std::make_shared<std::atomic<bool>>(false);
+            const std::string debug_dir = session_output_dir;
+            std::thread decode_thread([octx, debug_dir, fc_out, fc_done]() {
+                const bool spoken_ok = stream_decode(octx, debug_dir, -1);
+                if (spoken_ok && omni_fc_protocol_error(octx).empty()) {
+                    stream_decode_non_spoken(octx, debug_dir, -1);
+                }
+                // Store under the mutex that guards the waiter's predicate;
+                // storing + notifying outside the lock loses the wakeup when
+                // the handler has not entered cv.wait yet (session hangs).
+                {
+                    std::lock_guard<std::mutex> lk(fc_out->mtx);
+                    fc_done->store(true);
+                }
+                fc_out->cv.notify_all();
+            });
+
+            // The dedicated writer thread sends all FC events. The handler only
+            // waits for the LLM decode to finish; late T2W audio no longer
+            // blocks on the next input frame.
+            {
+                std::unique_lock<std::mutex> lk(fc_out->mtx);
+                fc_out->cv.wait(lk, [&] { return fc_done->load(); });
+            }
+            if (decode_thread.joinable()) {
+                decode_thread.join();
+            }
+            if (!omni_fc_protocol_error(octx).empty()) {
+                LOG_ERR("WS /backend: FC protocol error: %s\n",
+                        omni_fc_protocol_error(octx).c_str());
+                fail_fast(session_id, "protocol_error");
+                return;
+            }
+            continue;
         }
 
         // Branch: full_duplex vs turn_based. The input shape MUST match the
@@ -1248,9 +2045,13 @@ cleanup:
     // ================================================================
     LOG_INF("WS /backend: session %s disconnected\n", session_id.c_str());
 
+    // Stop the FC writer before the terminal frame; queued audio must not be
+    // written after session.closed.
+    if (fc_writer) {
+        fc_writer->stop();
+    }
     // Send session.closed (best-effort)
-    std::string close_ev = make_session_closed(session_id, "client_disconnected").dump();
-    ws.send(close_ev);
+    send_state->send_terminal(make_session_closed(session_id, "client_disconnected"));
 
     // On disconnect, stop inference and recycle the shared context (via
     // omni_prepare_for_reuse) rather than freeing it — the model stays loaded
@@ -1276,5 +2077,5 @@ cleanup:
     }
     retained_media_files.clear();
 
-    ws.close();
+    send_state->close();
 }

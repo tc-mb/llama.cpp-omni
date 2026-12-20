@@ -4,12 +4,14 @@
 #include "tts-condition-graph.h"
 #include "token2wav/t2w-config.h"
 #include "omni-version.h"
+#include "omni_fc.h"
 
 #include <thread>
 #include <memory>
 #include <vector>
 #include <string>
 #include <cstdio>
+#include <cstdint>
 #if defined(__unix__) || (defined(__APPLE__) && defined(__MACH__))
 #include <dirent.h>
 #endif
@@ -38,15 +40,15 @@ class Token2WavSession;
 }
 }
 
-// 🔧 [Duplex Pipeline] 仅在 duplex_mode=true 时分配；
-// 定义在 omni.cpp 的 "===== DUPLEX PIPELINE (Stage 1) =====" 区域，
-// omni_context 只持有指针，simplex 路径不受影响。
+
+
+
 struct DuplexPipeline;
 
-// 定义在 omni.cpp 的 "===== DUPLEX SESSION (high-level) =====" 区域。
-// 封装了 prefill_worker / decode_worker 两条调度线程，
-// 让外部只需要 push_frame / wait_next_frame，无需知道 stream_prefill/stream_decode
-// 的"index 语义"和并发约束。
+
+
+
+
 struct DuplexSession;
 
 // Per-frame pipeline timing breakdown (populated by encoder/llm threads, consumed by decode worker)
@@ -65,14 +67,14 @@ struct omni_embed {
     int n_pos;
 };
 struct omni_embeds{
-    // 🔧 [高清模式] vision_embed 改为二维 vector
+
     // vision_embed[0] = overview embed (64 tokens * hidden_size)
-    // vision_embed[1..n] = slice embeds (各 64 tokens * hidden_size)
+
     std::vector<std::vector<float>> vision_embed;
     std::vector<float> audio_embed;
-    // 用户文本片段（与 audio/image 同为一种 modality 的载体）。
-    // 非空时，LLM 线程会用 eval_string 将其作为 user-turn 的一部分投入 KV cache，
-    // 不会自动包裹任何 role/special token。
+
+
+
     std::string user_text;
     int index = 0;
     int end_flag = false;
@@ -95,7 +97,9 @@ struct T2WOut {
     bool is_chunk_end = false;  // Whether this is the end of a TTS chunk (flush buffer, but not final)
     // -1 = auto; 0/1 = explicit flush of the unit.
     int flush_mode = -1;
-    int round_idx = -1;  // 🔧 [修复目录同步] 轮次索引，由 TTS 线程设置，T2W 线程使用此值确定输出目录
+    int round_idx = -1;
+    // FC: the duplex unit this audio belongs to (TTS worker's per-unit counter).
+    int unit_index = -1;
     std::chrono::steady_clock::time_point enqueue_time = std::chrono::steady_clock::now();
 };
 
@@ -113,41 +117,128 @@ struct T2WThreadInfo {
 
 // Projector Semantic: 2-layer MLP (LLM hidden states -> TTS embedding)
 // forward(x): relu(linear1(x)) -> linear2
-// ==================== 滑动窗口配置 ====================
-// 🔧 [#39] 基于 Python stream_decoder.py 的 DuplexWindowConfig
+
+
 struct SlidingWindowConfig {
-    // 滑窗模式: "off" / "basic" / "context"
-    // - "off": 禁用滑窗
-    // - "basic": 基础滑窗（按 cache 长度触发）
-    // - "context": 带 context 的滑窗（保留生成文本到 previous）
+
+
     std::string mode = "off";
     
-    // 基础滑窗参数
-    int high_water_tokens = 4000;  // 高水位线：超过此值触发滑窗
-    int low_water_tokens = 3500;   // 低水位线：滑窗后保留到此值
+
+    int high_water_tokens = 4000;
+    int low_water_tokens = 3500;
     
-    // RoPE 参数
+
     float rope_theta = 10000.0f;   // RoPE base frequency
+
+    // context / kv_surgery mode (Python DuplexWindowConfig uses 24).
+    // 36-frame duplex registers 36 units, so 40 keeps that run from dropping.
+    int context_max_units = 40;
+    int context_previous_max_tokens = 500;
+    std::string context_previous_marker = "\n\nprevious: ";
+
+    // kv_surgery previous-block sink + recent window (Python text_sink / text_sliding_window)
+    int text_sink = 512;
+    int text_sliding_window = 512;
 };
 
-// Unit 历史记录条目
+enum class O5WindowMode { CAPACITY, OFF, BASIC, CONTEXT, KV_SURGERY };
+
+struct O5WindowConfig {
+    O5WindowMode mode = O5WindowMode::CAPACITY;
+    int basic_window_high_tokens    = 8000;
+    int basic_window_low_tokens     = 6000;
+    int context_max_units           = 24;
+    int context_previous_max_tokens = 500;
+    int text_sink                   = 512;
+    int text_sliding_window         = 512;
+    int kv_surgery_batch_units      = 1;
+};
+
+struct O5WindowUnit {
+    int p0 = 0, p1 = 0;
+    int cells = 0;
+    int gen_p0 = -1;
+    int gen_p1 = -1;
+    bool is_listen = false;
+    std::vector<llama_token> gen_tokens;
+};
+
+struct O5WindowState {
+    O5WindowConfig cfg;
+    std::vector<O5WindowUnit> units;
+    int next_p0 = -1;
+    int gen_p0 = -1;
+    int gen_p1 = -1;
+    std::vector<llama_token> gen_tokens;
+    int prefix_end = -1;
+    std::string suffix_text;
+    int suffix_len = 0;
+    int prev_len = 0;
+    std::vector<llama_token> prev_tokens;
+    bool has_previous = false;
+    int events = 0;
+    int dropped_units = 0;
+};
+
+// One image group in the duplex canvas stream (Python CanvasImageSpec).
+struct OmniCanvasImageSpec {
+    int thumb_tokens = 0;
+    int thumb_h      = 0;
+    int thumb_w      = 0;
+    int rows         = 0;
+    int cols         = 0;
+    int slice_tokens = 0;
+    int slice_h      = 0;
+    int slice_w      = 0;
+    int row_sep_len  = 1;
+    bool valid       = false;
+
+    int num_slices() const { return rows * cols; }
+    int num_tokens() const {
+        int n = 1 + thumb_tokens + 1;
+        if (num_slices() > 0) {
+            n += num_slices() * (1 + slice_tokens + 1);
+            n += (rows - 1) * row_sep_len;
+        }
+        return n;
+    }
+};
+
+// Per-feed T/H/W track for kv_surgery (Python _CanvasFeed).
+// length() is token count; image feeds must not be mid-cut.
+struct OmniCanvasFeed {
+    std::vector<llama_pos> t;
+    std::vector<llama_pos> h;
+    std::vector<llama_pos> w;
+    OmniCanvasImageSpec    spec;
+
+    int  length()   const { return (int) t.size(); }
+    bool is_image() const { return spec.valid; }
+};
+
+
 struct UnitEntry {
     int unit_id = -1;              // Unit ID
-    int length = 0;                // 该 unit 在 cache 中的长度（tokens 数）
-    std::string type;              // 类型: "audio" / "video" / "omni" / "system" / "response"
-    std::vector<llama_token> generated_tokens;  // 生成的 tokens
-    bool is_listen = false;        // 是否是 listen 状态
-    // 🔧 [turn 级滑窗] 该 unit 所属 turn 的 id
-    // 一个 turn = 一轮完整的 [用户输入 prefill + 模型 response] 序列
-    // 同一 turn 内的 prefill unit 和 response unit 共享同一个 turn_id，
-    // turn 结束（TURN_EOS / ended_with_listen 等）时 current_turn_id++，
-    // 滑窗时优先把整个最早的已完成 turn 一次性丢掉。
+    int length = 0;
+    std::string type;
+    std::vector<llama_token> generated_tokens;
+    std::string generated_text;    // visible text of those tokens (previous block of the context window)
+    bool is_listen = false;
+    // kv_surgery: tokens after mark_generation_end (chunk terminator / </ai_spoken_slot> / </unit>).
+    // -1 = unmarked → plain drop rather than guessing a tail width (Python gen_tail_length).
+    int gen_tail_length = -1;
+
+
+
+
+
     int turn_id = 0;
 };
 
 struct projector_hparams {
-    int32_t in_dim  = 4096;  // 输入维度 (LLM hidden size)
-    int32_t out_dim = 768;   // 输出维度 (TTS embedding size)
+    int32_t in_dim  = 4096;
+    int32_t out_dim = 768;
 };
 
 struct projector_layer {
@@ -166,6 +257,16 @@ struct projector_model {
     ggml_backend_t backend = nullptr;
     ggml_backend_buffer_type_t buf_type = nullptr;
     bool initialized = false;
+
+    // forward graph and its buffer for each input length, built on first use
+    struct graph {
+        struct ggml_context * ctx    = nullptr;
+        struct ggml_cgraph *  gf     = nullptr;
+        struct ggml_tensor *  input  = nullptr;
+        struct ggml_tensor *  output = nullptr;
+        ggml_backend_buffer_t buf    = nullptr;
+    };
+    std::map<int, graph> graphs;
 };
 
 // ============================================================================
@@ -255,14 +356,14 @@ struct omni_context {
     struct llama_model * model = NULL;
     struct common_sampler * ctx_sampler = NULL;
     
-    // 🔧 [单双工适配] 是否拥有模型（用于 omni_free 时决定是否释放模型）
-    // true: omni_init 内部加载的模型，omni_free 时需要释放
-    // false: 外部传入的已有模型（模型复用），omni_free 时不释放
+
+
+
     bool owns_model = true;
 
-    // 🔧 [Length Penalty] 用于调整 EOS token 的采样概率
-    // length_penalty > 1.0 会降低 EOS 概率，让模型生成更长的输出
-    // length_penalty < 1.0 会增加 EOS 概率，让模型更早结束
+
+
+
     float length_penalty = 1.0f;
 
     struct llama_context * ctx_tts_llama = NULL;
@@ -280,52 +381,61 @@ struct omni_context {
     struct omni_output *omni_output = NULL;
     int n_past = 0;
     int n_keep = 0;
+
+    int n_ctx_llm = 0;
+    int n_ctx_tts = 0;
     
-    // ==================== 轮次边界管理（用于智能滑动窗口） ====================
-    // 每轮对话开始时的 n_past 位置
-    // round_start_positions[i] 表示第 i 轮开始的 n_past 位置
-    // 第 i 轮的范围是 [round_start_positions[i], round_start_positions[i+1])
-    // 最后一轮的结束位置是当前 n_past
+
+
+
+
+
     std::vector<int> round_start_positions;
+    // O5 duplex: positions of each unit's start (the `<unit>` token). The sliding
+    // window drops whole units from here so a cut never lands inside a canvas
+    // image group / partial unit, which mangles the streaming context.
+    std::vector<int> duplex_unit_positions;
     
-    // 滑动窗口保留的最大上下文长度（不包括 n_keep）
-    // 设置为 0 表示使用旧的按比例删除策略
+
+
     int max_preserved_context = 2048;
     
-    // ==================== 滑动窗口状态 (#39) ====================
+
     SlidingWindowConfig sliding_window_config;
     
-    // Unit 历史管理（用于按 unit 粒度删除）
+
     std::vector<UnitEntry> unit_history;
     int next_unit_id = 0;
-    int pending_unit_id = -1;           // 当前正在处理的 unit ID
-    int pending_unit_start_cache_len = 0;  // pending unit 开始时的 cache 长度
+    int pending_unit_id = -1;
+    int pending_unit_start_cache_len = 0;
     
-    // System prompt 保护长度（这部分永远不会被滑窗删除）
+
     int system_preserve_length = 0;
     
-    // RoPE 位置偏移（用于 RoPE 位置重对齐后的 position_ids 计算）
+
     int position_offset = 0;
 
     // KV bookkeeping for multi-section RoPE: live cells = n_past - dropped + extra.
     int kv_dropped_pos = 0;
     std::vector<std::pair<int, int>> kv_extra_cells;
-    
-    // 滑窗统计
-    int sliding_event_count = 0;         // 滑窗触发次数
-    int total_dropped_tokens = 0;        // 总共丢弃的 token 数
-    int total_dropped_units = 0;         // 总共被移除的 UnitEntry 条目数；
-                                         //   两种模式语义统一：turn 模式下含"整 turn 丢带走的 + fallback 丢的"，
-                                         //   非 turn 模式下就是按 unit 丢的总数
-    int total_dropped_turns = 0;         // 总共丢弃的 turn 数（按 turn 粒度）；非 turn 模式恒为 0
-    int total_unit_fallbacks = 0;        // 仅 turn 模式：整 turn 丢不动 → 退化按 unit 丢的次数；
-                                         //   非 turn 模式恒为 0
 
-    // 🔧 [turn 级滑窗] 当前正在构建的 turn id
-    // 每个 UnitEntry 注册时会被打上 current_turn_id，
-    // 在 turn 边界（round_start_positions 推进处）会把 current_turn_id++。
-    // sliding_window_enforce 先按 turn 丢，当 unit_history 里只剩 turn_id == current_turn_id
-    // 的 unit（即只剩当前正在构建、还没收尾的 turn）时，退化为按 unit 丢。
+    O5WindowState o5_window;
+    
+
+    int sliding_event_count = 0;
+    int total_dropped_tokens = 0;
+    int total_dropped_units = 0;
+
+
+    int total_dropped_turns = 0;
+    int total_unit_fallbacks = 0;
+
+
+
+
+
+
+
     int current_turn_id = 0;
     
     bool async = false;
@@ -337,18 +447,18 @@ struct omni_context {
     struct T2WThreadInfo *t2w_thread_info = NULL;
 
     // 🔧 [Duplex Pipeline - Stage 1]
-    // 仅在 duplex_mode=true && async=true 时由 omni_init / stream_prefill(index=0) 分配。
-    // 作用：取代 duplex 路径下的老 llm_thread_func，把"VPM+APM 编码"和
-    //      "LLM prefill + autoregressive decode" 拆成两个独立常驻线程，
-    //      并通过自有的细粒度锁解耦，为后续阶段的 encoder 并行、
-    //      batch 融合打基础。
-    // 生命周期：omni_free 中通过 duplex_pipeline_free 销毁。
-    // 非 duplex_mode 下始终为 nullptr。
+
+
+
+
+
+
+
     DuplexPipeline * duplex = NULL;
 
-    // 高层 duplex 会话句柄；由 omni_duplex_session_begin 分配，session_end 销毁。
-    // 持有内部 prefill_worker/decode_worker 线程及 frame 队列。
-    // omni_free 时若仍存在，会被强制 session_end 释放。
+
+
+
     DuplexSession * duplex_session = NULL;
 
     // Per-frame pipeline timing. Keyed by frame index (matches DuplexEncodeReq::index).
@@ -361,63 +471,63 @@ struct omni_context {
     // Shared across LLM, TTS and caller threads; must be atomic.
     std::atomic<bool> speek_done{true};
     
-    // 预热标志：第一轮对话视为预热（例如音色克隆参考音频），完成后设为 true
+
     std::atomic<bool> warmup_done{false};
     
-    // ==================== 双工模式状态 ====================
-    // 当前轮次是否已结束（用于决策是否允许切换到 listen 状态）
+
+
     // Python: self.current_turn_ended
     bool current_turn_ended = true;
     
-    // 打断事件标志
-    // break_event: 打断当前生成，但保持会话活跃（用于双工模式的用户打断）
-    //              打断后可继续调用 prefill/decode
+
+
+
     std::atomic<bool> break_event{false};
     
-    // session_stop_event: 终止整个会话（预留，目前未使用）
-    //                     用于彻底关闭当前会话，需要重新 omni_init
+
+
     std::atomic<bool> session_stop_event{false};
     
-    // 🔧 [双工模式] 记录当前 decode 是否以 <|listen|> 结束
-    // 如果是，则不清理 KV cache，让下一个音频片段可以累积上下文
+
+
     std::atomic<bool> ended_with_listen{false};
     
-    // [滑窗专用] 记录最近一次 decode 结果是 LISTEN 还是 SPEAK
-    // 与 ended_with_listen 不同：不在 stream_decode 开头重置，
-    // 只由 decode 的实际输出驱动（LISTEN→true, SPEAK→false）
+
+
+
     std::atomic<bool> slide_last_was_listen{true};
     
-    // 🔧 [与 Python 对齐] LLM 生成结束标志
-    // 当 LLM 检测到 end token 时设置为 true
-    // TTS 线程检查此标志来决定是否添加 text_eos_embed
+
+
+
     std::atomic<bool> llm_generation_done{false};
     
-    // ==================== 双工模式参数 ====================
-    // 每个 chunk 最大生成 token 数（用于限制单次 speak 长度，便于及时响应打断）
-    // 设置为 0 表示无限制
+
+
+
     int max_new_speak_tokens_per_chunk = 20;
     
-    // listen_prob_scale: 调整 <|listen|> token 的采样概率
-    // 1.0: Python 默认
+
+
     float listen_prob_scale = 1.0f;
 
-    // 会话开局强制 LISTEN 的 chunk 数（与 Python duplex_config.force_listen_count 对齐）
-    // 防止 browser 打开 MediaStreamTrack 时的瞬态噪声 + 强 system prompt 组合
-    // 导致模型在第一 chunk 就 SPEAK 产生"抢答"。
-    // 每次 update_session_config 时重置 force_listen_used=0。
+
+
+
+
     int force_listen_count = 3;
     int force_listen_used  = 0;
 
-    // TTS 采样温度（与 Python TTSSamplingParams.temperature 对齐，默认 0.8）
-    // 通过 /v1/stream/update_session_config 的 "tts_temperature" 字段透传
+
+
     float tts_temperature = 0.8f;
 
-    // 是否启用双工模式
-    // simplex: 单工模式，用户说完后模型回复，回复完用户再说
-    // duplex: 双工模式，模型可以在任意时刻决定听/说切换
+
+
+
     bool duplex_mode = false;
     
-    // 系统 prompt 是否已初始化（防止 stream_prefill index=0 被重复调用导致 prompt 重复）
+
     bool system_prompt_initialized = false;
     
     class AudioInputManager * audio_input_manager = NULL;
@@ -425,23 +535,23 @@ struct omni_context {
     // models path and other configs
     struct common_params * params = NULL;
     
-    // 当前是以「语音通话」还是「视频通话」模式进入的，0 = 语音，1 = 视频；
+
     int media_type = 0;
     int use_tts = false;
     std::string tts_bin_dir = "";
-    std::string ref_audio_path = "";  // 参考音频路径（用于音色克隆）
+    std::string ref_audio_path = "";
     
-    // 🔧 [高清/高刷模式] 
-    // high_image: 高清模式，max_slice_nums 设置为 2，vision 可以看到更多细节
-    // high_refresh: 高刷模式，1秒5帧，第1帧作为主图，后4帧stack合并成一张图
-    //               注意：stack 处理在 Python server 层实现，C++ 只是标记
+
+
+
+
     bool high_image = false;
     bool high_refresh = false;
     
-    // 🔧 [多实例支持] 可配置的输出目录，避免多个服务实例冲突
+
     std::string base_output_dir = "./tools/omni/output";
     
-    // 每次会话，是否清除 kv cache（默认开启自动清理 kv cache）
+
     bool clean_kvcache = true;
     
     std::string omni_voice_clone_prompt = "";
@@ -449,7 +559,7 @@ struct omni_context {
     std::string audio_voice_clone_prompt = "";
     std::string audio_assistant_prompt = "";
     
-    // 语言设置 (用于 prompt 生成)
+
     std::string language = "zh";
 
     // text_mtx protects only the text streaming state consumed by HTTP/WS
@@ -460,7 +570,7 @@ struct omni_context {
     bool text_streaming = false;
     bool text_done_flag = false;
 
-    // llama inference mutex - 保护 ctx_llama 的推理操作
+
     std::mutex llama_mtx;
     
     // TTS weights loaded from GGUF file
@@ -486,7 +596,7 @@ struct omni_context {
     int projector_semantic_input_dim = 0;  // 4096
     int projector_semantic_output_dim = 0;  // 768
     
-    // New ggml-based projector model (精度验证版本)
+
     struct projector_model projector;
     struct tts_condition_graph_model tts_condition_graph;
     
@@ -503,19 +613,20 @@ struct omni_context {
     int tts_condition_length = 0;  // Number of tokens in condition
     int tts_condition_n_embd = 0;  // Embedding dimension (768)
     bool tts_condition_saved = false;  // Whether condition has been saved
+    std::atomic<bool> tts_state_reset_request{false};
     
-    // 🔧 TTS KV cache 累计位置（用于保持跨 chunk 的上下文连续性）
-    // Python TTSStreamingGenerator 使用 text_start_pos 来跟踪位置
+
+
     int tts_n_past_accumulated = 0;
     
-    // 🔧 [关键修复] TTS 已生成的所有 audio tokens（跨 chunk 累积）
-    // Python: self.all_generated_tokens 是类成员变量，跨 chunk 持续累积
-    // 用于：1. RAS 重复检测（需要完整历史）2. 正确判断 audio_bos（只有第一个 token 才是）
+
+
+
     std::vector<llama_token> tts_all_generated_tokens;
     
-    // 🔧 [与 Python 对齐] TTS audio token buffer（跨 text chunk 累积）
-    // Python: self._token_buffer 是类成员变量，用于累积 audio token
-    // 只有满足 chunk_size (25) 才会 yield，不足的保留到下一个 text chunk
+
+
+
     std::vector<int32_t> tts_token_buffer;
     
     // Timestamp for stream_decode start (used for WAV file naming)
@@ -525,50 +636,56 @@ struct omni_context {
     std::unique_ptr<omni::flow::Token2WavSession> token2wav_session;
     bool token2wav_initialized = false;
     std::string token2wav_model_dir;  // Directory containing token2wav GGUF models
+
+    std::vector<float> voice_reanchor_embed;
+    int voice_reanchor_n = 0;
     
-    // 🔧 [Python Token2Wav] 使用 Python stepaudio2 库实现的 Token2Wav
-    // 设置为 true 时使用 Python 实现（精度更高），false 时使用 C++ 实现
-    // macOS 上默认使用 C++ 实现（无 CUDA）
+
+
+
     bool use_python_token2wav = false;
     audio_output_cb_t audio_output_cb = nullptr; // called by T2W threads when a chunk of audio is ready
-    std::string python_t2w_script_dir;  // Python Token2Wav 脚本目录
-    std::string python_t2w_model_dir;   // Python Token2Wav 模型目录
+    // FC: unit index of the audio currently handed to audio_output_cb (T2W thread
+    // writes it immediately before the call; the callback runs synchronously).
+    std::atomic<int> audio_output_unit_index{-1};
+    std::string python_t2w_script_dir;
+    std::string python_t2w_model_dir;
     
-    // Python Token2Wav 服务进程 (通过 popen 启动)
-    FILE* python_t2w_stdin = nullptr;   // 写入命令
-    FILE* python_t2w_stdout = nullptr;  // 读取响应
-    pid_t python_t2w_pid = -1;          // 进程 ID
+
+    FILE* python_t2w_stdin = nullptr;
+    FILE* python_t2w_stdout = nullptr;
+    pid_t python_t2w_pid = -1;
     bool python_t2w_initialized = false;
-    std::string python_t2w_gpu_id;      // GPU ID (如 "0", "1")
+    std::string python_t2w_gpu_id;
     
-    // 🔧 Python T2W 独立 GPU 配置
-    // C++ LLM+TTS 占用约 22GB，Python T2W 占用约 3.3GB
-    // 单卡 24GB 放不下，需要使用独立 GPU
-    // 设置为空字符串表示使用与 C++ 相同的 GPU
-    std::string python_t2w_dedicated_gpu = "";  // 独立 GPU ID，如 "1"
+
+
+
+
+    std::string python_t2w_dedicated_gpu = "";
     
-    // Token2Wav sliding window buffer (跨 chunk 保持状态)
-    // Python 逻辑: buffer 初始填充 3 个静音 token (4218)
-    // 每次取 28 个 tokens (25 main + 3 lookahead)，处理后移动 25 个，保留 3 个重叠
+
+
+
     std::vector<int32_t> token2wav_buffer;
-    int token2wav_wav_idx = 0;  // 输出 WAV 文件计数器
+    int token2wav_wav_idx = 0;
     std::atomic<int> wav_turn_base{0};  // +1000 per turn to separate WAV files
     
-    // 🔧 [单工模式] 当前轮次索引（用于创建 round_000、round_001 等子目录）
+
     std::atomic<int> simplex_round_idx{0};
     
-    // ==================== 特殊 Token ID ====================
-    // 在 omni_init 时从词表查找并缓存
-    llama_token special_token_speak = -1;        // <|speak|>: 模型开始说话
-    llama_token special_token_listen = -1;       // <|listen|>: 模型开始听（双工）
-    llama_token special_token_chunk_eos = -1;    // <|chunk_eos|>: 语义 chunk 结束
-    llama_token special_token_chunk_tts_eos = -1;// <|chunk_tts_eos|>: TTS chunk 结束
-    llama_token special_token_turn_eos = -1;     // <|turn_eos|>: 轮次结束
-    llama_token special_token_tts_eos = -1;      // <|tts_eos|>: 旧版 TTS 结束
-    llama_token special_token_eos = -1;          // </s>: 序列结束
-    llama_token tts_bos_token_id = -1;           // <|tts_bos|>: TTS 开始（用于双工强制继续说话）
-    llama_token special_token_unit_end = -1;     // </unit>: unit 结束标记（双工 chunk 边界）
-    llama_token special_token_tts_pad = -1;      // <|tts_pad|>: TTS 填充（双工模式下禁止采样）
+
+
+    llama_token special_token_speak = -1;
+    llama_token special_token_listen = -1;
+    llama_token special_token_chunk_eos = -1;
+    llama_token special_token_chunk_tts_eos = -1;
+    llama_token special_token_turn_eos = -1;
+    llama_token special_token_tts_eos = -1;
+    llama_token special_token_eos = -1;
+    llama_token tts_bos_token_id = -1;
+    llama_token special_token_unit_end = -1;
+    llama_token special_token_tts_pad = -1;
 
     // Duplex slot protocol state.
     bool duplex_slot_protocol = false;
@@ -583,6 +700,77 @@ struct omni_context {
     // Duplex decoder state.
     std::vector<llama_token> duplex_generated_tokens;
     std::mt19937 duplex_rng{42};
+    // tokens/text generated by the last O5 duplex unit (empty for listen units); folded into its UnitEntry
+    std::vector<llama_token> duplex_unit_gen_tokens;
+    std::string duplex_unit_gen_text;
+
+    // context / kv_surgery window layout: [prefix][previous][suffix][units...]
+    int ctx_prefix_len = 0;
+    std::vector<llama_token> ctx_suffix_tokens;
+    std::vector<llama_token> ctx_previous_tokens;
+    std::string ctx_previous_text;
+    bool ctx_has_previous = false;
+    // kv_surgery: KV length of the previous block (spliced gen tokens only; marker is
+    // text-side bookkeeping). Python _previous_content_length.
+    int ctx_previous_content_length = 0;
+    // kv_surgery: cache length when mark_generation_end was last called (-1 = none).
+    int pending_gen_end_cache_len = -1;
+    // kv_surgery canvas feed track (Python _canvas_feeds / _canvas_prefix_pos).
+    // Per-token T/H/W; after surgery _canvas_reemit_tail rebuilds the tail and
+    // realigns full-attn keys (IMROPE section-wise) when coordinates move.
+    std::vector<OmniCanvasFeed> canvas_feeds;
+    int canvas_prefix_pos = -1;   // stream cursor after prefix; -1 = unset
+    int canvas_stream_pos = 0;    // Python _canvas_positions.pos
+    bool canvas_track_enabled = false;
+
+    // ==================== O5 FC (function call) ====================
+    bool fc_mode = false;
+    bool fc_constrained_decoding = true;
+    bool fc_greedy = true;
+    bool fc_generate_audio = true;
+
+    omni::fc::TokenIdTable fc_token_ids = omni::fc::empty_token_ids();
+    std::vector<int32_t> fc_control_ids;
+
+    struct FcSystemSegment {
+        bool audio = false;
+        std::string text;
+        std::string audio_path;
+    };
+    std::vector<FcSystemSegment> fc_system_segments;
+    std::string fc_system_tools_block;
+    omni::fc::FcToolSchemas fc_tool_schemas;
+    omni::fc::FcBudgetSchedule fc_budget;
+
+    std::unique_ptr<omni::fc::FcFsm> fc_fsm;
+    std::unique_ptr<omni::fc::FsmTokenFeeder> fc_feeder;
+    std::unique_ptr<omni::fc::FcToolCallManager> fc_tool_calls;
+    std::vector<int32_t> fc_history;
+
+    std::mutex fc_state_mtx;
+    std::map<std::string, std::string> fc_internal_to_public;  // fc_call_* -> tc_*
+    std::map<std::string, std::string> fc_public_to_internal;
+    uint64_t fc_public_id_seq = 0;
+
+    int fc_unit_index = 0;
+    // n_past at the end of this unit's prefill; used to fold the unit's decode
+    // tokens into unit_history for kv_surgery bookkeeping.
+    int fc_unit_decode_start_pos = 0;
+    std::string fc_current_input_id;
+    bool fc_unit_speaking = false;
+    std::vector<omni::fc::FcProcessedToolEvent> fc_unit_tool_events;
+    std::vector<std::string> fc_unit_standalone_event_ids;
+
+    using FcBlock = omni::fc::NonSpokenStream;
+    FcBlock fc_ns_block = FcBlock::None;
+    std::string fc_ns_think_text;
+    std::string fc_ns_tool_wire;
+    std::string fc_ns_tool_public_id;
+    std::string fc_ns_utf8_pending;
+    std::atomic<bool> fc_non_spoken_slot_open{false};
+    std::string fc_protocol_error;
+
+    omni::fc::FcOutputEventCb fc_event_cb;
 };
 
 //
@@ -605,7 +793,8 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
                                 bool duplex_mode = false,
                                 llama_model * existing_model = nullptr, llama_context * existing_ctx = nullptr,
                                 const std::string & base_output_dir = "./tools/omni/output",
-                                omni::OmniVersion version_request = omni::OmniVersion::Auto);
+                                omni::OmniVersion version_request = omni::OmniVersion::Auto,
+                                bool fc_mode = false);
 
 // Request the existing cooperative break and wake the TTS/T2W workers.
 void omni_abort_audio(struct omni_context * ctx_omni);
@@ -618,80 +807,112 @@ void omni_prepare_for_reuse(struct omni_context * ctx_omni);
 // Vision encoder warmup — call once after omni_init to pre-load models (CoreML/ANE, TRT)
 void omni_warmup_vision(struct omni_context * ctx_omni);
 
-// 检查 TTS 和 T2W 队列是否都为空
+
 bool omni_tts_queues_empty(struct omni_context * ctx_omni);
 
-// 停止所有线程（在 join 之前调用）
+
 void omni_stop_threads(struct omni_context * ctx_omni);
 
 bool stream_prefill(struct omni_context * ctx_omni,
                             std::string aud_fname,
                             std::string img_fname = "",
                             int index = 0,
-                            int max_slice_nums = -1,  // -1 表示使用全局设置，>=1 表示本次 prefill 的 slice 数量
-                            std::string text = "");   // 用户文本片段：与 audio/image 同为一种 modality，
-                                                     // 在 index>=1 的用户输入阶段插入到当前 user turn 中。
-                                                     // 不会自动包裹任何 role/special token —— 调用方完全控制其字面值。
+                            int max_slice_nums = -1,
+                            std::string text = "");
+
+
 
 bool stream_decode(struct omni_context * ctx_omni,
                         std::string debug_dir,
-                        int round_idx = -1);  // round_idx: 由调用方指定的轮次索引，-1 表示使用内部计数
+                        int round_idx = -1);
+
+bool stream_decode_non_spoken(struct omni_context * ctx_omni,
+                              std::string debug_dir = "",
+                              int round_idx = -1);
 
 // ============================================================================
-// 高层 Duplex Session API（推荐外部调用方使用）
+// ============================================================================
+
+//   constrained     : true = constrained_decoding，false = raise_protocol_error
+bool omni_fc_setup_session(struct omni_context * ctx_omni,
+                           const std::string & tools_json,
+                           const std::vector<omni_context::FcSystemSegment> & segments,
+                           bool generate_audio,
+                           bool constrained,
+                           bool greedy,
+                           std::string & error);
+
+bool omni_fc_queue_tool_result(struct omni_context * ctx_omni,
+                               const std::string & tool_call_id,
+                               const std::string & content,
+                               std::string & error);
+void omni_fc_queue_standalone_event(struct omni_context * ctx_omni,
+                                    const std::string & content,
+                                    const std::string & event_id = "");
+
+void omni_fc_set_event_callback(struct omni_context * ctx_omni,
+                                omni::fc::FcOutputEventCb cb);
+void omni_fc_set_input_id(struct omni_context * ctx_omni, const std::string & input_id);
+bool omni_fc_enabled(const struct omni_context * ctx_omni);
+const std::string & omni_fc_protocol_error(const struct omni_context * ctx_omni);
+
+void omni_fc_reset_session(struct omni_context * ctx_omni);
+
+// ============================================================================
+
 //
-// 设计目标：
-//   把"prefill 提前 submit + decode 等待 LLM 完成"的 producer/consumer 调度
-//   完全收纳到 omni 内部。调用方按业务节奏（例如每秒一次）调 push_frame，
-//   通过 wait_next_frame 取本帧的决策与文本。test/server/cli 都可以用同一套接口。
+
+
+
+
 //
-// 与底层 stream_prefill/stream_decode 的关系：
-//   - omni_duplex_session_begin    内部调一次 stream_prefill(index=0)，初始化
-//                                  system prompt + voice clone + 启动 duplex pipeline。
-//   - omni_duplex_push_frame       通过 prefill_worker 调 stream_prefill(index>0)。
-//   - 内部 decode_worker           每提交一帧 prefill 就触发一次 stream_decode，
-//                                  保持 1:1 顺序（与 duplex_llm_thread_func 配合）。
-//   - omni_duplex_wait_next_frame  按 push 顺序拿出本帧的 LLM 决策与文本。
+
+
+
+
+
+
+
 //
-// 仅在 duplex_mode=true && async=true 下可用；非 duplex 模式请直接使用 stream_*。
+
 // ============================================================================
 
 struct OmniDuplexFrame {
-    std::string aud_fname;          // 该帧音频文件路径，空字符串表示无音频
-    std::string img_fname;          // 该帧图片文件路径，空字符串表示无图片
-    int max_slice_nums = -1;        // 与 stream_prefill 同义；-1 表示用全局
-    int64_t user_seq = 0;           // 调用方自定义序号，原样回传到 result
+    std::string aud_fname;
+    std::string img_fname;
+    int max_slice_nums = -1;
+    int64_t user_seq = 0;
 
     // Direct PCM input (mono float); overrides aud_fname.
     std::shared_ptr<std::vector<float>> pcm;
 };
 
 struct OmniDuplexFrameResult {
-    int64_t  user_seq = 0;          // 与 OmniDuplexFrame.user_seq 一致
-    int64_t  frame_id = -1;         // 内部分配的递增 id（1, 2, 3, ...）
-    bool     ok = false;            // false = prefill 或 decode 失败
+    int64_t  user_seq = 0;
+    int64_t  frame_id = -1;
+    bool     ok = false;
     bool     is_speak = false;      // false = LISTEN，true = SPEAK
-    std::string text;               // 该帧 SPEAK 时生成的文本片段（已剔除控制 token）
-    int      n_past_after = 0;      // 帧处理完成时的 ctx_llama n_past（调试用）
-    double   ms_prefill_submit = 0; // push_frame → prefill_worker 完成提交（不等编码）
+    std::string text;
+    int      n_past_after = 0;
+    double   ms_prefill_submit = 0;
     double   ms_encode = 0;         // VPM+APM encoding wall time (encoder thread)
     double   ms_prefill = 0;        // LLM prefill time (llm thread, prefill → KV cache)
-    double   ms_decode = 0;         // decode_worker 内部 stream_decode 阻塞时长
-    double   ms_total = 0;          // push_frame → 本帧 result 出队的端到端 wall time
+    double   ms_decode = 0;
+    double   ms_total = 0;
 };
 
-// 启动一次 duplex 会话。
-//   ctx_omni      : 已经 omni_init() + ctx_omni->async = true + duplex_mode = true 的上下文
-//   voice_audio   : 用作 voice clone reference 的音频文件路径，可空
-//   debug_dir     : 每帧 audio chunk 输出目录（沿用 stream_decode 的语义）
-// 失败原因通常是 omni_init 未完成、duplex_mode/async 没开、或 voice_audio prefill 出错。
+
+
+
+
+
 bool omni_duplex_session_begin(struct omni_context * ctx_omni,
                                const std::string & voice_audio,
                                const std::string & debug_dir = "./");
 
-// 提交一帧到 duplex pipeline。立即返回，不等 LLM 完成。
-// 返回值：>=1 表示分配的 frame_id；<0 表示会话未启动或队列异常。
-// 当内部 pending 队列已满时会阻塞直到有空位（避免无界增长）。
+
+
+
 int64_t omni_duplex_push_frame(struct omni_context * ctx_omni,
                                const OmniDuplexFrame & frame);
 
@@ -701,24 +922,24 @@ int64_t omni_duplex_push_pcm(struct omni_context * ctx_omni,
                              int           n_samples,
                              int64_t       user_seq = 0);
 
-// 阻塞拿下一帧的处理结果（按 push 顺序 FIFO）。
-//   timeout_ms < 0 : 无限等待
-//   timeout_ms = 0 : 非阻塞 try_pop
-//   timeout_ms > 0 : 等待至多 N 毫秒
-// 返回 false 表示超时或会话已结束且队列已空。
+
+
+
+
+
 bool omni_duplex_wait_next_frame(struct omni_context * ctx_omni,
                                  OmniDuplexFrameResult * out,
                                  int timeout_ms = -1);
 
-// 结束会话：等所有已 push 但未完成的帧 LLM 完成（drain），停止 worker 线程并释放。
-// TTS / token2wav 后台音频生成线程不在此处停止，由 omni_free 负责。
+
+
 void omni_duplex_session_end(struct omni_context * ctx_omni);
 
-// 阻塞等待 TTS / token2wav 队列彻底空闲（即所有 speak 帧的 audio 文件已写盘）。
-// 返回前会要求队列连续 idle_ms 毫秒为空，避免误判中间瞬态 idle。
-// 仅在 ctx_omni->async && use_tts 时有意义；其他情况立即返回 true。
-//   max_wait_ms : 总超时上限，超时返回 false
-//   idle_ms     : 连续空闲达到该时长才算 drain 成功（默认 3s）
+
+
+
+
+
 bool omni_duplex_drain_tts_audio(struct omni_context * ctx_omni,
                                  int max_wait_ms = 120000,
                                  int idle_ms = 3000);
@@ -730,35 +951,40 @@ bool stop_speek(struct omni_context * ctx_omni);
 
 bool clean_kvcache(struct omni_context * ctx_omni);
 
-// TTS 推理函数声明（用于 test_tts_inference.cpp）
+
 bool load_tts_weights_from_gguf(struct omni_context * ctx_omni, const char * tts_model_path);
 bool prefill_with_emb_tts(struct omni_context* ctx_omni, common_params* params, float* embed, int n_pos, int n_batch, int* n_past_tts);
-// sample_tts_token 参数说明：
-// - all_generated_tokens: 跨 chunk 累积的所有 tokens（用于判断是否是整个过程的第一个 token，即 re-forward condition）
-// - chunk_generated_tokens: 当前 chunk 内已生成的 tokens（用于 repetition penalty，与 Python generate_chunk 对齐）
-// - token_index_in_chunk: 当前 chunk 内的 token 索引（用于判断是否跳过 sampling processors）
-// - force_no_eos: 是否强制阻止 EOS token 被采样（用于 min_new_tokens 逻辑，与 Python generate_chunk 对齐）
+
+
+
+
+
 llama_token sample_tts_token(struct common_sampler * smpl, struct omni_context * ctx_omni, common_params* params, int * n_past_tts, const std::vector<llama_token> * all_generated_tokens = nullptr, const std::vector<llama_token> * chunk_generated_tokens = nullptr, int token_index_in_chunk = 0, bool force_no_eos = false);
 
-// Projector 函数声明（精度验证版本）
+
 bool projector_init(projector_model & model, const std::string & fname, bool use_cuda);
 void projector_free(projector_model & model);
 std::vector<float> projector_forward(projector_model & model, const float * input_data, int n_tokens);
 
-// ==================== 滑动窗口函数声明 (#39) ====================
-// Unit 管理
+
+
 int sliding_window_register_unit_start(struct omni_context * ctx_omni);
 void sliding_window_register_unit_end(struct omni_context * ctx_omni, const std::string & input_type, 
                                       const std::vector<llama_token> & generated_tokens = {}, bool is_listen = false);
 void sliding_window_register_system_prompt(struct omni_context * ctx_omni);
+// kv_surgery: call after the last generated token is fed, before unit trailing tokens.
+void sliding_window_mark_generation_end(struct omni_context * ctx_omni);
 
-// 滑窗执行
+bool omni_o5_window_mode_parse(const std::string & name, O5WindowMode * mode);
+bool omni_o5_window_configure(struct omni_context * ctx_omni, const O5WindowConfig & cfg);
+
+
 bool sliding_window_enforce(struct omni_context * ctx_omni);
 bool sliding_window_drop_tokens_from_cache(struct omni_context * ctx_omni, int length);
 void sliding_window_reset(struct omni_context * ctx_omni);
 
-// ==================== 高清模式函数声明 ====================
-// 设置 vision max_slice_nums 覆盖值，用于高清模式
+
+
 void vision_set_max_slice_nums(struct vision_ctx * ctx_vision, int max_slice_nums);
 
 // benchmark: serial vs batched vision encoding

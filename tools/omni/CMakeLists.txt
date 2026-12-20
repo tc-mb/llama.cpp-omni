@@ -2,6 +2,23 @@
 
 find_package(Threads REQUIRED)
 
+# O5 FC protocol/session library (omni_fc_protocol.h / omni_fc.h), linked by test-fc-protocol.
+add_library(omni_fc_protocol STATIC
+            omni_fc_protocol.cpp
+            omni_fc_protocol.h
+            omni_fc.cpp
+            omni_fc.h
+            )
+target_include_directories(omni_fc_protocol PUBLIC .)
+# Header-only nlohmann/json included in the repo.
+target_include_directories(omni_fc_protocol PRIVATE ${PROJECT_SOURCE_DIR}/vendor)
+target_compile_features   (omni_fc_protocol PUBLIC cxx_std_17)
+# Static library members must be PIC to link into the shared omni library.
+set_target_properties     (omni_fc_protocol PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if (NOT MSVC)
+    target_compile_options(omni_fc_protocol PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
+
 # ---- TensorRT (shared by the HiFi-GAN vocoder and the vision encoder) ----
 option(ENABLE_TRT_VOCODER "Enable TensorRT-accelerated HiFi-GAN vocoder" OFF)
 option(ENABLE_TRT_VISION  "Use TensorRT for the vision encoder" OFF)
@@ -123,7 +140,7 @@ if(ENABLE_TRT_VISION)
     # Help executables linking omni find libnvinfer at link time via rpath-link
     target_link_options(omni INTERFACE "SHELL:LINKER:-rpath-link,${TRT_LIB_DIR}")
 endif()
-target_link_libraries     (omni PUBLIC ggml llama llama-common)
+target_link_libraries     (omni PUBLIC ggml llama llama-common omni_fc_protocol)
 target_link_libraries     (omni PRIVATE Threads::Threads)
 if(ENABLE_COREML)
     target_link_libraries(omni PRIVATE mtmd)
@@ -168,6 +185,8 @@ endif()
 
 set(OMNI_PUBLIC_HEADERS
     ${CMAKE_CURRENT_SOURCE_DIR}/omni.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/omni_fc_protocol.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/omni_fc.h
     )
 
 set_target_properties(omni
@@ -420,3 +439,8 @@ if(ENABLE_TRT_VISION)
     target_link_directories(${TARGET_TRT_COMPARE} PRIVATE ${TRT_LIB_DIR})
     target_compile_features(${TARGET_TRT_COMPARE} PRIVATE cxx_std_17)
 endif()
+
+# O5 FC unit tests.
+# `test-fc-protocol --emit` compares with test/fc_protocol_reference.py.
+add_executable(test-fc-protocol test/test_fc_protocol.cpp)
+target_link_libraries(test-fc-protocol PRIVATE omni_fc_protocol)
