@@ -2277,6 +2277,28 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_MOE_SLOT_BANK"));
     add_opt(common_arg(
+        {"--moe-decode-window"}, "N",
+        "resident expert slots per layer, reused across steps and units "
+        "(default: off; costs N x MoE layers x expert size of RAM)",
+        [](common_params & params, int value) {
+            if (value < 0) {
+                throw std::invalid_argument("moe-decode-window must be >= 0");
+            }
+            params.moe_decode_window = value;
+        }
+    ).set_env("LLAMA_ARG_MOE_DECODE_WINDOW"));
+    add_opt(common_arg(
+        {"--moe-prefill-resident"}, "N",
+        "copy up to N experts per layer from a prefill into that layer's resident window, "
+        "so the next step does not read them again (needs --moe-decode-window; 0 = off)",
+        [](common_params & params, int value) {
+            if (value < 0) {
+                throw std::invalid_argument("moe-prefill-resident must be >= 0");
+            }
+            params.moe_prefill_resident = value;
+        }
+    ).set_env("LLAMA_ARG_MOE_PREFILL_RESIDENT"));
+    add_opt(common_arg(
         {"--moe-predictor"},
         "use the trained expert predictor in the model file for lookahead prefetch, instead of "
         "each block's own router (needs --moe-slot-bank; never changes the output)",

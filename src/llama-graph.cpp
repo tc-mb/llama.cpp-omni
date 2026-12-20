@@ -1435,6 +1435,28 @@ ggml_tensor * llm_graph_context::build_ffn(
     return cur;
 }
 
+static std::vector<std::pair<int16_t, int16_t>> parse_layer_table(const char * env_name) {
+    std::vector<std::pair<int16_t, int16_t>> out;
+    const char * s = std::getenv(env_name);
+    if (!s || !*s) {
+        return out;
+    }
+    const char * p = s;
+    while (*p) {
+        while (*p == ' ' || *p == ',') ++p;
+        if (!*p) break;
+        char * end = nullptr;
+        const long l = strtol(p, &end, 10);
+        if (end == p || *end != ':') break;
+        p = end + 1;
+        const long v = strtol(p, &end, 10);
+        if (end == p) break;
+        p = end;
+        if (l >= 0 && l < 4096 && v > 0 && v < 4096) out.emplace_back((int16_t) l, (int16_t) v);
+    }
+    return out;
+}
+
 int64_t llm_graph_context::moe_n_expert_used(int il, int64_t n_default) const {
     if (cparams.warmup || n_default <= 0) {
         return n_default;
@@ -1450,6 +1472,46 @@ int64_t llm_graph_context::moe_n_expert_used(int il, int64_t n_default) const {
     // Decode and prefill have separate per-layer tables; missing entries fall
     // back to n_default. Single-token steps (or moe_decode_phase) use decode.
     const bool prefill = ubatch.n_tokens > 1 && !moe_decode_phase;
+
+    static const int32_t k_override = []() -> int32_t {
+        const char * s = std::getenv("LLAMA_MOE_PREFILL_TOPK");
+        if (!s || !*s) return 0;
+        const long v = strtol(s, nullptr, 10);
+        return v > 0 ? (int32_t) v : 0;
+    }();
+    if (prefill && k_override > 0) {
+        return std::min<int64_t>(k_override, n_default);
+    }
+
+    // Decode: shared with the lookahead prefetch truncation and the LES2
+    // decode filter (llama-moe-slot.cpp) so all three see the same k.
+    if (!prefill) {
+        return llama_moe_decode_k(hparams, il, (int32_t) n_default);
+    }
+
+    {
+        static const std::vector<std::pair<int16_t, int16_t>> pre_tab = parse_layer_table("LLAMA_MOE_PREFILL_TOPK_LAYERS");
+        static const std::vector<std::pair<int16_t, int16_t>> dec_tab = parse_layer_table("LLAMA_MOE_DECODE_TOPK_LAYERS");
+        const auto & tab = prefill ? pre_tab : dec_tab;
+        for (const auto & kv : tab) {
+            if (kv.first == il) {
+                return std::min<int64_t>(kv.second, n_default);
+            }
+        }
+    }
+
+    if (!prefill) {
+        static const int32_t kd_override = []() -> int32_t {
+            const char * s = std::getenv("LLAMA_MOE_DECODE_TOPK");
+            if (!s || !*s) return 0;
+            const long v = strtol(s, nullptr, 10);
+            return v > 0 ? (int32_t) v : 0;
+        }();
+        if (kd_override > 0) {
+            return std::min<int64_t>(kd_override, n_default);
+        }
+    }
+
     const int32_t n = prefill ? hparams.moe_expert_prun_prefill[il]
                               : hparams.moe_expert_prun[il];
     if (n <= 0) {
@@ -1477,7 +1539,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          ggml_tensor * gate_up_exps,
          ggml_tensor * up_exps_s,
          ggml_tensor * gate_exps_s,
-         ggml_tensor * down_exps_s) const {
+         ggml_tensor * down_exps_s,
+                bool   filter_decode) const {
     return build_moe_ffn(
         cur,
         gate_inp,  /* gate_inp_b  */ nullptr,
@@ -1497,7 +1560,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         /* gate_up_exps_b */ nullptr,
         up_exps_s,
         gate_exps_s,
-        down_exps_s
+        down_exps_s,
+        filter_decode
     );
 }
 
@@ -1524,7 +1588,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          ggml_tensor * gate_up_exps_b,
          ggml_tensor * up_exps_s,
          ggml_tensor * gate_exps_s,
-         ggml_tensor * down_exps_s) const {
+         ggml_tensor * down_exps_s,
+                bool   filter_decode) const {
     const int64_t n_expert_used = moe_n_expert_used(il, n_expert_used_in);
     const int64_t n_embd   = cur->ne[0];
     const int64_t n_tokens = cur->ne[1];
@@ -1616,6 +1681,15 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     cb(selected_experts->src[0], "ffn_moe_argsort", il);
     cb(selected_experts, "ffn_moe_topk", il);
 
+    // LES2 filter mode: keep only true-router experts that were predicted by
+    // the previous layer and are already resident (T ∩ P ∩ R), with a floor of
+    // 2 distinct experts. Runs on the real top-k, before weights are gathered.
+    const bool use_filter = filter_decode && n_tokens == 1 && moe_slots && moe_slots->uses_layer(il);
+    if (use_filter) {
+        selected_experts = moe_slots->build_decode_filter(ctx0, selected_experts, il);
+        cb(selected_experts, "ffn_moe_topk_filtered", il);
+    }
+
     if (arch == LLM_ARCH_GROVEMOE && n_expert != hparams.n_expert) {
         // TODO: Use scalar div instead when/if implemented
         ggml_tensor * f_sel = ggml_cast(ctx0, selected_experts, GGML_TYPE_F32);
@@ -1634,6 +1708,15 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         weights = ggml_soft_max(ctx0, weights); // [n_expert_used, n_tokens]
         weights = ggml_reshape_3d(ctx0, weights, 1, n_expert_used, n_tokens);
         cb(weights, "ffn_moe_weights_softmax", il);
+    }
+
+    if (use_filter) {
+        // Duplicate filler ids share the first expert's weight; zero the
+        // repeats before the normalized sum so it is not counted twice.
+        ggml_tensor * w2 = ggml_reshape_2d(ctx0, weights, n_expert_used, n_tokens);
+        w2 = moe_slots->build_mask_duplicate_weights(ctx0, w2, selected_experts, il);
+        weights = ggml_reshape_3d(ctx0, w2, 1, n_expert_used, n_tokens);
+        cb(weights, "ffn_moe_weights_filtered", il);
     }
 
     if (norm_w) {
@@ -1693,6 +1776,11 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             return 0;
         }
         if (moe_decode_phase) {
+            if (use_filter) {
+                // A2 defers by rank; a duplicate filler ranked into the
+                // deferred tail would read an uninstalled slot. Off for filter.
+                return 0;
+            }
             const int ms = moe_slots->matmul_split();
             return (ms > 0 && (int) n_expert_used > ms) ? (int) n_expert_used - ms : 0;
         }

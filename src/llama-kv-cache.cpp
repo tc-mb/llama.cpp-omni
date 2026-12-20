@@ -1144,6 +1144,238 @@ ggml_type llama_kv_cache::type_v() const {
     return layers[0].v->type;
 }
 
+bool llama_kv_cache::collect_seq_thw(
+        llama_seq_id              seq_id,
+        std::vector<llama_pos> & out_t,
+        std::vector<llama_pos> & out_h,
+        std::vector<llama_pos> & out_w) const {
+    out_t.clear();
+    out_h.clear();
+    out_w.clear();
+    if (seq_id < 0 || (size_t) seq_id >= seq_to_stream.size() || v_cells.empty()) {
+        return false;
+    }
+    const auto & cells = v_cells[seq_to_stream[seq_id]];
+    std::vector<std::pair<llama_pos, uint32_t>> order;
+    for (uint32_t i = 0; i < cells.size(); ++i) {
+        if (!cells.is_empty(i) && cells.seq_has(i, seq_id)) {
+            order.emplace_back(cells.pos_get(i), i);
+        }
+    }
+    // Stable by cell index on equal T so shared-T image tokens keep write order.
+    std::stable_sort(order.begin(), order.end(),
+                     [](const auto & a, const auto & b) {
+                         if (a.first != b.first) return a.first < b.first;
+                         return a.second < b.second;
+                     });
+    out_t.reserve(order.size());
+    out_h.reserve(order.size());
+    out_w.reserve(order.size());
+    for (const auto & pc : order) {
+        out_t.push_back(pc.first);
+        const auto & e = cells.ext_get(pc.second);
+        out_h.push_back(e.y);
+        out_w.push_back(e.x);
+    }
+    return true;
+}
+
+// Build interleaved IMROPE cos/sin cache for one (T,H,W) — matches ggml_mrope_cache_init.
+static void canvas_imrope_cache(
+        llama_pos p_t, llama_pos p_h, llama_pos p_w,
+        int sections[4], int n_rot, float freq_base,
+        float * cache, float sin_sign) {
+    const int sect_dims = sections[0] + sections[1] + sections[2] + sections[3];
+    GGML_ASSERT(sect_dims > 0);
+    GGML_ASSERT(n_rot % 2 == 0);
+
+    const float theta_scale = powf(freq_base, -2.0f / (float) n_rot);
+    float theta_t = (float) p_t;
+    float theta_h = (float) p_h;
+    float theta_w = (float) p_w;
+    float theta_e = 0.0f;
+
+    for (int i0 = 0; i0 < n_rot; i0 += 2) {
+        const int sector = (i0 / 2) % sect_dims;
+        float theta;
+        if (sector % 3 == 1 && sector < 3 * sections[1]) {
+            theta = theta_h;
+        } else if (sector % 3 == 2 && sector < 3 * sections[2]) {
+            theta = theta_w;
+        } else if (sector % 3 == 0 && sector < 3 * sections[0]) {
+            theta = theta_t;
+        } else {
+            theta = theta_e;
+        }
+
+        cache[i0 + 0] = cosf(theta);
+        cache[i0 + 1] = sin_sign * sinf(theta);
+
+        theta_t *= theta_scale;
+        theta_h *= theta_scale;
+        theta_w *= theta_scale;
+        theta_e *= theta_scale;
+    }
+}
+
+// NEOX-style pair rotate used by IMROPE: (x[i], x[i + n_rot/2])
+static void canvas_imrope_apply_neox(float * x, int n_rot, const float * cache) {
+    const int half = n_rot / 2;
+    for (int i0 = 0; i0 < half; ++i0) {
+        const float cos_theta = cache[2 * i0 + 0];
+        const float sin_theta = cache[2 * i0 + 1];
+        const float x0 = x[i0];
+        const float x1 = x[i0 + half];
+        x[i0]        = x0 * cos_theta - x1 * sin_theta;
+        x[i0 + half] = x0 * sin_theta + x1 * cos_theta;
+    }
+}
+
+bool llama_kv_cache::realign_seq_canvas_keys(
+        llama_seq_id                 seq_id,
+        int32_t                     start,
+        const std::vector<llama_pos> & old_t,
+        const std::vector<llama_pos> & old_h,
+        const std::vector<llama_pos> & old_w,
+        const std::vector<llama_pos> & new_t,
+        const std::vector<llama_pos> & new_h,
+        const std::vector<llama_pos> & new_w,
+        const std::vector<int32_t>  * ils) {
+    const size_t S = old_t.size();
+    if (S == 0) {
+        return true;
+    }
+    if (old_h.size() != S || old_w.size() != S ||
+        new_t.size() != S || new_h.size() != S || new_w.size() != S) {
+        LLAMA_LOG_ERROR("%s: T/H/W length mismatch\n", __func__);
+        return false;
+    }
+    if (seq_id < 0 || (size_t) seq_id >= seq_to_stream.size() || v_cells.empty()) {
+        return false;
+    }
+    if (hparams.rope_type != LLAMA_ROPE_TYPE_IMROPE) {
+        LLAMA_LOG_ERROR("%s: only IMROPE is supported (rope_type=%d)\n", __func__, (int) hparams.rope_type);
+        return false;
+    }
+
+    auto & cells = v_cells[seq_to_stream[seq_id]];
+    std::vector<std::pair<llama_pos, uint32_t>> order;
+    for (uint32_t i = 0; i < cells.size(); ++i) {
+        if (!cells.is_empty(i) && cells.seq_has(i, seq_id)) {
+            order.emplace_back(cells.pos_get(i), i);
+        }
+    }
+    std::stable_sort(order.begin(), order.end(),
+                     [](const auto & a, const auto & b) {
+                         if (a.first != b.first) return a.first < b.first;
+                         return a.second < b.second;
+                     });
+
+    if ((size_t) start + S > order.size()) {
+        LLAMA_LOG_ERROR("%s: start(%d)+S(%zu) > cells(%zu)\n", __func__, start, S, order.size());
+        return false;
+    }
+
+    int sections[4] = {
+        hparams.rope_sections[0], hparams.rope_sections[1],
+        hparams.rope_sections[2], hparams.rope_sections[3],
+    };
+    if (!(sections[0] || sections[1] || sections[2] || sections[3])) {
+        LLAMA_LOG_ERROR("%s: rope_sections are empty\n", __func__);
+        return false;
+    }
+
+    const float freq_base = hparams.rope_freq_base_train;
+
+    auto process_layer = [&](const kv_layer & layer) -> bool {
+        const uint32_t il = layer.il;
+        const uint32_t strm = seq_to_stream[seq_id];
+        if (strm >= layer.k_stream.size() || !layer.k_stream[strm]) {
+            return true;
+        }
+        ggml_tensor * k = layer.k_stream[strm];
+        const ggml_type ktype = k->type;
+        if (ktype != GGML_TYPE_F16 && ktype != GGML_TYPE_BF16 && ktype != GGML_TYPE_F32) {
+            LLAMA_LOG_ERROR("%s: unsupported K type %d\n", __func__, (int) ktype);
+            return false;
+        }
+
+        const int64_t n_embd = k->ne[0];
+        const int n_rot = (int) hparams.n_rot(il);
+        const int n_head_kv = (int) hparams.n_head_kv(il);
+        const int n_embd_head = (int) hparams.n_embd_head_k(il);
+        if (n_rot <= 0 || n_rot > n_embd_head || n_embd_head * n_head_kv != n_embd) {
+            LLAMA_LOG_ERROR("%s: bad head geometry il=%u n_rot=%d head=%d embd=%lld\n",
+                            __func__, il, n_rot, n_embd_head, (long long) n_embd);
+            return false;
+        }
+
+        const size_t esize = ggml_type_size(ktype);
+        std::vector<uint8_t> row(k->nb[1]);
+        std::vector<float>   frow((size_t) n_embd);
+        std::vector<float>   cache_old((size_t) n_rot);
+        std::vector<float>   cache_new((size_t) n_rot);
+
+        for (size_t s = 0; s < S; ++s) {
+            const uint32_t cell = order[(size_t) start + s].second;
+            ggml_backend_tensor_get(k, row.data(), (size_t) cell * k->nb[1], (size_t) n_embd * esize);
+            if (ktype == GGML_TYPE_F16) {
+                ggml_fp16_to_fp32_row((const ggml_fp16_t *) row.data(), frow.data(), n_embd);
+            } else if (ktype == GGML_TYPE_BF16) {
+                ggml_bf16_to_fp32_row((const ggml_bf16_t *) row.data(), frow.data(), n_embd);
+            } else {
+                memcpy(frow.data(), row.data(), (size_t) n_embd * sizeof(float));
+            }
+
+            const bool same = old_t[s] == new_t[s] && old_h[s] == new_h[s] && old_w[s] == new_w[s];
+            if (!same) {
+                canvas_imrope_cache(old_t[s], old_h[s], old_w[s], sections, n_rot, freq_base, cache_old.data(), /*sin_sign=*/-1.0f);
+                canvas_imrope_cache(new_t[s], new_h[s], new_w[s], sections, n_rot, freq_base, cache_new.data(), /*sin_sign=*/+1.0f);
+                for (int hd = 0; hd < n_head_kv; ++hd) {
+                    float * head = frow.data() + (size_t) hd * n_embd_head;
+                    canvas_imrope_apply_neox(head, n_rot, cache_old.data());
+                    canvas_imrope_apply_neox(head, n_rot, cache_new.data());
+                }
+            }
+
+            if (ktype == GGML_TYPE_F16) {
+                ggml_fp32_to_fp16_row(frow.data(), (ggml_fp16_t *) row.data(), n_embd);
+            } else if (ktype == GGML_TYPE_BF16) {
+                ggml_fp32_to_bf16_row(frow.data(), (ggml_bf16_t *) row.data(), n_embd);
+            } else {
+                memcpy(row.data(), frow.data(), (size_t) n_embd * sizeof(float));
+            }
+            ggml_backend_tensor_set(k, row.data(), (size_t) cell * k->nb[1], (size_t) n_embd * esize);
+
+            // Update cell metadata once (same for every layer)
+        }
+        return true;
+    };
+
+    // Update positions once, then rewrite keys per layer.
+    for (size_t s = 0; s < S; ++s) {
+        const uint32_t cell = order[(size_t) start + s].second;
+        cells.pos_replace(cell, new_t[s]);
+        cells.ext_set(cell, llama_kv_cell_ext{ /*.x=*/ new_w[s], /*.y=*/ new_h[s] });
+    }
+
+    if (ils && !ils->empty()) {
+        for (int32_t want : *ils) {
+            const kv_layer * layer = nullptr;
+            for (const auto & l : layers) {
+                if ((int32_t) l.il == want) { layer = &l; break; }
+            }
+            if (!layer) continue;
+            if (!process_layer(*layer)) return false;
+        }
+    } else {
+        for (const auto & layer : layers) {
+            if (!process_layer(layer)) return false;
+        }
+    }
+    return true;
+}
+
 uint32_t llama_kv_cache::get_n_kv(const slot_info & sinfo) const {
     uint32_t result = 0;
 

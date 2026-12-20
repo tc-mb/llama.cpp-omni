@@ -37,6 +37,57 @@
 #include <unistd.h>
 #endif
 
+int32_t llama_moe_decode_k(const llama_hparams & hparams, int layer, int32_t n_default) {
+    if (n_default <= 0) {
+        return n_default;
+    }
+    if (layer < 0 || (uint32_t) layer >= hparams.n_layer) {
+        return n_default;
+    }
+    static const std::vector<std::pair<int16_t, int16_t>> tab = []() {
+        std::vector<std::pair<int16_t, int16_t>> out;
+        const char * s = std::getenv("LLAMA_MOE_DECODE_TOPK_LAYERS");
+        if (!s || !*s) {
+            return out;
+        }
+        const char * p = s;
+        while (*p) {
+            while (*p == ' ' || *p == ',') ++p;
+            if (!*p) break;
+            char * end = nullptr;
+            const long l = std::strtol(p, &end, 10);
+            if (end == p || *end != ':') break;
+            p = end + 1;
+            const long v = std::strtol(p, &end, 10);
+            if (end == p) break;
+            p = end;
+            if (l >= 0 && l < 4096 && v > 0 && v < 4096) {
+                out.emplace_back((int16_t) l, (int16_t) v);
+            }
+        }
+        return out;
+    }();
+    for (const auto & kv : tab) {
+        if (kv.first == layer) {
+            return std::min<int32_t>(kv.second, n_default);
+        }
+    }
+    static const int32_t kd_override = []() -> int32_t {
+        const char * s = std::getenv("LLAMA_MOE_DECODE_TOPK");
+        if (!s || !*s) return 0;
+        const long v = std::strtol(s, nullptr, 10);
+        return v > 0 ? (int32_t) v : 0;
+    }();
+    if (kd_override > 0) {
+        return std::min<int32_t>(kd_override, n_default);
+    }
+    const int32_t n = hparams.moe_expert_prun[(size_t) layer];
+    if (n <= 0) {
+        return n_default;
+    }
+    return std::min<int32_t>(n, n_default);
+}
+
 namespace {
 // Parallel pread threads per layer wave.
 //
@@ -684,6 +735,8 @@ struct llama_moe_slot_runtime::impl {
         /// 见 llama_model::moe_layer_windows()：热层给大、冷层给小。
         /// window_start 恒为 0（每层有自己的 decode 张量，slot 空间就是 [0, width)）。
         int32_t window_width = 0;
+        int32_t dec_slot_base = -2;
+        int32_t dec_width = 0;
         size_t pack_base = 0;
         size_t pack_bytes = 0;
         size_t pack_stride = 0;
@@ -701,6 +754,9 @@ struct llama_moe_slot_runtime::impl {
         std::string dec_pack_path;
         std::vector<binding> dec_bindings;
         std::vector<size_t> dec_pack_order;
+
+        ///
+        std::vector<uint8_t> promoted;
 
         /// 预读成功发布进本窗口的次数（诊断用；与 n_hits 的区别是后者统计的是
         /// 主路径命中，这里统计 worker 的产出）。
@@ -724,6 +780,7 @@ struct llama_moe_slot_runtime::impl {
 
     struct install_timing {
         int n = 0;
+        int n_win = 0;   // copied from decode window, no disk read
         int n_th = 0;
         bool pack = false;
         int64_t wall_ns = 0;
@@ -749,12 +806,20 @@ struct llama_moe_slot_runtime::impl {
         int n_layers = 0;
         int unique_sum = 0;
         int miss_sum = 0;
+        int win_sum = 0;   // experts copied from decode window this ubatch
         int n_th = 0;
         int pack_layers = 0;
         int64_t wall_ns = 0;
         int64_t pread_sum_ns = 0;
         size_t bytes = 0;
         run_stats runs;
+        // LES2 filter diagnostics (decode only)
+        int filter_calls = 0;
+        int filter_pred_sum = 0;
+        int filter_hit_sum = 0;
+        int filter_fb_sum = 0;
+        int filter_used_sum = 0;
+        int filter_k_sum = 0;
     };
 
     struct io_stats {
@@ -767,6 +832,9 @@ struct llama_moe_slot_runtime::impl {
     /// 用途是**零 I/O 成本**地改进淘汰：预测会用的条目不该被换出去。
     std::vector<std::vector<int32_t>> predicted;
     std::mutex pred_mtx;
+    // Reused scratch for the LES2 decode filter (main thread only).
+    std::vector<uint8_t> filter_pred_flag;
+    std::vector<uint8_t> filter_chosen;
 
     // 整个进程的完整 I/O 计量（主路径 + 预读），见 readv_span。
     std::atomic<uint64_t> io_bytes_all{0};
@@ -786,6 +854,7 @@ struct llama_moe_slot_runtime::impl {
     // 诊断：逐层 miss 累计（只统计 decode 步）。用来判断「每层均匀 1.x 个」还是
     // 「少数层很多」—— 前者意味着 40 次串行等待，后者只需解决几层。
     std::vector<uint64_t> miss_per_layer;
+    std::vector<uint64_t> prefill_bytes_per_layer;
     /// miss 在 selected_experts（按分数降序）里的**位置**直方图。
     /// 用来判断能否用「固定尾部预留」代替排序：
     /// 若 miss 集中在末尾几位，就把末尾几位划成第二组，求和顺序不变（可保逐字节一致）。
@@ -811,6 +880,9 @@ struct llama_moe_slot_runtime::impl {
     uint64_t last_pred_read = 0;
     uint64_t last_pf_hits = 0;
     uint64_t last_pf_pub = 0;
+    uint64_t pf_unique = 0;
+    uint64_t pf_disk = 0;
+    uint64_t pf_win = 0;
 
     explicit impl(const llama_model & model) :
         model(model),
@@ -820,6 +892,7 @@ struct llama_moe_slot_runtime::impl {
         predicted(model.layers.size()),
         deferred(model.layers.size()),
         miss_per_layer(model.layers.size(), 0),
+        prefill_bytes_per_layer(model.layers.size(), 0),
         userdata(model.layers.size()) {
         for (size_t il = 0; il < model.layers.size(); ++il) {
             auto & state = layers[il];
@@ -844,6 +917,7 @@ struct llama_moe_slot_runtime::impl {
             state.slot_to_expert.assign(n_slots, kSlotFree);
             state.expert_to_slot.assign(n_expert, kSlotFree);
             state.slot_age.assign(n_slots, 0);
+            state.promoted.assign(n_slots, 0);
             // window_start 不在这里算 —— decode_window 要到 resolve_decode_window()
             // 才确定，此处还是 0。在那边统一赋值，否则所有层会共用窗口起点 [0, W)，
             // 层间互相覆盖（曾经的实际 bug）。
@@ -962,6 +1036,27 @@ struct llama_moe_slot_runtime::impl {
                     fail = format("layer %zu has no decode tensors", il);
                 }
                 if (fail.empty()) {
+                    state.dec_slot_base = -1;
+                    state.dec_width = 0;
+                    for (const auto & nb : state.dec_bindings) {
+                        if (!nb.tensor || !nb.tensor->view_src || nb.entry->bytes_per_expert == 0) {
+                            state.dec_slot_base = -2;
+                            break;
+                        }
+                        const int32_t sb = (int32_t) (nb.tensor->view_offs / nb.entry->bytes_per_expert);
+                        if (state.dec_slot_base == -1) {
+                            state.dec_slot_base = sb;
+                        } else if (state.dec_slot_base != sb) {
+                            state.dec_slot_base = -2;
+                            break;
+                        }
+                        const int32_t dw = (int32_t) nb.tensor->ne[2];
+                        if (state.dec_width == 0) {
+                            state.dec_width = dw;
+                        } else if (state.dec_width != dw) {
+                            state.dec_width = -1;
+                        }
+                    }
                     finalize_pack(state.dec_bindings, state.dec_pack_order, state.dec_pack_ok,
                                   state.dec_pack_base, state.dec_pack_stride, state.dec_pack_path);
                     state.same_window_pack = state.pack_ok && state.dec_pack_ok &&
@@ -992,6 +1087,33 @@ struct llama_moe_slot_runtime::impl {
             } else {
                 moe_log("decode-cache: %d 层绑定 decode 张量（基础 cache %d + prefetch %d slot，pack %d/%d）",
                         n_dec, (int) decode_window, (int) prefetch_slots, n_dec_pack_ok, n_dec);
+            }
+        }
+        zero_copy_prefill = [] {
+            const char * z = std::getenv("OMNI_P_ZEROCOPY");
+            return z && *z && *z != '0';
+        }();
+        if (zero_copy_prefill) {
+            int ok = 0;
+            for (const auto & st : layers) {
+                if (!st.enabled || st.dec_slot_base < 0 || st.dec_width <= 0) {
+                    continue;
+                }
+                bool addr_ok = st.dec_slot_base >= n_slots;
+                for (const auto & b : st.bindings) {
+                    if (!b.tensor || st.dec_slot_base + st.dec_width > (int32_t) b.tensor->ne[2]) {
+                        addr_ok = false;
+                        break;
+                    }
+                }
+                if (addr_ok) {
+                    ++ok;
+                }
+            }
+            moe_log("prefill-zero-copy: %s (%d/%zu layers reference decode window slots, bank=%d)",
+                    ok > 0 ? "on" : "unavailable", ok, layers.size(), (int) n_slots);
+            if (ok == 0) {
+                zero_copy_prefill = false;
             }
         }
         sweep_init();
@@ -1032,7 +1154,17 @@ struct llama_moe_slot_runtime::impl {
     /// 保留 `kSlotPending`：那是预读 worker 已认领、正在写的 slot。正常路径上
     /// 清空只发生在 prefill→decode 边界（那时没有 worker 在飞），但保留判断更安全
     /// —— 否则会把 worker 的位置标成空闲，主路径分配过去就撞车了。
-    static void clear_layer_cache(layer_state & st) {
+    ///
+    static void clear_layer_cache(layer_state & st, bool keep_promoted = false) {
+        std::vector<std::pair<int32_t, int32_t>> keep;
+        if (keep_promoted) {
+            for (size_t slot = 0; slot < st.slot_to_expert.size(); ++slot) {
+                const int32_t resident = st.slot_to_expert[slot];
+                if (resident >= 0 && slot < st.promoted.size() && st.promoted[slot]) {
+                    keep.emplace_back(resident, (int32_t) slot);
+                }
+            }
+        }
         for (auto & e : st.slot_to_expert) {
             if (e != kSlotPending) {
                 e = kSlotFree;
@@ -1040,6 +1172,10 @@ struct llama_moe_slot_runtime::impl {
         }
         // expert_to_slot 不能整体清：pending 的专家此时还没登记，所以直接全清是安全的。
         std::fill(st.expert_to_slot.begin(), st.expert_to_slot.end(), kSlotFree);
+        for (const auto & p : keep) {
+            st.slot_to_expert[(size_t) p.second] = p.first;
+            st.expert_to_slot[(size_t) p.first]  = p.second;
+        }
     }
 
     /// 预读：把一个预测专家读进**目标层自己的窗口**，与缓存共用同一片 slot 池。
@@ -1061,6 +1197,10 @@ struct llama_moe_slot_runtime::impl {
     ///   false → 在**预读区**里挑（预读用；统一模式下就是整层窗口）
     ///
     /// 返回 -1 = 该专家已在窗口里，或无处可放。
+    static bool is_promoted_slot(const layer_state & st, int32_t slot) {
+        return slot >= 0 && (size_t) slot < st.promoted.size() && st.promoted[(size_t) slot];
+    }
+
     int32_t claim_slot_in_window(layer_state & st, int32_t expert, bool cache_only,
                                  const std::vector<int32_t> * keep = nullptr) {
         if (decode_window <= 0 || expert < 0 || expert >= n_expert) {
@@ -1095,6 +1235,9 @@ struct llama_moe_slot_runtime::impl {
                 if (keep && std::find(keep->begin(), keep->end(), resident) != keep->end()) {
                     continue;
                 }
+                if (is_promoted_slot(st, cand)) {
+                    continue;
+                }
                 if (st.slot_age[(size_t) cand] < oldest) {
                     oldest = st.slot_age[(size_t) cand];
                     slot = cand;
@@ -1109,6 +1252,9 @@ struct llama_moe_slot_runtime::impl {
             st.expert_to_slot[(size_t) evicted] = kSlotFree;
         }
         st.slot_to_expert[(size_t) slot] = kSlotPending;   // 认领，内容尚未写入
+        if ((size_t) slot < st.promoted.size()) {
+            st.promoted[(size_t) slot] = 0;                // no longer promoted
+        }
         return slot;
     }
 
@@ -1299,6 +1445,114 @@ struct llama_moe_slot_runtime::impl {
         }
     }
 
+    ///
+    ///
+    ///
+    void promote_prefill_to_window(int layer, const std::vector<int32_t> & experts,
+                                   const std::vector<int32_t> & slots) {
+        if (promote_budget <= 0) {
+            return;
+        }
+        auto & st = layers[(size_t) layer];
+        if (!st.enabled || !st.same_window_pack || st.ranked_experts.empty()) {
+            return;
+        }
+        const int32_t usable = prefetch_unified ? st.window_width : st.window_width - prefetch_slots;
+        if (usable <= 0) {
+            return;
+        }
+
+        std::vector<char> used_now((size_t) n_expert, 0);
+        for (int32_t e : experts) {
+            if (e >= 0 && e < n_expert) {
+                used_now[(size_t) e] = 1;
+            }
+        }
+        auto slot_of = [&](int32_t e) {
+            const int32_t slot = st.expert_to_slot[(size_t) e];
+            return (slot >= 0 && slot < usable && st.slot_to_expert[(size_t) slot] == e) ? slot : -1;
+        };
+
+        int32_t budget = promote_budget;
+        int32_t moved = 0;
+        size_t bytes = 0;
+        for (int32_t e : st.ranked_experts) {
+            if (budget <= 0) {
+                break;
+            }
+            if (e < 0 || e >= n_expert) {
+                continue;
+            }
+            const int32_t already = slot_of(e);
+            if (already >= 0) {
+                st.promoted[(size_t) already] = 1;
+                --budget;
+                continue;
+            }
+            int32_t src = -1;
+            for (size_t i = 0; i < experts.size(); ++i) {
+                if (experts[(size_t) i] == e) {
+                    src = slots[i];
+                    break;
+                }
+            }
+            if (src < 0) {
+                continue;
+            }
+            if (!promote_src_any && src < usable) {
+                continue;
+            }
+            int32_t dst = -1;
+            for (int32_t s = 0; s < usable; ++s) {
+                if (st.slot_to_expert[(size_t) s] == kSlotFree) {
+                    dst = s;
+                    break;
+                }
+            }
+            if (dst < 0) {
+                uint64_t oldest = UINT64_MAX;
+                for (int32_t s = 0; s < usable; ++s) {
+                    const int32_t resident = st.slot_to_expert[(size_t) s];
+                    if (resident == kSlotPending) {
+                        continue;               // prefetch worker is writing
+                    }
+                    if (resident >= 0 && used_now[(size_t) resident]) {
+                        continue;               // needed this frame
+                    }
+                    if (st.slot_age[(size_t) s] < oldest) {
+                        oldest = st.slot_age[(size_t) s];
+                        dst = s;
+                    }
+                }
+            }
+            if (dst < 0) {
+                break;                          // no evictable slot in window
+            }
+            const int32_t evicted = st.slot_to_expert[(size_t) dst];
+            if (evicted >= 0) {
+                st.expert_to_slot[(size_t) evicted] = kSlotFree;
+            }
+            for (size_t k = 0; k < st.pack_order.size() && k < st.dec_pack_order.size(); ++k) {
+                const binding & d = st.dec_bindings[st.dec_pack_order[k]];
+                const binding & s = st.bindings[st.pack_order[k]];
+                const size_t nb = (size_t) d.entry->bytes_per_expert;
+                std::memcpy((uint8_t *) d.tensor->data + (size_t) dst * nb,
+                            (const uint8_t *) s.tensor->data + (size_t) src * nb, nb);
+                bytes += nb;
+            }
+            st.slot_to_expert[(size_t) dst] = e;
+            st.expert_to_slot[(size_t) e] = dst;
+            st.slot_age[(size_t) dst] = ++st.age;
+            st.promoted[(size_t) dst] = 1;
+            ++moved;
+            --budget;
+        }
+        if (moved > 0) {
+            promote_moved.fetch_add((uint64_t) moved, std::memory_order_relaxed);
+            promote_bytes.fetch_add(bytes, std::memory_order_relaxed);
+        }
+    }
+
     /// 公开入口（`llama_moe_prewarm_experts`）：把静态表读进各层 decode 窗口并登记映射。
     /// 在 prefill 之前、空闲期调用（App：mmproj 卸载后）。调用期间不得有 decode 在飞。
     void prewarm_experts() {
@@ -1308,28 +1562,58 @@ struct llama_moe_slot_runtime::impl {
         prewarm_windows(-1);   // -1 = 不持任何层锁，全部自取
     }
 
+    ///
+    bool windows_disjoint_from_bank() const {
+        struct range { uintptr_t lo, hi; };
+        std::vector<range> bank;
+        std::vector<range> win;
+        auto add = [](std::vector<range> & v, const binding & b, int32_t slots) {
+            if (!b.tensor || !b.tensor->data || b.entry->bytes_per_expert == 0 || slots <= 0) {
+                return;
+            }
+            const uintptr_t lo = (uintptr_t) b.tensor->data;
+            v.push_back({ lo, lo + (uintptr_t) b.entry->bytes_per_expert * (uintptr_t) slots });
+        };
+        for (const auto & st : layers) {
+            if (!st.enabled) {
+                continue;
+            }
+            for (const auto & b : st.bindings) {
+                add(bank, b, n_slots);
+            }
+            for (const auto & b : st.dec_bindings) {
+                add(win, b, st.window_width);
+            }
+        }
+        for (const auto & a : bank) {
+            for (const auto & b : win) {
+                if (a.lo < b.hi && b.lo < a.hi) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     /// 决定 decode 缓存的窗口宽度，并把结果打出来。
     ///
     /// 为什么 prefill 用不了窗口：实测 prefill 一层要用 105~215 个专家（`unique/l`），
     /// 而窗口只有 bank/40 个 slot，根本装不下。所以 prefill 必须保持「整块 bank + 逐层清空」，
     /// decode 才切窗口 —— 两者是天然分离的阶段，在 `process()` 里按 `n_tokens == 1` 切换。
+    ///
     void resolve_decode_window() {
-        const char * s = std::getenv("LLAMA_MOE_DECODE_WINDOW");
-        if (!s || !*s) {
-            moe_log("decode-cache: off（设 LLAMA_MOE_DECODE_WINDOW 开启，留空=按 bank 自动取最大）");
-            return;
-        }
-        if (!shared_bank) {
-            moe_log("decode-cache: off（仅共享 bank 模式支持按层窗口）");
-            return;
-        }
         // 窗口宽度以**模型侧**为唯一来源（`moe_decode_window()`）。
         // 模型加载时按它建了张量布局，运行时若自己另算一遍就会对不上 ——
         // 而且旧的上限（bank / 层数）属于共享张量方案，现在不再成立：
         // 每层有自己的张量，c 只受 RAM 和 ne[2] <= 1024 约束。
+        //
         const int32_t want = model.moe_decode_window();
         if (want < 1) {
-            moe_log("decode-cache: off（模型侧未开启窗口）");
+            moe_log("decode-cache: off (--moe-decode-window / LLAMA_MOE_DECODE_WINDOW not set)");
+            return;
+        }
+        if (!shared_bank) {
+            moe_log("decode-cache: off (per-layer window requires shared bank)");
             return;
         }
         decode_window = want;
@@ -1373,6 +1657,7 @@ struct llama_moe_slot_runtime::impl {
                 if ((size_t) w > st.slot_to_expert.size()) {
                     st.slot_to_expert.resize((size_t) w, kSlotFree);
                     st.slot_age.resize((size_t) w, 0);
+                    st.promoted.resize((size_t) w, 0);
                 }
                 if (moe_index < 6) {
                     dist += format("%zu:%d ", moe_index, (int) w);
@@ -1441,6 +1726,25 @@ struct llama_moe_slot_runtime::impl {
             lookahead.window_mode = true;
             moe_log("decode-cache: 预读保留，改为写进目标层窗口（depth=%d）",
                     (int) lookahead.depth);
+        }
+
+        //
+        {
+            promote_budget = model.moe_prefill_resident();
+            promote_src_any = windows_disjoint_from_bank();
+            if (promote_budget > 0 && !promote_src_any) {
+                moe_log("prefill-resident: off (window overlaps prefill bank)");
+                promote_budget = 0;
+            }
+            if (promote_budget > 0) {
+                const int32_t usable_min = decode_window;
+                promote_budget = std::min(promote_budget, usable_min);
+                const float mib = (float) ((double) promote_budget * (double) model.moe_experts_layer_count() *
+                                           (double) layers[0].pack_bytes / 1024.0 / 1024.0);
+                moe_log("prefill-resident: on max %d experts/layer promoted (%.0f MiB memcpy/frame, "
+                        "~%.0f ms at 50 GB/s)", (int) promote_budget, (double) mib,
+                        (double) mib / 1024.0 / 50.0 * 1000.0);
+            }
         }
 
         const int32_t n_moe_layers = model.moe_experts_layer_count();
@@ -1651,9 +1955,33 @@ struct llama_moe_slot_runtime::impl {
             moe_log("miss/layer (avg over %llu steps): %s",
                     (unsigned long long) miss_per_layer_steps, s.c_str());
         }
+        if (std::getenv("LLAMA_MOE_LAYER_PROFILE")) {
+            std::vector<std::pair<uint64_t, int>> v;
+            for (size_t il = 0; il < prefill_bytes_per_layer.size(); ++il) {
+                if (prefill_bytes_per_layer[il] > 0) {
+                    v.emplace_back(prefill_bytes_per_layer[il], (int) il);
+                }
+            }
+            std::sort(v.rbegin(), v.rend());
+            std::string s;
+            for (const auto & p : v) {
+                s += format("%d:%.0f ", p.second, (double) p.first / 1024.0 / 1024.0);
+            }
+            moe_log("prefill bytes/layer (MiB, desc): %s", s.c_str());
+        }
         lookahead.stop();
         log_io("final");
         report_merge();
+        if (pf_unique > 0) {
+            const uint64_t slot_pf = pf_unique - pf_disk - pf_win;
+            moe_log("prefill-from-decode-window: unique=%llu disk=%llu wincopy=%llu (%.1f%%) slotprefetch=%llu (%.1f%%)",
+                    (unsigned long long) pf_unique,
+                    (unsigned long long) pf_disk,
+                    (unsigned long long) pf_win,
+                    100.0 * (double) pf_win / (double) pf_unique,
+                    (unsigned long long) slot_pf,
+                    100.0 * (double) slot_pf / (double) pf_unique);
+        }
         if (sweep_fp) {
             fclose(sweep_fp);
             sweep_fp = nullptr;
@@ -2029,6 +2357,94 @@ struct llama_moe_slot_runtime::impl {
         }
     }
 
+    /// LES2 filter: restrict the true-router top-k `topk[0..k)` to
+    /// A = T ∩ P ∩ R (P = previous-layer prediction, R = resident at layer
+    /// entry), padding from T up to `floor` (default 2) distinct experts.
+    /// Remaining slots are filled with duplicates of the first chosen expert;
+    /// the graph zeroes their weights before normalisation.
+    void filter_decode_experts(int layer, const int32_t * topk, int k, int32_t * out) {
+        if (k <= 0) {
+            return;
+        }
+        if (layer < 0 || (size_t) layer >= layers.size() || !layers[(size_t) layer].enabled) {
+            for (int i = 0; i < k; ++i) out[i] = topk[i];
+            return;
+        }
+        if ((int) filter_pred_flag.size() < n_expert) {
+            filter_pred_flag.assign((size_t) n_expert, 0);
+            filter_chosen.assign((size_t) n_expert, 0);
+        }
+        std::fill(filter_pred_flag.begin(), filter_pred_flag.end(), (uint8_t) 0);
+        std::fill(filter_chosen.begin(), filter_chosen.end(), (uint8_t) 0);
+
+        int n_pred = 0;
+        {
+            std::lock_guard<std::mutex> lk(pred_mtx);
+            for (int32_t e : predicted[(size_t) layer]) {
+                if (e >= 0 && e < n_expert && !filter_pred_flag[(size_t) e]) {
+                    filter_pred_flag[(size_t) e] = 1;
+                    ++n_pred;
+                }
+            }
+        }
+
+        // A = T ∩ P ∩ R (default). LLAMA_LES2_FILTER_REQUIRE_PRED=0 relaxes
+        // this to T ∩ R: a true-router expert already resident in the layer
+        // window is free and correct even when the lookahead did not predict it.
+        static const bool require_pred = []() {
+            const char * s = std::getenv("LLAMA_LES2_FILTER_REQUIRE_PRED");
+            return !(s && *s && *s == '0');
+        }();
+
+        auto & st = layers[(size_t) layer];
+        int used = 0;
+        {
+            std::lock_guard<std::mutex> lk(st.mutex);
+            for (int i = 0; i < k; ++i) {
+                const int32_t e = topk[i];
+                if (e >= 0 && e < n_expert &&
+                    (!require_pred || filter_pred_flag[(size_t) e]) &&
+                    st.expert_to_slot[(size_t) e] >= 0) {
+                    out[used++] = e;
+                    filter_chosen[(size_t) e] = 1;
+                }
+            }
+        }
+        const int hit_resident = used;
+
+        static const int floor_env = []() {
+            const char * s = std::getenv("LLAMA_LES2_FILTER_MIN");
+            const int v = s ? std::atoi(s) : 0;
+            return v > 0 ? v : 2;
+        }();
+        const int floor_n = std::min(std::max(1, floor_env), k);
+        int fb = 0;
+        if (used < floor_n) {
+            for (int i = 0; i < k && used < floor_n; ++i) {
+                const int32_t e = topk[i];
+                if (e >= 0 && e < n_expert && !filter_chosen[(size_t) e]) {
+                    out[used++] = e;
+                    filter_chosen[(size_t) e] = 1;
+                    ++fb;
+                }
+            }
+        }
+        int distinct = 0;
+        for (int e = 0; e < n_expert; ++e) {
+            if (filter_chosen[(size_t) e]) ++distinct;
+        }
+        const int fill = used > 0 ? out[0] : (topk[0] >= 0 ? topk[0] : 0);
+        while (used < k) {
+            out[used++] = fill;
+        }
+        cur.filter_calls++;
+        cur.filter_pred_sum += n_pred;
+        cur.filter_hit_sum += hit_resident;
+        cur.filter_fb_sum += fb;
+        cur.filter_used_sum += distinct;
+        cur.filter_k_sum += k;
+    }
+
     // Hand layer `target`'s predicted experts to the lookahead machinery (decode only).
     // Called from the layer-(target-1) CPU op: process() for a MoE layer, or the
     // prediction-only op of a leading dense layer (map_custom_lookahead_only).
@@ -2039,7 +2455,8 @@ struct llama_moe_slot_runtime::impl {
         // Truncate the prediction to this layer decode top-k.
         std::vector<int32_t> pred = pred_in;
         if ((uint32_t) target < model.hparams.n_layer) {
-            const int32_t k = model.hparams.moe_expert_prun[(size_t) target];
+            const int32_t k = llama_moe_decode_k(model.hparams, target,
+                                                  (int32_t) model.hparams.n_expert_used);
             if (k > 0 && (int) pred.size() > k) {
                 pred.resize((size_t) k);
             }
@@ -2167,6 +2584,7 @@ struct llama_moe_slot_runtime::impl {
                 pending.begin() + offset, pending.begin() + offset + n_wave);
             const install_timing t = install_packed_wave(state, wave, window_mode, les_io_threads());
             total.n += t.n;
+            total.n_win += t.n_win;
             total.n_th = std::max(total.n_th, t.n_th);
             total.pack = true;
             total.wall_ns += t.wall_ns;
@@ -2238,6 +2656,7 @@ struct llama_moe_slot_runtime::impl {
             pending.resize((size_t) std::min(n, next.load(std::memory_order_relaxed)));
             for (size_t i = 0; i < pending.size(); ++i) {
                 t.n += pending[i].window_slot < 0;
+                t.n_win += pending[i].window_slot >= 0;
                 if (!errs[(size_t) i].empty()) {
                     throw std::runtime_error(errs[(size_t) i]);
                 }
@@ -2263,6 +2682,7 @@ struct llama_moe_slot_runtime::impl {
         t.wall_ns = now_ns() - wall0;
         for (size_t i = 0; i < pending.size(); ++i) {
             t.n += pending[i].window_slot < 0;
+            t.n_win += pending[i].window_slot >= 0;
             if (!errs[(size_t) i].empty()) {
                 throw std::runtime_error(errs[(size_t) i]);
             }
@@ -2308,6 +2728,28 @@ struct llama_moe_slot_runtime::impl {
                 }
             }
         }
+        bool zc_layer = zero_copy_prefill && state.dec_slot_base >= n_slots && state.dec_width > 0;
+        if (zc_layer) {
+            for (const auto & b : state.bindings) {
+                if (!b.tensor || state.dec_slot_base + state.dec_width > (int32_t) b.tensor->ne[2]) {
+                    zc_layer = false;
+                    break;
+                }
+            }
+        }
+        if (zc_layer) {
+            for (const int e : experts) {
+                if (assigned[e] >= 0) {
+                    continue;
+                }
+                const int32_t ws = state.expert_to_slot[(size_t) e];
+                if (ws >= 0 && ws < state.dec_width &&
+                    (size_t) ws < state.slot_to_expert.size() &&
+                    state.slot_to_expert[(size_t) ws] == e) {
+                    assigned[e] = state.dec_slot_base + ws;
+                }
+            }
+        }
         std::vector<int32_t> free_slots;
         free_slots.reserve(n_slots);
         for (int s = n_slots - 1; s >= 0; --s) {
@@ -2345,7 +2787,7 @@ struct llama_moe_slot_runtime::impl {
         {
             std::lock_guard<std::mutex> lock(target.mutex);
             for (int e : ranked) {
-                if (target.same_window_pack && target.expert_to_slot[e] >= 0) { continue; }
+                if ((zero_copy_prefill || target.same_window_pack) && target.expert_to_slot[e] >= 0) { continue; }
                 prefill_batch.push_back({e, free_slots.back(), -1});
                 free_slots.pop_back();
                 if (free_slots.empty() || prefill_batch.size() == 64) { break; }
@@ -2445,11 +2887,12 @@ struct llama_moe_slot_runtime::impl {
         const double mibs = wall_s > 0.0 ? (cur.bytes / (1024.0 * 1024.0)) / wall_s : 0.0;
         const double uniq = cur.n_layers > 0 ? (double) cur.unique_sum / (double) cur.n_layers : 0.0;
         const double avg_run = cur.runs.n > 0 ? (double) cur.runs.experts / (double) cur.runs.n : 0.0;
-        moe_log("%s #%llu tok=%d used=%d layers=%d unique/l=%.0f miss=%d hit=%d pack=%d/%d nth=%d "
+        moe_log("%s #%llu tok=%d used=%d layers=%d unique/l=%.0f miss=%d hit=%d wincopy=%d pack=%d/%d nth=%d "
                 "pread_wall=%.0fms pread_sum=%.0fms bytes=%.0fMiB par=%.2f io=%.0fMiB/s "
                 "readall=%.0fMiB calls=%llu realio=%.0fMiB/s span=%llu pmgmt=%.1fms "
                 "pfskip=%llu pfwait=%llu/%.1fms pfread=%llu pfpub=%llu pfhit=%llu pfpredict=%llu pevsave=%llu pevforced=%llu pfcached=%llu usedpf=%llu "
-                "runs=%d avg_run=%.1f max_run=%d zerocopy=%.0f%%",
+                "runs=%d avg_run=%.1f max_run=%d zerocopy=%.0f%% promote=%llu/%.0fMiB "
+                "flt=%d flt_pred=%.2f flt_hit=%.2f flt_fb=%.2f flt_used=%.2f flt_k=%.2f",
             kind,
             (unsigned long long) idx,
             cur.n_tokens,
@@ -2458,6 +2901,7 @@ struct llama_moe_slot_runtime::impl {
             uniq,
             cur.miss_sum,
             cur.unique_sum - cur.miss_sum,
+            cur.win_sum,
             cur.pack_layers,
             cur.n_layers,
             cur.n_th,
@@ -2486,7 +2930,15 @@ struct llama_moe_slot_runtime::impl {
             cur.runs.n,
             avg_run,
             cur.runs.max,
-            cur.runs.experts > 0 ? 100.0 * (double) cur.runs.ok_ex / (double) cur.runs.experts : 0.0);
+            cur.runs.experts > 0 ? 100.0 * (double) cur.runs.ok_ex / (double) cur.runs.experts : 0.0,
+            (unsigned long long) promote_moved.load(std::memory_order_relaxed),
+            mib_of(promote_bytes.load(std::memory_order_relaxed)),
+            cur.filter_calls,
+            cur.filter_calls > 0 ? (double) cur.filter_pred_sum / (double) cur.filter_calls : 0.0,
+            cur.filter_calls > 0 ? (double) cur.filter_hit_sum / (double) cur.filter_calls : 0.0,
+            cur.filter_calls > 0 ? (double) cur.filter_fb_sum / (double) cur.filter_calls : 0.0,
+            cur.filter_calls > 0 ? (double) cur.filter_used_sum / (double) cur.filter_calls : 0.0,
+            cur.filter_calls > 0 ? (double) cur.filter_k_sum / (double) cur.filter_calls : 0.0);
         if (pf_enabled) {
             // Page-warming counters.
             moe_log("prefill-ahead: warm_layers=%llu warmed=%.0fMiB waits=%llu wait_total=%.1fms",
@@ -2581,6 +3033,11 @@ struct llama_moe_slot_runtime::impl {
     /// 预读 worker 的子线程调用并读它 → 无同步的并发读写。relaxed 够用：
     /// 只需不撕裂，不依赖可见顺序。
     std::atomic<bool> want_nocache{false};
+    int32_t promote_budget = 0;
+    bool promote_src_any = false;
+    bool zero_copy_prefill = false;
+    std::atomic<uint64_t> promote_moved{0};
+    std::atomic<uint64_t> promote_bytes{0};
     int last_moe_layer = -1;
     int first_moe_layer = -1;
     uint64_t n_prefill_ubatch = 0;
@@ -2877,6 +3334,67 @@ void llama_moe_slot_runtime::map_custom_lookahead(
     data->runtime->add_process_ns(now_ns() - t0);
 }
 
+void llama_moe_slot_runtime::map_custom_filter(
+        ggml_tensor * dst,
+        const ggml_tensor * src,
+        int ith,
+        int nth,
+        void * userdata) {
+    GGML_UNUSED(nth);
+    if (ith != 0) {
+        return;
+    }
+    auto * data = static_cast<llama_moe_slot_runtime::impl::map_userdata *>(userdata);
+    auto * p = data->runtime->pimpl.get();
+    const int layer = data->layer;
+    std::vector<int32_t> ids;
+    p->read_i32_ids(src, ids);
+    const int k = (int) src->ne[0];
+    const int n_tokens = (int) src->ne[1];
+    std::vector<int32_t> out(ids.size());
+    for (int t = 0; t < n_tokens; ++t) {
+        p->filter_decode_experts(layer, ids.data() + (size_t) t * k, k,
+                                 out.data() + (size_t) t * k);
+    }
+    p->write_i32_ids(dst, out);
+}
+
+void llama_moe_slot_runtime::map_custom_mask_weights(
+        ggml_tensor * dst,
+        const ggml_tensor * a,
+        const ggml_tensor * b,
+        int ith,
+        int nth,
+        void * userdata) {
+    GGML_UNUSED(nth);
+    GGML_UNUSED(userdata);
+    if (ith != 0) {
+        return;
+    }
+    const int k = (int) a->ne[0];
+    const int n_tokens = (int) a->ne[1];
+    const size_t a_elem = a->nb[0];
+    const size_t b_elem = b->nb[0];
+    const size_t d_elem = dst->nb[0];
+    for (int t = 0; t < n_tokens; ++t) {
+        const uint8_t * arow = (const uint8_t *) a->data + (size_t) t * a->nb[1];
+        const uint8_t * brow = (const uint8_t *) b->data + (size_t) t * b->nb[1];
+        uint8_t * drow = (uint8_t *) dst->data + (size_t) t * dst->nb[1];
+        for (int i = 0; i < k; ++i) {
+            const int32_t ei = *(const int32_t *) (brow + (size_t) i * b_elem);
+            bool dup = false;
+            for (int j = 0; j < i; ++j) {
+                if (*(const int32_t *) (brow + (size_t) j * b_elem) == ei) {
+                    dup = true;
+                    break;
+                }
+            }
+            const float w = *(const float *) (arow + (size_t) i * a_elem);
+            *(float *) (drow + (size_t) i * d_elem) = dup ? 0.0f : w;
+        }
+    }
+}
+
 llama_moe_slot_runtime::llama_moe_slot_runtime(const llama_model & model) :
     pimpl(std::make_unique<impl>(model)) {
     for (auto & item : pimpl->userdata) {
@@ -3065,6 +3583,28 @@ ggml_tensor * llama_moe_slot_runtime::build_slot_ids_tensor(
     return ggml_map_custom1(ctx, expert_ids, map_custom, 1, &pimpl->userdata[layer]);
 }
 
+ggml_tensor * llama_moe_slot_runtime::build_decode_filter(
+        ggml_context * ctx,
+        ggml_tensor * selected_experts,
+        int layer) {
+    if (!uses_layer(layer)) {
+        return selected_experts;
+    }
+    return ggml_map_custom1(ctx, selected_experts, map_custom_filter, 1, &pimpl->userdata[(size_t) layer]);
+}
+
+ggml_tensor * llama_moe_slot_runtime::build_mask_duplicate_weights(
+        ggml_context * ctx,
+        ggml_tensor * weights_2d,
+        ggml_tensor * filtered_ids,
+        int layer) {
+    if (!uses_layer(layer)) {
+        return weights_2d;
+    }
+    return ggml_map_custom2(ctx, weights_2d, filtered_ids, map_custom_mask_weights, 1,
+                            &pimpl->userdata[(size_t) layer]);
+}
+
 void llama_moe_slot_runtime::process(
         int layer,
         const ggml_tensor * expert_ids,
@@ -3167,37 +3707,43 @@ void llama_moe_slot_runtime::process(
 
     std::lock_guard<std::mutex> lock(state.mutex);
 
-    // 阶段切换：prefill 用的是整块 bank / prefill 共享视图，与每层窗口在物理上可能
-    // 落在同一块内存，所以**进入窗口阶段时**必须把每层的映射整表清空。
     if (window_mode && !pimpl->was_window) {
-        for (auto & st : pimpl->layers) {
-            if (!st.enabled || &st == &state) {
-                continue;
+        static const bool keep_decode = [] {
+            const char * e = std::getenv("LLAMA_MOE_KEEP_DECODE");
+            return e && e[0] == '1' && e[1] == '\0';
+        }();
+        if (keep_decode) {
+            static bool logged = false;
+            if (!logged) {
+                moe_log("decode-cache: keeping window mapping across prefill (LLAMA_MOE_KEEP_DECODE=1)");
+                logged = true;
             }
-            std::lock_guard<std::mutex> lk(st.mutex);
-            llama_moe_slot_runtime::impl::clear_layer_cache(st);
+        } else {
+            for (auto & st : pimpl->layers) {
+                if (!st.enabled || &st == &state) {
+                    continue;
+                }
+                std::lock_guard<std::mutex> lk(st.mutex);
+                llama_moe_slot_runtime::impl::clear_layer_cache(st, /*keep_promoted=*/true);
+            }
+            llama_moe_slot_runtime::impl::clear_layer_cache(state, /*keep_promoted=*/true);
         }
-        // 当前层自己在锁内清（不用再锁）
-        llama_moe_slot_runtime::impl::clear_layer_cache(state);
 
         // Invalidate warming state along with the mapping table.
         for (int i = 0; i < pimpl->pf_state_n; ++i) {
             pimpl->pf_state[i].store(0, std::memory_order_release);
         }
 
-        // 缓存预热：窗口刚开、缓存刚清空（每轮生成都会走到这里一次）。
-        //
-        // 若这轮已经在 prefill 之前调过 `prewarm_experts()`（App 的正常路径），
-        // 那批专家**已经读进窗口**且 prefill 碰不到它（decode 段与 prefill 段物理分离），
-        // 这里只需**重新发布映射**（纯整数操作、零 I/O）；否则退回「现在读」的老路径。
-        // 此刻 layer 0 的锁已被本函数持有，两个函数对当前层都不再加锁。
-        if (pimpl->prewarm_ready) {
-            const size_t n_before = pimpl->prewarm_placed.size();
-            pimpl->publish_prewarm_placed(layer);
-            pimpl->prewarm_ready = false;   // 一次性：本轮已消费
-            moe_log("prewarm: 重挂 %zu 个已预热专家（无 I/O，数据活过 prefill）", n_before);
-        } else {
-            pimpl->prewarm_windows(layer);
+        if (!keep_decode) {
+            //
+            if (pimpl->prewarm_ready) {
+                const size_t n_before = pimpl->prewarm_placed.size();
+                pimpl->publish_prewarm_placed(layer);
+                pimpl->prewarm_ready = false;   // one-shot per turn
+                moe_log("prewarm: reattached %zu prewarmed experts (no I/O, survived prefill)", n_before);
+            } else {
+                pimpl->prewarm_windows(layer);
+            }
         }
     }
     // 阶段判据必须是 `window_mode` 而不是 `decode`：投机验证（批宽 = n_max+1）与
@@ -3409,6 +3955,9 @@ void llama_moe_slot_runtime::process(
         if (evicted >= 0) {
             state.expert_to_slot[evicted] = kSlotFree;
         }
+        if ((size_t) slot < state.promoted.size()) {
+            state.promoted[(size_t) slot] = 0;
+        }
         state.slot_age[slot] = ++state.age;
         slots[pos] = slot;
         const bool defer_this = defer_by_rank &&
@@ -3434,6 +3983,9 @@ void llama_moe_slot_runtime::process(
     pimpl->install_ns.fetch_add(timing.wall_ns, std::memory_order_relaxed);
     if (predict_prefill) {
         pimpl->prefetch_next(layer + 1, n_rows, free_for_next, lookahead_pred);
+    }
+    if (separate_prefill && (int) expert_ids->ne[1] > 1) {
+        pimpl->promote_prefill_to_window(layer, experts, slots);
     }
 
     if (!pending.empty()) {
@@ -3495,8 +4047,17 @@ void llama_moe_slot_runtime::process(
     pimpl->cur.n_layers++;
     pimpl->cur.unique_sum += n_unique;
     pimpl->cur.miss_sum += n_miss;
+    pimpl->cur.win_sum += timing.n_win;
+    if (n_tokens > 1) {
+        pimpl->pf_unique += (uint64_t) n_unique;
+        pimpl->pf_disk += (uint64_t) n_miss;
+        pimpl->pf_win += (uint64_t) timing.n_win;
+    }
     pimpl->cur.n_th = std::max(pimpl->cur.n_th, timing.n_th);
     pimpl->cur.pack_layers += state.pack_ok ? 1 : 0;
+    if (!window_mode && n_tokens_ub > 1 && layer < (int) pimpl->prefill_bytes_per_layer.size()) {
+        pimpl->prefill_bytes_per_layer[(size_t) layer] += (uint64_t) timing.bytes;
+    }
     pimpl->cur.wall_ns += timing.wall_ns;
     pimpl->cur.pread_sum_ns += timing.pread_sum_ns;
     pimpl->cur.bytes += timing.bytes;
@@ -3508,9 +4069,9 @@ void llama_moe_slot_runtime::process(
     const bool sample_layer = (layer == 0 || layer == 1 ||
         layer == pimpl->last_moe_layer / 2 || layer == pimpl->last_moe_layer);
     if (ubatch_idx <= 2 && sample_layer && (n_miss > 0 || layer == 0)) {
-        moe_log("layer l=%d tok=%d used=%d unique=%d miss=%d hit=%d pack=%d nth=%d "
+        moe_log("layer l=%d tok=%d used=%d unique=%d miss=%d hit=%d wincopy=%d pack=%d nth=%d "
                 "pread_wall=%.1fms pread_sum=%.1fms pread_max=%.1fms bytes=%.1fMiB par=%.2f",
-            layer, n_tokens, n_used, n_unique, n_miss, n_hit,
+            layer, n_tokens, n_used, n_unique, n_miss, n_hit, timing.n_win,
             timing.pack ? 1 : 0, timing.n_th,
             llama_moe_slot_runtime::impl::ms_of(timing.wall_ns),
             llama_moe_slot_runtime::impl::ms_of(timing.pread_sum_ns),
@@ -3538,7 +4099,9 @@ void llama_moe_slot_runtime::process(
         if (slots[i] < 0) {
             throw std::runtime_error("MoE expert was not installed");
         }
-        state.slot_age[(size_t) slots[i]] = ++state.age;
+        if ((size_t) slots[i] < state.slot_age.size()) {
+            state.slot_age[(size_t) slots[i]] = ++state.age;
+        }
         // 诊断：这个专家来自预读区吗？预读区每步重填，所以它**用完就没了** ——
         // 下次再需要就得重读。理想情况应该把它升格到缓存区。
         if (window_mode && pimpl->prefetch_slots > 0 &&

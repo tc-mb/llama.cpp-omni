@@ -351,6 +351,9 @@ static void show_usage(const char * prog_name) {
         "  --no-tts            禁用 TTS\n"
         "  --moe-experts <dir> Stream routed MoE experts from an experts directory (LES; qwen35moe LLM only)\n"
         "  --moe-slot-bank <n> Resident routed expert slots per layer, required with --moe-experts\n"
+        "  --moe-decode-window <n> Resident expert slots per layer kept across units\n"
+        "  --moe-prefill-resident <n> Copy up to N experts per layer from each prefill into\n"
+        "                      that layer's window (needs --moe-decode-window)\n"
         "  -ub, --ubatch-size <n> Physical batch size (default: 512); with LES keep n * top-k <= slot bank\n"
         "  --omni              启用 omni 模式 (audio+vision)；默认已开\n"
         "  --vision-backend <m>  'metal'(默认) 或 'coreml'(ANE)\n"
@@ -381,8 +384,9 @@ int main(int argc, char ** argv) {
     std::string vision_coreml_model_path;
     int n_ctx = 4096;
     int n_gpu_layers = 99;
-    std::string moe_experts;  // LES: expert-major experts directory for the LLM
     int moe_slot_bank = 0;
+    int moe_decode_window = 0;
+    int moe_prefill_resident = 0;
     int n_ubatch = 512;
     int media_type = 2;     // 1=audio only, 2=omni；默认 omni（硬编码样本含图像）
     bool use_tts = true;
@@ -407,8 +411,9 @@ int main(int argc, char ** argv) {
         else if ((arg == "-c" || arg == "--ctx-size") && i + 1 < argc) { n_ctx = std::atoi(argv[++i]); }
         else if (arg == "-ngl" && i + 1 < argc) { n_gpu_layers = std::atoi(argv[++i]); }
         else if (arg == "--no-tts") { use_tts = false; }
-        else if (arg == "--moe-experts" && i + 1 < argc) { moe_experts = argv[++i]; }
         else if (arg == "--moe-slot-bank" && i + 1 < argc) { moe_slot_bank = std::atoi(argv[++i]); }
+        else if (arg == "--moe-decode-window" && i + 1 < argc) { moe_decode_window = std::atoi(argv[++i]); }
+        else if (arg == "--moe-prefill-resident" && i + 1 < argc) { moe_prefill_resident = std::atoi(argv[++i]); }
         else if ((arg == "-ub" || arg == "--ubatch-size") && i + 1 < argc) { n_ubatch = std::atoi(argv[++i]); }
         else if (arg == "--omni") { media_type = 2; }
         else if (arg == "--vision-backend" && i + 1 < argc) {
@@ -483,8 +488,9 @@ int main(int argc, char ** argv) {
     params.tts_model    = paths.tts;
     params.n_ctx        = n_ctx;
     params.n_gpu_layers = n_gpu_layers;
-    params.moe_experts   = moe_experts;
     params.moe_slot_bank = moe_slot_bank;
+    params.moe_decode_window = moe_decode_window;
+    params.moe_prefill_resident = moe_prefill_resident;
     params.n_ubatch      = n_ubatch;
     if (vision_backend == "coreml") {
         params.vision_coreml_model_path = paths.vision_coreml;

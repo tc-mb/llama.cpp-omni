@@ -65,6 +65,9 @@ static void show_usage(const char * prog_name) {
         "  -ngl <n>            Number of GPU layers (default: 99)\n"
         "  -ub <n>             Micro-batch size (default: 0 = n_batch; duplex caps at one frame)\n"
         "  --moe-slot-bank <n> Resident MoE expert slots per layer (0 = disable streaming)\n"
+        "  --moe-decode-window <n> Resident expert slots per layer kept across frames\n"
+        "  --moe-prefill-resident <n> Copy up to N experts per layer from each prefill into\n"
+        "                      that layer's window (needs --moe-decode-window)\n"
         "  --no-tts            Disable TTS output\n"
         "  --omni              Enable omni mode (audio + vision, media_type=2)\n"
         "  --o5                Force the MiniCPM-o 5 pipeline (auto-detected by default)\n"
@@ -240,6 +243,8 @@ int main(int argc, char ** argv) {
     int n_gpu_layers = 99;  // GPU 层数，默认 99
     int n_ubatch = 0;       // 0 = use n_batch; duplex mode narrows this to one frame
     int moe_slot_bank = 0;  // >0 enables LES expert slot bank
+    int moe_decode_window = 0;     // >0 cross-frame per-layer expert slots
+    int moe_prefill_resident = 0;  // >0 max experts promoted per prefill
     int media_type = 1;     // 1=audio only, 2=omni (audio+vision)
     bool use_tts = true;
     bool run_test = false;
@@ -285,6 +290,12 @@ int main(int argc, char ** argv) {
         }
         else if (arg == "--moe-slot-bank" && i + 1 < argc) {
             moe_slot_bank = std::atoi(argv[++i]);
+        }
+        else if (arg == "--moe-decode-window" && i + 1 < argc) {
+            moe_decode_window = std::atoi(argv[++i]);
+        }
+        else if (arg == "--moe-prefill-resident" && i + 1 < argc) {
+            moe_prefill_resident = std::atoi(argv[++i]);
         }
         else if (arg == "--no-tts") {
             use_tts = false;
@@ -446,6 +457,8 @@ int main(int argc, char ** argv) {
     params.n_gpu_layers = n_gpu_layers;
     // LES loads experts from the packed main.gguf; there is no separate experts directory
     if (moe_slot_bank > 0) params.moe_slot_bank = moe_slot_bank;
+    if (moe_decode_window > 0) params.moe_decode_window = moe_decode_window;
+    if (moe_prefill_resident > 0) params.moe_prefill_resident = moe_prefill_resident;
     if (n_ubatch > 0)      params.n_ubatch    = n_ubatch;
     
     // Projector 路径需要通过 tts_bin_dir 传递
