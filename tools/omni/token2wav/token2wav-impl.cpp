@@ -38,6 +38,24 @@ typedef void (*ggml_backend_cuda_set_disable_graph_t)(ggml_backend_t backend, bo
 #include <algorithm>
 #include <random>
 
+static size_t o5_cache_tail_offset(const ggml_tensor * tensor, int64_t frames) {
+    return size_t(tensor->ne[1] - frames) * tensor->nb[1];
+}
+
+static constexpr char flow_attention_output[] = ".attn.proj.weight";
+static constexpr const char * flow_time_projection = "fm_dit_time_projection";
+
+static std::vector<float> flow_cosine_timesteps(int n_timesteps) {
+    constexpr float pi = 3.14159265358979323846f;
+    const int steps = std::max(1, n_timesteps);
+    std::vector<float> span(steps + 1);
+    for (int i = 0; i <= steps; ++i) {
+        const float u = float(i) / float(steps);
+        span[i] = 1.0f - std::cos(u * 0.5f * pi);
+    }
+    return span;
+}
+
 namespace omni {
 namespace flow {
 namespace {
@@ -77,6 +95,13 @@ static inline void omni_try_enable_cuda_batched_add(ggml_backend_t backend) {
     omni_set_cuda_batched_add(backend, /*allow=*/true);
 }
 
+bool omni_use_independent_metal_queue(ggml_backend_t backend) {
+    auto reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
+    using SelectQueue = bool (*)(ggml_backend_t);
+    auto select_queue = reinterpret_cast<SelectQueue>(
+            ggml_backend_reg_get_proc_address(reg, "ggml_backend_metal_use_independent_queue"));
+    return !select_queue || select_queue(backend);
+}
 void omni_set_cuda_disable_graph(ggml_backend_t backend, bool disable) {
     if (!backend) {
         return;
@@ -350,7 +375,7 @@ ggml_tensor * fm_attn_flatten_heads_qk(ggml_context * ctx,
         return nullptr;
     }
     ggml_tensor * permuted   = ggml_permute(ctx, heads, 0, 2, 1, 3);
-    ggml_tensor * contiguous = ggml_cont(ctx, permuted);
+    ggml_tensor * contiguous = ggml_is_contiguous(permuted) ? permuted : ggml_cont(ctx, permuted);
     return ggml_reshape_3d(ctx, contiguous, head_dim, T, (int64_t) num_heads * B);
 }
 ggml_tensor * fm_attn_flatten_heads_v(ggml_context * ctx,
@@ -362,9 +387,9 @@ ggml_tensor * fm_attn_flatten_heads_v(ggml_context * ctx,
     if (!heads) {
         return nullptr;
     }
-    ggml_tensor * flat_qk    = fm_attn_flatten_heads_qk(ctx, heads, head_dim, T, B, num_heads);
-    ggml_tensor * permuted   = ggml_permute(ctx, flat_qk, 1, 0, 2, 3);
-    ggml_tensor * contiguous = ggml_cont(ctx, permuted);
+    // [D,H,T,B] -> [T,D,H,B] before merging heads and batches.
+    ggml_tensor * permuted   = ggml_permute(ctx, heads, 1, 2, 0, 3);
+    ggml_tensor * contiguous = ggml_is_contiguous(permuted) ? permuted : ggml_cont(ctx, permuted);
     return ggml_reshape_3d(ctx, contiguous, T, head_dim, (int64_t) num_heads * B);
 }
 ggml_tensor * fm_attn_merge_heads_to_channels(ggml_context * ctx,
@@ -471,6 +496,20 @@ fmAttention::fmAttention(int   dim,
     attn_drop_(attn_drop),
     proj_drop_(proj_drop),
     norm_eps_(norm_eps) {}
+static ggml_tensor * build_linear(ggml_context * ctx, ggml_tensor * x, fmMatrixWeight matrix, ggml_tensor * bias) {
+    if (matrix.weight == nullptr) {
+        return x;
+    }
+    ggml_tensor * y = ggml_mul_mat(ctx, matrix.weight, x);
+    if (matrix.tiles) {
+        ggml_mul_mat_set_f16_tiles(y, matrix.tiles);
+    }
+    if (bias != nullptr) {
+        y = ggml_add(ctx, y, bias);
+    }
+    return y;
+}
+
 void fmAttention::set_parameters(ggml_tensor * to_q_weight,
                                  ggml_tensor * to_q_bias,
                                  ggml_tensor * to_k_weight,
@@ -481,9 +520,9 @@ void fmAttention::set_parameters(ggml_tensor * to_q_weight,
                                  ggml_tensor * q_norm_bias,
                                  ggml_tensor * k_norm_weight,
                                  ggml_tensor * k_norm_bias,
-                                 ggml_tensor * proj_weight,
+                                 fmMatrixWeight proj_weight,
                                  ggml_tensor * proj_bias,
-                                 ggml_tensor * to_qkv_weight,
+                                 fmMatrixWeight to_qkv_weight,
                                  ggml_tensor * to_qkv_bias) {
     to_q_weight_ = to_q_weight;
     to_q_bias_   = to_q_bias;
@@ -513,14 +552,11 @@ ggml_tensor * fmAttention::build_forward_graph(ggml_context * ctx, ggml_tensor *
     ggml_tensor * q_heads = nullptr;
     ggml_tensor * k_heads = nullptr;
     ggml_tensor * v_heads = nullptr;
-    if (to_qkv_weight_ != nullptr) {
+    if (to_qkv_weight_.weight) {
         // Phase 2.3 fused QKV: one mul_mat + add replaces three linear projections.
         // qkv is contiguous, shape [3*C, T, B]; slice each Q/K/V into [head_dim,
         // num_heads, T, B] via ggml_view_4d, matching reshape_heads_4d's layout.
-        ggml_tensor * qkv = ggml_mul_mat(ctx, to_qkv_weight_, x);
-        if (to_qkv_bias_ != nullptr) {
-            qkv = ggml_add(ctx, qkv, to_qkv_bias_);
-        }
+        ggml_tensor * qkv = build_linear(ctx, x, to_qkv_weight_, to_qkv_bias_);
         ggml_set_name(qkv, "fm_att_qkv_fused");
         const size_t es       = sizeof(float);
         const size_t nb1_head = (size_t) D * es;
@@ -551,8 +587,9 @@ ggml_tensor * fmAttention::build_forward_graph(ggml_context * ctx, ggml_tensor *
     ggml_tensor * v_flat = fm_attn_flatten_heads_v(ctx, v_heads, D, T, B, H);
     ggml_tensor * mask_bh = fm_attn_prepare_attn_mask(ctx, attn_mask, T, T, B, H);
     ggml_tensor * scores = fm_attn_mul_mat_checked(ctx, k_flat, q_flat, "forward/kq");
-    scores               = ggml_scale(ctx, scores, fm_attn_attn_scale(D));
-    ggml_tensor * probs = ggml_soft_max_ext(ctx, scores, mask_bh, 1.0f, 0.0f);
+    // ggml_soft_max_ext applies the 1/sqrt(D) scale in the same kernel; no separate
+    // ggml_scale node/kernel is needed.
+    ggml_tensor * probs = ggml_soft_max_ext(ctx, scores, mask_bh, fm_attn_attn_scale(D), 0.0f);
     ggml_tensor * context = fm_attn_mul_mat_checked(ctx, v_flat, probs, "forward/context");
     ggml_set_name(context, "fm_att_context");
     ggml_tensor * merged = fm_attn_merge_heads_to_channels(ctx, context, D, H, T, B);
@@ -578,12 +615,9 @@ ggml_tensor * fmAttention::build_forward_chunk_graph(ggml_context * ctx,
     ggml_tensor * q_heads = nullptr;
     ggml_tensor * k_heads = nullptr;
     ggml_tensor * v_heads = nullptr;
-    if (to_qkv_weight_ != nullptr) {
+    if (to_qkv_weight_.weight) {
         // Phase 2.3 fused QKV (chunk/streaming path); see build_forward_graph.
-        ggml_tensor * qkv = ggml_mul_mat(ctx, to_qkv_weight_, x);
-        if (to_qkv_bias_ != nullptr) {
-            qkv = ggml_add(ctx, qkv, to_qkv_bias_);
-        }
+        ggml_tensor * qkv = build_linear(ctx, x, to_qkv_weight_, to_qkv_bias_);
         ggml_set_name(qkv, "fm_att_qkv_fused_chunk");
         const size_t es        = sizeof(float);
         const size_t nb1_head  = (size_t) D * es;
@@ -614,10 +648,11 @@ ggml_tensor * fmAttention::build_forward_chunk_graph(ggml_context * ctx,
         t_cache = att_cache->ne[1];
         ggml_tensor * k_cache_slice = fm_attn_slice_att_cache(ctx, att_cache, D, false);
         ggml_tensor * v_cache_slice = fm_attn_slice_att_cache(ctx, att_cache, D, true);
-        ggml_tensor * k_cache_heads = fm_attn_permute_cache_to_heads(ctx, k_cache_slice);
-        ggml_tensor * v_cache_heads = fm_attn_permute_cache_to_heads(ctx, v_cache_slice);
-        k_total = ggml_concat(ctx, k_heads, k_cache_heads, 2);
-        v_total = ggml_concat(ctx, v_heads, v_cache_heads, 2);
+        // Pack keys in the score matmul's [D,T,H,B] layout while retaining the logical head views.
+        auto * new_keys = ggml_permute(ctx, k_heads, 0, 2, 1, 3);
+        auto * keys = ggml_concat(ctx, new_keys, k_cache_slice, 1);
+        k_total = fm_attn_permute_cache_to_heads(ctx, keys);
+        v_total = ggml_concat(ctx, v_heads, fm_attn_permute_cache_to_heads(ctx, v_cache_slice), 2);
     }
     const int64_t T_total     = dt + t_cache;
     const int64_t max_t_cache = internal_cache_limit_ ? fm_attn_cache_max_t_default() : 0;
@@ -634,13 +669,19 @@ ggml_tensor * fmAttention::build_forward_chunk_graph(ggml_context * ctx,
         mask_bh = fm_attn_prepare_attn_mask(ctx, attn_mask, T_eff, dt, B, H);
     }
     ggml_tensor * scores = fm_attn_mul_mat_checked(ctx, k_flat, q_flat, "chunk/kq");
-    scores               = ggml_scale(ctx, scores, fm_attn_attn_scale(D));
-    ggml_tensor * probs = ggml_soft_max_ext(ctx, scores, mask_bh, 1.0f, 0.0f);
+    ggml_tensor * probs = ggml_soft_max_ext(ctx, scores, mask_bh, fm_attn_attn_scale(D), 0.0f);
     ggml_tensor * context = fm_attn_mul_mat_checked(ctx, v_flat, probs, "chunk/context");
     ggml_tensor * merged = fm_attn_merge_heads_to_channels(ctx, context, D, H, dt, B);
     ggml_tensor * y      = build_linear(ctx, merged, proj_weight_, proj_bias_);
     if (new_att_cache) {
-        *new_att_cache = fm_attn_build_new_att_cache(ctx, k_total, v_total);
+        // Growing O5 windows can prepend just the fresh projected heads. A
+        // saturated window still uses the original layout for its overlapping crop.
+        const auto * backing = att_cache ? att_cache->view_src : nullptr;
+        const bool prepend = !internal_cache_limit_ && to_qkv_weight_.tiles && backing &&
+                ggml_are_same_stride(att_cache, backing) && dt <= backing->ne[1] - t_cache &&
+                att_cache->view_offs % backing->nb[2] == size_t(backing->ne[1] - t_cache)*backing->nb[1];
+        auto * packed = fm_attn_build_new_att_cache(ctx, prepend ? k_heads : k_total, prepend ? v_heads : v_total);
+        *new_att_cache = prepend ? ggml_concat(ctx, packed, att_cache, 1) : packed;
     }
     return y;
 }
@@ -649,7 +690,6 @@ ggml_tensor * fmAttention::build_forward_chunk_graph(ggml_context * ctx,
 namespace omni {
 namespace flow_matching {
 namespace {
-constexpr float kPi = 3.14159265358979323846f;
 ggml_tensor * fm_cfm_view_att_cache_packed(ggml_context * ctx,
                                     ggml_tensor *  att_cache_packed,
                                     int64_t        head_dim,
@@ -665,7 +705,8 @@ ggml_tensor * fm_cfm_view_att_cache_packed(ggml_context * ctx,
     const int64_t D2 = 2 * head_dim;
     const int64_t slot        = static_cast<int64_t>(step) * depth + block_idx;
     const int64_t head_offset = slot * num_heads;
-    const size_t offset_bytes = static_cast<size_t>(head_offset) * att_cache_packed->nb[2];
+    const size_t offset_bytes = static_cast<size_t>(head_offset) * att_cache_packed->nb[2] +
+                                o5_cache_tail_offset(att_cache_packed, t_cache);
     return ggml_view_4d(ctx, att_cache_packed, D2, t_cache, num_heads, B, att_cache_packed->nb[1],
                         att_cache_packed->nb[2], att_cache_packed->nb[3], offset_bytes);
 }
@@ -695,25 +736,51 @@ ggml_tensor * fm_cfm_cnn_slot_to_4d(ggml_context * ctx,
 }
 
 void o5_write_estimator_cache_layer(ggml_context * ctx, ggml_cgraph * graph, const fmCFMCache & destination,
-                                    ggml_tensor * att, ggml_tensor * cnn, int step, int depth, int layer,
-                                    int64_t prompt_frames) {
+                                    ggml_tensor * previous, ggml_tensor * att, ggml_tensor * cnn,
+                                    int step, int depth, int layer, int64_t prompt_frames) {
     const int64_t history = flow::kO5EstimatorHistoryFrames;
     const int64_t retained = std::min(att->ne[1], prompt_frames + history);
     auto * dst_att = fm_cfm_view_att_cache_packed(ctx, destination.att_cache, att->ne[0] / 2, att->ne[2], retained,
                                                   att->ne[3], step, depth, layer);
+    // In [new, previous] order the previous frames stay at the right edge of each plane.
+    const bool shared_end = previous && previous->view_src && previous->view_src == dst_att->view_src &&
+                            ggml_are_same_stride(previous, dst_att) && previous->ne[0] == dst_att->ne[0] &&
+                            previous->ne[2] == dst_att->ne[2] && previous->ne[3] == dst_att->ne[3] &&
+                            previous->view_offs + previous->ne[1] * previous->nb[1] ==
+                            dst_att->view_offs + retained * dst_att->nb[1];
+    const int64_t resident = shared_end ? previous->ne[1] : 0;
+    GGML_ASSERT(att->op == GGML_OP_CONCAT);
+    const bool prepend = att->op_params[0] == 1;
+    GGML_ASSERT(!prepend || att->src[1] == previous);
+    auto * packed = prepend ? att->src[0] : att;
+    GGML_ASSERT(packed->op == GGML_OP_CONCAT && packed->op_params[0] == 0);
     auto copy_time = [&](int64_t source_start, int64_t destination_start, int64_t frames) {
-        auto * source = ggml_view_4d(ctx, att, att->ne[0], frames, att->ne[2], att->ne[3], att->nb[1], att->nb[2],
-                                     att->nb[3], source_start * att->nb[1]);
-        auto * target =
-            ggml_view_4d(ctx, dst_att, dst_att->ne[0], frames, dst_att->ne[2], dst_att->ne[3], dst_att->nb[1],
-                         dst_att->nb[2], dst_att->nb[3], destination_start * dst_att->nb[1]);
-        ggml_build_forward_expand(graph, ggml_cpy(ctx, source, target));
+        size_t offset = destination_start * dst_att->nb[1];
+        if (prepend && (!shared_end || source_start + frames > packed->ne[1])) {
+            // A different destination cannot rely on these history frames being resident.
+            auto range = [&](ggml_tensor * tensor, int64_t start) {
+                return ggml_view_4d(ctx, tensor, tensor->ne[0], frames, tensor->ne[2], tensor->ne[3],
+                                    tensor->nb[1], tensor->nb[2], tensor->nb[3], start*tensor->nb[1]);
+            };
+            ggml_build_forward_expand(graph, ggml_cpy(ctx, range(att, source_start), range(dst_att, destination_start)));
+            return;
+        }
+        for (auto * half : {packed->src[0], packed->src[1]}) {
+            auto * source = ggml_view_4d(ctx, half, half->ne[0], frames, half->ne[2], half->ne[3],
+                                         half->nb[1], half->nb[2], half->nb[3], source_start * half->nb[1]);
+            auto * target = ggml_view_4d(ctx, dst_att, half->ne[0], frames, dst_att->ne[2], dst_att->ne[3],
+                                         dst_att->nb[1], dst_att->nb[2], dst_att->nb[3], offset);
+            ggml_build_forward_expand(graph, ggml_cpy(ctx, source, target));
+            offset += half->ne[0] * dst_att->nb[0];
+        }
     };
-    if (att->ne[1] > prompt_frames + history) {
+    if (att->ne[1] > retained) {
         copy_time(0, 0, prompt_frames);
-        copy_time(att->ne[1] - history, prompt_frames, history);
-    } else {
-        copy_time(0, 0, att->ne[1]);
+        if (resident < history) {
+            copy_time(att->ne[1] - history, prompt_frames, history - resident);
+        }
+    } else if (resident < retained) {
+        copy_time(0, 0, retained - resident);
     }
     auto * dst_cnn = fm_cfm_view_cnn_cache_packed(ctx, destination.cnn_cache, cnn->ne[0], cnn->ne[1], cnn->ne[2], step,
                                                   depth, layer);
@@ -771,15 +838,6 @@ ggml_tensor * fmCausalConditionalCFM::build_timestep_tensor(ggml_context * ctx, 
     }
     return t;
 }
-// 生成推理用的时间步序列
-void fmCausalConditionalCFM::build_cosine_t_span(int n_timesteps, std::vector<float> & t_span_out) {
-    const int steps = n_timesteps > 0 ? n_timesteps : 1;
-    t_span_out.resize(static_cast<std::size_t>(steps + 1));
-    for (int i = 0; i <= steps; ++i) {
-        const float u                           = static_cast<float>(i) / static_cast<float>(steps);
-        t_span_out[static_cast<std::size_t>(i)] = 1.0f - std::cos(u * 0.5f * kPi);
-    }
-}
 // 构建 CFM 推理计算图
 ggml_tensor * fmCausalConditionalCFM::build_forward_graph(ggml_context * ctx,
                                                           ggml_tensor *  mu,
@@ -826,8 +884,7 @@ ggml_tensor * fmCausalConditionalCFM::build_forward_graph(ggml_context * ctx,
     if (mask != nullptr) {
         mask_in = ggml_concat(ctx, mask, mask, 2);
     }
-    std::vector<float> t_span;
-    build_cosine_t_span(n_timesteps, t_span);
+    const auto t_span = flow_cosine_timesteps(n_timesteps);
     const int steps = n_timesteps > 0 ? n_timesteps : 1;
     float t_scalar = t_span[0];
     float dt       = t_span.size() > 1 ? (t_span[1] - t_span[0]) : 1.0f;
@@ -928,8 +985,7 @@ ggml_tensor * fmCausalConditionalCFM::build_forward_chunk_graph(ggml_context * c
         ggml_tensor * zeros_cond = ggml_scale(ctx, cond, 0.0f);
         cond_in                  = ggml_concat(ctx, cond, zeros_cond, 2);
     }
-    std::vector<float> t_span;
-    build_cosine_t_span(n_timesteps, t_span);
+    const auto t_span = flow_cosine_timesteps(n_timesteps);
     const int steps = n_timesteps > 0 ? n_timesteps : 1;
     float t_scalar = t_span[0];
     float dt       = t_span.size() > 1 ? (t_span[1] - t_span[0]) : 1.0f;
@@ -996,8 +1052,8 @@ ggml_tensor * fmCausalConditionalCFM::build_forward_chunk_graph(ggml_context * c
         if (step_graph) {
             ggml_build_forward_expand(step_graph, x);
             for (int layer = 0; layer < depth; ++layer) {
-                o5_write_estimator_cache_layer(ctx, step_graph, destination, new_att_vec[layer], new_cnn_vec[layer],
-                                               step, depth, layer, prompt_frames);
+                o5_write_estimator_cache_layer(ctx, step_graph, destination, prev_att_cache[layer], new_att_vec[layer],
+                                               new_cnn_vec[layer], step, depth, layer, prompt_frames);
             }
         } else if (cache_out != nullptr) {
             // 1.B: 在 ggml 中 concat 会新分配并 memcpy 两个 operand，
@@ -1071,8 +1127,9 @@ fmCausalConv1d::fmCausalConv1d(int in_channels, int out_channels, int kernel_siz
     out_channels_(out_channels),
     kernel_size_(kernel_size) {}
 // 绑定卷积层参数
-void fmCausalConv1d::set_parameters(ggml_tensor * weight, ggml_tensor * bias) {
-    weight_ = weight;
+void fmCausalConv1d::set_parameters(fmMatrixWeight weight, ggml_tensor * bias) {
+    weight_ = weight.weight;
+    tiles_  = weight.tiles;
     bias_   = bias;
 }
 // 构建整段卷积计算图
@@ -1124,36 +1181,24 @@ ggml_tensor * fmCausalConv1d::build_forward_chunk_graph(ggml_context * ctx,
             zero_x_pad    = ggml_pad_ext(ctx, zero_x, 0, 0, 0, rp1, 0, 0, 0, 0);
         }
         cache_in = ggml_view_3d(ctx, zero_x_pad, Cin, pad, B, zero_x_pad->nb[1], zero_x_pad->nb[2], 0);
-    } else {
     }
-    cache_in = ggml_cont(ctx, cache_in);
-    ggml_tensor * cache_tcb = ggml_permute(ctx, cache_in, 1, 0, 2, 3);
-    cache_tcb               = ggml_cont(ctx, cache_tcb);
-    ggml_tensor * x_tcb = ggml_permute(ctx, x, 1, 0, 2, 3);
-    x_tcb               = ggml_cont(ctx, x_tcb);
-    ggml_tensor * x_cat_tcb = ggml_concat(ctx, cache_tcb, x_tcb, 0);
+    // Both convolution and cache writeback consume the same [channel,time,batch] sequence.
+    auto * joined = ggml_concat(ctx, cache_in, x, 1);
+    auto * x_cat_tcb = ggml_cont(ctx, ggml_permute(ctx, joined, 1, 0, 2, 3));
     ggml_tensor * col = ggml_im2col(ctx, weight_, x_cat_tcb, 1, 0, 0, 0, 1, 0, false, GGML_TYPE_F32);
     ggml_tensor * col_2d = ggml_reshape_2d(ctx, col, K * Cin_w, dt * B);
     ggml_tensor * w_2d = ggml_reshape_2d(ctx, weight_, K * Cin_w, Cout);
     ggml_tensor * mm = ggml_mul_mat(ctx, w_2d, col_2d);
+    if (tiles_) {
+        ggml_mul_mat_set_f16_tiles(mm, tiles_);
+    }
     ggml_tensor * y = ggml_reshape_3d(ctx, mm, Cout, dt, B);
     if (bias_ != nullptr) {
         ggml_tensor * bias_broadcast = ggml_reshape_3d(ctx, bias_, Cout, 1, 1);
         y                            = ggml_add(ctx, y, bias_broadcast);
     }
     if (new_cache != nullptr) {
-        ggml_tensor * x_cont = x;
-        if (x_cont->op != GGML_OP_RESHAPE && x_cont->op != GGML_OP_NONE) {
-            x_cont = ggml_cont(ctx, x_cont);
-        }
-        ggml_tensor * x_cat_ctb = ggml_concat(ctx, cache_in, x_cont, 1);
-        x_cat_ctb               = ggml_cont(ctx, x_cat_ctb);
-        const size_t nb1    = x_cat_ctb->nb[1];
-        const size_t nb2    = x_cat_ctb->nb[2];
-        const size_t offset = nb1 * static_cast<size_t>(dt);
-        ggml_tensor * tail_view = ggml_view_3d(ctx, x_cat_ctb, Cin, pad, B, nb1, nb2, offset);
-        ggml_tensor * tail_ctb = ggml_cont(ctx, tail_view);
-        *new_cache = tail_ctb;
+        *new_cache = ggml_view_3d(ctx, joined, Cin, pad, B, joined->nb[1], joined->nb[2], dt * joined->nb[1]);
     }
     return y;
 }
@@ -1168,9 +1213,9 @@ fmCausalConvBlock::~fmCausalConvBlock() {
     delete conv2_;
 }
 // 绑定卷积块参数
-void fmCausalConvBlock::set_parameters(ggml_tensor * conv1_weight,
+void fmCausalConvBlock::set_parameters(fmMatrixWeight conv1_weight,
                                        ggml_tensor * conv1_bias,
-                                       ggml_tensor * conv2_weight,
+                                       fmMatrixWeight conv2_weight,
                                        ggml_tensor * conv2_bias,
                                        ggml_tensor * ln_weight,
                                        ggml_tensor * ln_bias) {
@@ -1270,14 +1315,7 @@ fmDebugContext fm_debug_get_context() {
 }
 // 构建线性层计算
 ggml_tensor * build_linear(ggml_context * ctx, ggml_tensor * x, ggml_tensor * weight, ggml_tensor * bias) {
-    if (weight == nullptr) {
-        return x;
-    }
-    ggml_tensor * y = ggml_mul_mat(ctx, weight, x);
-    if (bias != nullptr) {
-        y = ggml_add(ctx, y, bias);
-    }
-    return y;
+    return build_linear(ctx, x, {weight, nullptr}, bias);
 }
 // 构建 layer norm 计算
 ggml_tensor * build_layer_norm(ggml_context * ctx,
@@ -1301,14 +1339,11 @@ ggml_tensor * build_mish(ggml_context * ctx, ggml_tensor * x) {
     if (ctx == nullptr || x == nullptr) {
         return nullptr;
     }
-    ggml_tensor * zeros          = ggml_sub(ctx, x, x);
-    ggml_tensor * ones           = ggml_exp(ctx, zeros);
-    ggml_tensor * exp_x          = ggml_exp(ctx, x);
-    ggml_tensor * exp_x_plus_one = ggml_add(ctx, exp_x, ones);
-    ggml_tensor * softplus_x     = ggml_log(ctx, exp_x_plus_one);
-    ggml_tensor * tanh_softplus  = ggml_tanh(ctx, softplus_x);
-    ggml_tensor * y              = ggml_mul(ctx, x, tanh_softplus);
-    return y;
+    // mish(x) = x * tanh(softplus(x)). Use the existing unary ops instead of
+    // hand-building softplus from sub/exp/exp/add/log: 3 kernels instead of 7.
+    ggml_tensor * softplus_x    = ggml_softplus(ctx, x);
+    ggml_tensor * tanh_softplus = ggml_tanh(ctx, softplus_x);
+    return ggml_mul(ctx, x, tanh_softplus);
 }
 ggml_tensor * build_modulate(ggml_context * ctx, ggml_tensor * x, ggml_tensor * shift, ggml_tensor * scale) {
     if (ctx == nullptr || x == nullptr) {
@@ -1401,7 +1436,11 @@ void fmDiT::set_parameters(ggml_tensor * in_proj_weight, ggml_tensor * in_proj_b
     in_proj_weight_ = in_proj_weight;
     in_proj_bias_   = in_proj_bias;
 }
-// 构建 DiT blocks 的计算图
+ggml_tensor * fmDiT::build_time_embedding(ggml_context * ctx, ggml_tensor * time) const {
+    auto * embed = t_embedder_->build_forward_graph(ctx, time);
+    return ggml_reshape_3d(ctx, embed, hidden_size_, 1, embed->ne[1]);
+}
+
 ggml_tensor * fmDiT::build_blocks_forward_graph(ggml_context * ctx,
                                                 ggml_tensor *  x,
                                                 ggml_tensor *  t_embed,
@@ -1433,13 +1472,12 @@ ggml_tensor * fmDiT::build_forward_graph(ggml_context * ctx,
     const int64_t T = x->ne[1];
     const int64_t B = x->ne[2];
     (void) B;
-    ggml_tensor * t_embed = t_embedder_->build_forward_graph(ctx, t);
-    ggml_tensor * t_embed_3d = ggml_reshape_3d(ctx, t_embed, hidden_size_, 1, t_embed->ne[1]);
+    ggml_tensor * t_embed_3d = build_time_embedding(ctx, t);
     ggml_set_name(t_embed_3d, "fm_dit_t_embed");
     ggml_tensor * x_cat = ggml_concat(ctx, x, mu, 0);
     ggml_set_name(x_cat, "fm_dit_x_cat");
     if (spks != nullptr) {
-        ggml_tensor * spks_bt = fm_dit_broadcast_spks_over_time(ctx, spks, T, t_embed->ne[1]);
+        ggml_tensor * spks_bt = fm_dit_broadcast_spks_over_time(ctx, spks, T, t_embed_3d->ne[2]);
         x_cat                 = ggml_concat(ctx, x_cat, spks_bt, 0);
     }
     if (cond != nullptr) {
@@ -1502,11 +1540,10 @@ ggml_tensor * fmDiT::build_forward_chunk_graph(ggml_context *                   
     const int64_t T = x->ne[1];
     const int64_t B = x->ne[2];
     (void) B;
-    ggml_tensor * t_embed = t_embedder_->build_forward_graph(ctx, t);
-    ggml_tensor * t_embed_3d = ggml_reshape_3d(ctx, t_embed, hidden_size_, 1, t_embed->ne[1]);
+    ggml_tensor * t_embed_3d = build_time_embedding(ctx, t);
     ggml_tensor * x_cat = ggml_concat(ctx, x, mu, 0);
     if (spks != nullptr) {
-        ggml_tensor * spks_bt = fm_dit_broadcast_spks_over_time(ctx, spks, T, t_embed->ne[1]);
+        ggml_tensor * spks_bt = fm_dit_broadcast_spks_over_time(ctx, spks, T, t_embed_3d->ne[2]);
         x_cat                 = ggml_concat(ctx, x_cat, spks_bt, 0);
     }
     if (cond != nullptr) {
@@ -1556,8 +1593,7 @@ ggml_tensor * fmDiT::build_forward_chunk_graph_pre(ggml_context *               
         new_att_cache.clear();
         return nullptr;
     }
-    ggml_tensor * t_embed    = t_embedder_->build_forward_graph(ctx, t);
-    ggml_tensor * t_embed_3d = ggml_reshape_3d(ctx, t_embed, hidden_size_, 1, t_embed->ne[1]);
+    ggml_tensor * t_embed_3d = build_time_embedding(ctx, t);
     ggml_tensor * x_cat      = ggml_concat(ctx, x, cond_cat, 0);
     ggml_tensor * mask       = nullptr;
     return build_blocks_forward_chunk_graph(ctx, x_cat, t_embed_3d, mask, prev_cnn_cache, prev_att_cache, new_cnn_cache,
@@ -1631,9 +1667,9 @@ void fmDiTBlock::set_attention_parameters(ggml_tensor * to_q_weight,
                                           ggml_tensor * q_norm_bias,
                                           ggml_tensor * k_norm_weight,
                                           ggml_tensor * k_norm_bias,
-                                          ggml_tensor * proj_weight,
+                                          fmMatrixWeight proj_weight,
                                           ggml_tensor * proj_bias,
-                                          ggml_tensor * to_qkv_weight,
+                                          fmMatrixWeight to_qkv_weight,
                                           ggml_tensor * to_qkv_bias) {
     if (attn_ != nullptr) {
         attn_->set_parameters(to_q_weight, to_q_bias, to_k_weight, to_k_bias, to_v_weight, to_v_bias, q_norm_weight,
@@ -1641,9 +1677,9 @@ void fmDiTBlock::set_attention_parameters(ggml_tensor * to_q_weight,
                               to_qkv_bias);
     }
 }
-void fmDiTBlock::set_conv_parameters(ggml_tensor * conv1_weight,
+void fmDiTBlock::set_conv_parameters(fmMatrixWeight conv1_weight,
                                      ggml_tensor * conv1_bias,
-                                     ggml_tensor * conv2_weight,
+                                     fmMatrixWeight conv2_weight,
                                      ggml_tensor * conv2_bias,
                                      ggml_tensor * ln_weight,
                                      ggml_tensor * ln_bias) {
@@ -1651,15 +1687,21 @@ void fmDiTBlock::set_conv_parameters(ggml_tensor * conv1_weight,
         conv_->set_parameters(conv1_weight, conv1_bias, conv2_weight, conv2_bias, ln_weight, ln_bias);
     }
 }
-void fmDiTBlock::set_mlp_parameters(ggml_tensor * fc1_weight,
+void fmDiTBlock::set_mlp_parameters(fmMatrixWeight fc1_weight,
                                     ggml_tensor * fc1_bias,
-                                    ggml_tensor * fc2_weight,
+                                    fmMatrixWeight fc2_weight,
                                     ggml_tensor * fc2_bias) {
     if (mlp_ != nullptr) {
         mlp_->set_parameters(fc1_weight, fc1_bias, fc2_weight, fc2_bias);
     }
 }
-// 构建 DiT block 的前向计算图
+ggml_tensor * fmDiTBlock::build_modulation(ggml_context * ctx, ggml_tensor * activated, bool with_bias) const {
+    if (!ada_weight_) { return activated; }
+    auto * projection = ggml_mul_mat(ctx, ada_weight_, activated);
+    ggml_set_name(projection, flow_time_projection);
+    return with_bias && ada_bias_ ? ggml_add(ctx, projection, ada_bias_) : projection;
+}
+
 ggml_tensor * fmDiTBlock::build_forward_graph(ggml_context * ctx,
                                               ggml_tensor *  x,
                                               ggml_tensor *  c,
@@ -1667,8 +1709,7 @@ ggml_tensor * fmDiTBlock::build_forward_graph(ggml_context * ctx,
     if (x == nullptr || c == nullptr) {
         return nullptr;
     }
-    ggml_tensor * c_silu  = build_silu(ctx, c);
-    ggml_tensor * ada_out = build_linear(ctx, c_silu, ada_weight_, ada_bias_);
+    ggml_tensor * ada_out = build_modulation(ctx, build_silu(ctx, c));
     ggml_tensor * chunks[9];
     fm_dit_blk_split_into_9_chunks(ctx, ada_out, hidden_size_, chunks);
     ggml_tensor * shift_msa  = chunks[0];
@@ -1709,8 +1750,7 @@ ggml_tensor * fmDiTBlock::build_forward_chunk_graph(ggml_context * ctx,
     if (x == nullptr || c == nullptr) {
         return nullptr;
     }
-    ggml_tensor * c_silu  = build_silu(ctx, c);
-    ggml_tensor * ada_out = build_linear(ctx, c_silu, ada_weight_, ada_bias_);
+    ggml_tensor * ada_out = build_modulation(ctx, build_silu(ctx, c));
     ggml_tensor * chunks[9];
     fm_dit_blk_split_into_9_chunks(ctx, ada_out, hidden_size_, chunks);
     ggml_tensor * shift_msa  = chunks[0];
@@ -1800,6 +1840,13 @@ static void free_gguf_context(gguf_context * ctx) {
         gguf_free(ctx);
     }
 }
+bool fm_fused_qkv_enabled() {
+    static const bool enabled = [] {
+        const char * s = std::getenv("OMNI_T2W_FUSED_QKV");
+        return (s == nullptr) || (s[0] != '0');
+    }();
+    return enabled;
+}
 static void free_ggml_context(ggml_context * ctx) {
     if (ctx) {
         ggml_free(ctx);
@@ -1818,11 +1865,8 @@ fmFlowMatchingModelLoaderGGUF::~fmFlowMatchingModelLoaderGGUF() {
 // 释放旧资源并重置状态
 void fmFlowMatchingModelLoaderGGUF::reset() {
     tensors_.clear();
+    matrix_tiles_.clear();
     fused_qkv_.clear();
-    free_backend_buffer(buf_fused_);
-    buf_fused_ = nullptr;
-    free_ggml_context(ctx_fused_);
-    ctx_fused_ = nullptr;
     free_backend_buffer(buf_weights_);
     buf_weights_ = nullptr;
     free_ggml_context(ctx_data_);
@@ -1872,8 +1916,15 @@ bool fmFlowMatchingModelLoaderGGUF::load_from_file(const std::string & gguf_path
         const size_t off = gguf_get_data_offset(ctx_gguf_) + gguf_get_tensor_offset(ctx_gguf_, i);
         offsets.emplace(std::string(name), off);
     }
+    auto * device = ggml_backend_get_device(backend);
+    using NewTiles = ggml_tensor * (*)(ggml_backend_dev_t, ggml_context *, int64_t, int64_t);
+    auto * reg = device ? ggml_backend_dev_backend_reg(device) : nullptr;
+    auto new_tiles = reg ? reinterpret_cast<NewTiles>(
+            ggml_backend_reg_get_proc_address(reg, "ggml_backend_metal_new_matmul_tiles")) : nullptr;
     ggml_init_params data_params{};
-    data_params.mem_size   = static_cast<size_t>(n_tensors + 1) * ggml_tensor_overhead();
+    const bool fuse_qkv = fm_fused_qkv_enabled();
+    const size_t owners = fuse_qkv ? size_t(n_tensors)/3 : 0; // two owners per six GGUF tensors
+    data_params.mem_size = (size_t(n_tensors) * (new_tiles ? 2 : 1) + owners + 1) * ggml_tensor_overhead();
     data_params.mem_buffer = nullptr;
     data_params.no_alloc   = true;
     ctx_data_              = ggml_init(data_params);
@@ -1882,6 +1933,14 @@ bool fmFlowMatchingModelLoaderGGUF::load_from_file(const std::string & gguf_path
         return false;
     }
     tensors_.reserve(static_cast<size_t>(n_tensors));
+    if (fuse_qkv) { prepare_qkv_views(); }
+    if (new_tiles) {
+        for (auto & group : fused_qkv_) {
+            auto * w = group.projection.weight;
+            group.projection.tiles = new_tiles(device, ctx_data_, w->ne[0], w->ne[1]);
+            if (group.projection.tiles) { matrix_tiles_.emplace(w, group.projection.tiles); }
+        }
+    }
     std::vector<ggml_tensor *> to_load;
     to_load.reserve(static_cast<size_t>(n_tensors));
     for (int64_t i = 0; i < n_tensors; ++i) {
@@ -1894,10 +1953,26 @@ bool fmFlowMatchingModelLoaderGGUF::load_from_file(const std::string & gguf_path
             LOG_ERROR( "fmFlowMatchingModelLoaderGGUF: missing meta tensor: %s\n", name);
             return false;
         }
-        ggml_tensor * data_tensor = ggml_dup_tensor(ctx_data_, meta_tensor);
-        ggml_set_name(data_tensor, name);
-        tensors_.emplace(std::string(name), data_tensor);
+        auto * data_tensor = get_tensor(name);
+        if (!data_tensor) {
+            data_tensor = ggml_dup_tensor(ctx_data_, meta_tensor);
+            tensors_.emplace(name, ggml_set_name(data_tensor, name));
+        }
         to_load.push_back(data_tensor);
+        const int dims = ggml_n_dims(data_tensor);
+        if (new_tiles && !data_tensor->view_src && data_tensor->type == GGML_TYPE_F32 && (dims == 2 || dims == 3)) {
+            const int64_t rows = data_tensor->ne[dims - 1];
+            const int64_t k = ggml_nelements(data_tensor)/rows;
+            // Other square matrices feed different operators, including the timestep embedder.
+            if (k == rows) {
+                const size_t len = std::strlen(name), suffix = sizeof(flow_attention_output) - 1;
+                if (len < suffix || std::strcmp(name + len - suffix, flow_attention_output) != 0) { continue; }
+            }
+            auto * tiles = new_tiles(device, ctx_data_, k, rows);
+            if (tiles) {
+                matrix_tiles_.emplace(data_tensor, tiles);
+            }
+        }
     }
     ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(backend_);
     buf_weights_                    = ggml_backend_alloc_ctx_tensors_from_buft(ctx_data_, buft);
@@ -1912,6 +1987,7 @@ bool fmFlowMatchingModelLoaderGGUF::load_from_file(const std::string & gguf_path
         return false;
     }
     std::vector<uint8_t> staging;
+    std::vector<ggml_fp16_t> packed;
     for (ggml_tensor * t : to_load) {
         if (!t || !t->name) {
             continue;
@@ -1939,104 +2015,76 @@ bool fmFlowMatchingModelLoaderGGUF::load_from_file(const std::string & gguf_path
             LOG_ERROR( "fmFlowMatchingModelLoaderGGUF: read failed for tensor: %s\n", t->name);
             return false;
         }
-    }
-    return true;
-}
-// Phase 2.3: build fused QKV weight/bias for all `depth` DiT blocks.
-// Allocates one extra backend buffer (ctx_fused_/buf_fused_) that holds
-// depth*(dim*3*dim + 3*dim) F32 scalars, downloads the existing to_{q,k,v}
-// weights/biases from backend via ggml_backend_tensor_get, concatenates them
-// on the host along the output dim (row axis ne[1] in ggml row-major), and
-// uploads the result back. Safe to call multiple times; a repeat call is a
-// no-op as long as depth/dim match the prior invocation.
-bool fmFlowMatchingModelLoaderGGUF::build_fused_qkv(int depth, int dim) {
-    if (depth <= 0 || dim <= 0) {
-        LOG_ERROR("fmFlowMatchingModelLoaderGGUF::build_fused_qkv: bad depth=%d dim=%d\n", depth, dim);
-        return false;
-    }
-    if (!backend_) {
-        LOG_ERROR("fmFlowMatchingModelLoaderGGUF::build_fused_qkv: backend is null\n");
-        return false;
-    }
-    if (!fused_qkv_.empty()) {
-        return static_cast<int>(fused_qkv_.size()) == depth;
-    }
-    const int64_t D    = static_cast<int64_t>(dim);
-    const int64_t D3   = 3 * D;
-    const size_t   es  = sizeof(float);
-    const size_t   w_elems = static_cast<size_t>(D * D3);
-    const size_t   b_elems = static_cast<size_t>(D3);
-    ggml_init_params fused_params{};
-    fused_params.mem_size   = static_cast<size_t>(2 * depth + 1) * ggml_tensor_overhead();
-    fused_params.mem_buffer = nullptr;
-    fused_params.no_alloc   = true;
-    ctx_fused_              = ggml_init(fused_params);
-    if (!ctx_fused_) {
-        LOG_ERROR("fmFlowMatchingModelLoaderGGUF::build_fused_qkv: ggml_init(ctx_fused) failed\n");
-        return false;
-    }
-    fused_qkv_.assign(static_cast<size_t>(depth), fmFusedQKV{});
-    for (int i = 0; i < depth; ++i) {
-        ggml_tensor * w = ggml_new_tensor_2d(ctx_fused_, GGML_TYPE_F32, D, D3);
-        ggml_tensor * b = ggml_new_tensor_1d(ctx_fused_, GGML_TYPE_F32, D3);
-        if (!w || !b) {
-            LOG_ERROR("fmFlowMatchingModelLoaderGGUF::build_fused_qkv: ggml_new_tensor_{1d,2d} failed at block %d\n", i);
-            return false;
-        }
-        const std::string tag_w = "fm.fused_qkv.w." + std::to_string(i);
-        const std::string tag_b = "fm.fused_qkv.b." + std::to_string(i);
-        ggml_set_name(w, tag_w.c_str());
-        ggml_set_name(b, tag_b.c_str());
-        fused_qkv_[static_cast<size_t>(i)] = fmFusedQKV{ w, b };
-    }
-    ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(backend_);
-    buf_fused_                       = ggml_backend_alloc_ctx_tensors_from_buft(ctx_fused_, buft);
-    if (!buf_fused_) {
-        LOG_ERROR("fmFlowMatchingModelLoaderGGUF::build_fused_qkv: alloc_ctx_tensors_from_buft failed\n");
-        return false;
-    }
-    ggml_backend_buffer_set_usage(buf_fused_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-    std::vector<float> host_w(w_elems);
-    std::vector<float> host_b(b_elems);
-    const size_t seg_w = static_cast<size_t>(D * D);  // per-(q|k|v) weight slab in floats
-    for (int i = 0; i < depth; ++i) {
-        const std::string prefix = "estimator.blocks." + std::to_string(i) + ".attn.";
-        ggml_tensor * q_w = get_tensor(prefix + "to_q.weight");
-        ggml_tensor * k_w = get_tensor(prefix + "to_k.weight");
-        ggml_tensor * v_w = get_tensor(prefix + "to_v.weight");
-        ggml_tensor * q_b = get_tensor(prefix + "to_q.bias");
-        ggml_tensor * k_b = get_tensor(prefix + "to_k.bias");
-        ggml_tensor * v_b = get_tensor(prefix + "to_v.bias");
-        if (!q_w || !k_w || !v_w || !q_b || !k_b || !v_b) {
-            LOG_ERROR("fmFlowMatchingModelLoaderGGUF::build_fused_qkv: missing src tensor at block %d\n", i);
-            return false;
-        }
-        auto shape_ok = [D](const ggml_tensor * t, int ndim_expected) {
-            if (!t || t->type != GGML_TYPE_F32) return false;
-            if (ndim_expected == 2) {
-                return t->ne[0] == D && t->ne[1] == D && t->ne[2] == 1 && t->ne[3] == 1;
+        const auto it_tiles = matrix_tiles_.find(t->view_src ? t->view_src : t);
+        if (it_tiles != matrix_tiles_.end()) {
+            auto * tiles = it_tiles->second;
+            const auto * src = (const float *) (ggml_backend_buft_is_host(buft) ? t->data : staging.data());
+            const int64_t nk = tiles->ne[0], nr = tiles->ne[1], k = nk*tiles->ne[2];
+            // A Q/K/V view occupies complete row blocks in the fused projection.
+            const int64_t rows = ggml_nelements(t)/k;
+            GGML_ASSERT(rows % nr == 0 && t->view_offs % (nr*k*sizeof(float)) == 0);
+            packed.resize(ggml_nelements(t));
+            auto * out = packed.data();
+            for (int64_t row = 0; row < rows; row += nr) {
+                for (int64_t col = 0; col < k; col += nk) {
+                    for (int64_t r = row; r < row + nr; ++r) {
+                        ggml_fp32_to_fp16_row(src + r*k + col, out, nk);
+                        out += nk;
+                    }
+                }
             }
-            return t->ne[0] == D && t->ne[1] == 1 && t->ne[2] == 1 && t->ne[3] == 1;
-        };
-        if (!shape_ok(q_w, 2) || !shape_ok(k_w, 2) || !shape_ok(v_w, 2) ||
-            !shape_ok(q_b, 1) || !shape_ok(k_b, 1) || !shape_ok(v_b, 1)) {
-            LOG_ERROR("fmFlowMatchingModelLoaderGGUF::build_fused_qkv: shape mismatch at block %d (expected [%lld,%lld] weight / [%lld] bias)\n",
-                      i, (long long) D, (long long) D, (long long) D);
-            return false;
+            ggml_backend_tensor_set(tiles, packed.data(), t->view_offs/sizeof(float)*sizeof(ggml_fp16_t),
+                                    packed.size()*sizeof(ggml_fp16_t));
         }
-        ggml_backend_tensor_get(q_w, host_w.data() + 0 * seg_w, 0, seg_w * es);
-        ggml_backend_tensor_get(k_w, host_w.data() + 1 * seg_w, 0, seg_w * es);
-        ggml_backend_tensor_get(v_w, host_w.data() + 2 * seg_w, 0, seg_w * es);
-        ggml_backend_tensor_get(q_b, host_b.data() + 0 * D, 0, D * es);
-        ggml_backend_tensor_get(k_b, host_b.data() + 1 * D, 0, D * es);
-        ggml_backend_tensor_get(v_b, host_b.data() + 2 * D, 0, D * es);
-        ggml_tensor * w = fused_qkv_[static_cast<size_t>(i)].weight;
-        ggml_tensor * b = fused_qkv_[static_cast<size_t>(i)].bias;
-        ggml_backend_tensor_set(w, host_w.data(), 0, w_elems * es);
-        ggml_backend_tensor_set(b, host_b.data(), 0, b_elems * es);
     }
     return true;
 }
+void fmFlowMatchingModelLoaderGGUF::prepare_qkv_views() {
+    for (size_t layer = 0; ; ++layer) {
+        const auto prefix = "estimator.blocks." + std::to_string(layer) + ".attn.to_";
+        ggml_tensor * weights[3];
+        ggml_tensor * biases[3];
+        int64_t dim = 0;
+        for (int i = 0; i < 3; ++i) {
+            const auto name = prefix + "qkv"[i];
+            weights[i] = ggml_get_tensor(ctx_meta_, (name + ".weight").c_str());
+            biases[i] = ggml_get_tensor(ctx_meta_, (name + ".bias").c_str());
+            if (!weights[i] || !biases[i]) { return; }
+            if (i == 0) { dim = weights[i]->ne[0]; }
+            if (weights[i]->type != GGML_TYPE_F32 || !ggml_is_matrix(weights[i]) ||
+                weights[i]->ne[0] != dim || weights[i]->ne[1] != dim ||
+                biases[i]->type != GGML_TYPE_F32 || !ggml_is_vector(biases[i]) || biases[i]->ne[0] != dim) {
+                return;
+            }
+        }
+        auto * w = ggml_new_tensor_2d(ctx_data_, GGML_TYPE_F32, dim, 3*dim);
+        auto * b = ggml_new_tensor_1d(ctx_data_, GGML_TYPE_F32, 3*dim);
+        ggml_format_name(w, "fm.fused_qkv.w.%zu", layer);
+        ggml_format_name(b, "fm.fused_qkv.b.%zu", layer);
+        fused_qkv_.push_back({{w, nullptr}, b});
+        for (int i = 0; i < 3; ++i) {
+            auto * w_slice = ggml_view_2d(ctx_data_, w, dim, dim, w->nb[1], i*ggml_nbytes(weights[i]));
+            auto * b_slice = ggml_view_1d(ctx_data_, b, dim, i*ggml_nbytes(biases[i]));
+            tensors_.emplace(weights[i]->name, ggml_set_name(w_slice, weights[i]->name));
+            tensors_.emplace(biases[i]->name, ggml_set_name(b_slice, biases[i]->name));
+        }
+    }
+}
+
+const fmFlowMatchingModelLoaderGGUF::fmFusedQKV * fmFlowMatchingModelLoaderGGUF::fused_qkv(int depth, int dim) const {
+    if (depth <= 0 || size_t(depth) > fused_qkv_.size()) { return nullptr; }
+    for (int i = 0; i < depth; ++i) {
+        if (fused_qkv_[i].projection.weight->ne[0] != dim) { return nullptr; }
+    }
+    return fused_qkv_.data();
+}
+
+fmMatrixWeight fmFlowMatchingModelLoaderGGUF::get_matrix_weight(const std::string & name) const {
+    auto * weight = get_tensor(name);
+    const auto tiles = matrix_tiles_.find(weight);
+    return {weight, tiles == matrix_tiles_.end() ? nullptr : tiles->second};
+}
+
 // 按名称获取张量
 ggml_tensor * fmFlowMatchingModelLoaderGGUF::get_tensor(const std::string & name) const {
     const auto it = tensors_.find(name);
@@ -2104,9 +2152,9 @@ fmMLP::fmMLP(int          in_features,
     bias_(bias),
     drop_(drop) {}
 // 绑定 MLP 的权重参数
-void fmMLP::set_parameters(ggml_tensor * fc1_weight,
+void fmMLP::set_parameters(fmMatrixWeight fc1_weight,
                            ggml_tensor * fc1_bias,
-                           ggml_tensor * fc2_weight,
+                           fmMatrixWeight fc2_weight,
                            ggml_tensor * fc2_bias) {
     fc1_weight_ = fc1_weight;
     fc1_bias_   = fc1_bias;
@@ -2149,15 +2197,6 @@ void backend_tensor_set(ggml_backend_t backend,
         ggml_backend_tensor_set(tensor, data, 0, size_bytes);
     }
 }
-// Phase 2.3: env gate for fused QKV. Default ON (returns true when unset or
-// non-"0"), opt-out with OMNI_T2W_FUSED_QKV=0.  Evaluated once per process.
-bool fm_fused_qkv_enabled() {
-    static const bool enabled = [] {
-        const char * s = std::getenv("OMNI_T2W_FUSED_QKV");
-        return (s == nullptr) || (s[0] != '0');
-    }();
-    return enabled;
-}
 // 把 gguf 权重绑定到 DiT 模型
 void fm_loader_bind_all_weights(fmFlowMatchingModelLoaderGGUF & loader, fmDiT & dit) {
     fmTimestepEmbedder * te = dit.timestep_embedder();
@@ -2168,18 +2207,16 @@ void fm_loader_bind_all_weights(fmFlowMatchingModelLoaderGGUF & loader, fmDiT & 
     auto & blocks = dit.blocks();
     const int depth = (int) blocks.size();
     // Phase 2.3: optionally pre-build fused QKV weights once per loader.
-    const bool fused_enabled = fm_fused_qkv_enabled() && depth > 0 && dit.hidden_size() > 0 &&
-                               loader.build_fused_qkv(depth, dit.hidden_size());
-    const auto & fused_qkv = loader.fused_qkv();
+    const auto * fused_qkv = loader.fused_qkv(depth, dit.hidden_size());
     for (int i = 0; i < depth; ++i) {
         fmDiTBlock * blk = blocks[(size_t) i];
         blk->set_parameters(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                             loader.get_tensor("estimator.blocks." + std::to_string(i) + ".adaLN_modulation.1.weight"),
                             loader.get_tensor("estimator.blocks." + std::to_string(i) + ".adaLN_modulation.1.bias"));
-        ggml_tensor * qkv_w = nullptr;
+        fmMatrixWeight qkv_w{};
         ggml_tensor * qkv_b = nullptr;
-        if (fused_enabled && (size_t) i < fused_qkv.size()) {
-            qkv_w = fused_qkv[(size_t) i].weight;
+        if (fused_qkv) {
+            qkv_w = fused_qkv[(size_t) i].projection;
             qkv_b = fused_qkv[(size_t) i].bias;
         }
         blk->set_attention_parameters(
@@ -2193,17 +2230,17 @@ void fm_loader_bind_all_weights(fmFlowMatchingModelLoaderGGUF & loader, fmDiT & 
             loader.get_tensor("estimator.blocks." + std::to_string(i) + ".attn.q_norm.bias"),
             loader.get_tensor("estimator.blocks." + std::to_string(i) + ".attn.k_norm.weight"),
             loader.get_tensor("estimator.blocks." + std::to_string(i) + ".attn.k_norm.bias"),
-            loader.get_tensor("estimator.blocks." + std::to_string(i) + ".attn.proj.weight"),
+            loader.get_matrix_weight("estimator.blocks." + std::to_string(i) + flow_attention_output),
             loader.get_tensor("estimator.blocks." + std::to_string(i) + ".attn.proj.bias"), qkv_w, qkv_b);
-        blk->set_conv_parameters(loader.get_tensor("estimator.blocks." + std::to_string(i) + ".conv.block.1.weight"),
+        blk->set_conv_parameters(loader.get_matrix_weight("estimator.blocks." + std::to_string(i) + ".conv.block.1.weight"),
                                  loader.get_tensor("estimator.blocks." + std::to_string(i) + ".conv.block.1.bias"),
-                                 loader.get_tensor("estimator.blocks." + std::to_string(i) + ".conv.block.6.weight"),
+                                 loader.get_matrix_weight("estimator.blocks." + std::to_string(i) + ".conv.block.6.weight"),
                                  loader.get_tensor("estimator.blocks." + std::to_string(i) + ".conv.block.6.bias"),
                                  loader.get_tensor("estimator.blocks." + std::to_string(i) + ".conv.block.3.weight"),
                                  loader.get_tensor("estimator.blocks." + std::to_string(i) + ".conv.block.3.bias"));
-        blk->set_mlp_parameters(loader.get_tensor("estimator.blocks." + std::to_string(i) + ".mlp.fc1.weight"),
+        blk->set_mlp_parameters(loader.get_matrix_weight("estimator.blocks." + std::to_string(i) + ".mlp.fc1.weight"),
                                 loader.get_tensor("estimator.blocks." + std::to_string(i) + ".mlp.fc1.bias"),
-                                loader.get_tensor("estimator.blocks." + std::to_string(i) + ".mlp.fc2.weight"),
+                                loader.get_matrix_weight("estimator.blocks." + std::to_string(i) + ".mlp.fc2.weight"),
                                 loader.get_tensor("estimator.blocks." + std::to_string(i) + ".mlp.fc2.bias"));
     }
     fmFinalLayer * fl = dit.final_layer();
@@ -2344,15 +2381,6 @@ bool fmFlowMatchingGGUFModelLoader::load_from_gguf(const std::string & gguf_path
     }
     reset_stream();
     return true;
-}
-void fmFlowMatchingGGUFModelLoader::build_cosine_t_span(int n_timesteps, std::vector<float> & t_span_out) {
-    const int steps = n_timesteps > 0 ? n_timesteps : 1;
-    t_span_out.resize((size_t) steps + 1);
-    constexpr float kPi = 3.14159265358979323846f;
-    for (int i = 0; i <= steps; ++i) {
-        const float u          = (float) i / (float) steps;
-        t_span_out[(size_t) i] = 1.0f - std::cos(u * 0.5f * kPi);
-    }
 }
 void fmFlowMatchingGGUFModelLoader::fill_noise_ctb(std::vector<float> & noise_ctb,
                                                    int64_t              C,
@@ -2548,8 +2576,7 @@ bool fmFlowMatchingGGUFModelLoader::forward(const float *        mu_bct,
             fill_noise_ctb(noise_ctb, t_noise->ne[0], t_noise->ne[1], t_noise->ne[2], temperature, 0);
             backend_tensor_set(backend_, t_noise, noise_ctb.data(), noise_ctb.size() * sizeof(float));
         }
-        std::vector<float> t_span;
-        build_cosine_t_span(n_timesteps, t_span);
+        const auto t_span = flow_cosine_timesteps(n_timesteps);
         const int64_t B_total = 2 * B;
         for (int step = 0; step < n_timesteps; ++step) {
             char name_buf[64];
@@ -2699,8 +2726,7 @@ bool fmFlowMatchingGGUFModelLoader::forward_chunk(const float *        mu_bct,
             fill_noise_ctb(noise_ctb, t_noise->ne[0], t_noise->ne[1], t_noise->ne[2], temperature, offset_ct);
             backend_tensor_set(backend_, t_noise, noise_ctb.data(), noise_ctb.size() * sizeof(float));
         }
-        std::vector<float> t_span;
-        build_cosine_t_span(n_timesteps, t_span);
+        const auto t_span = flow_cosine_timesteps(n_timesteps);
         const int64_t B_total = 2 * B;
         for (int step = 0; step < n_timesteps; ++step) {
             char name_buf[80];
@@ -2958,39 +2984,43 @@ void ueEspnetRelPositionalEncoding::extend_pe(int32_t size) {
     if (size <= 0) {
         return;
     }
-    const int32_t need = std::max(size, max_len_);
-    if (max_len_ >= need && !pe_1td_.empty()) {
+    if (size > max_len_) {
+        max_len_ = size;
+    }
+    if (d_model_ == 0) {
         return;
     }
-    max_len_        = need;
-    const int64_t L = 2LL * max_len_ - 1;
-    pe_1td_.assign((size_t) (L * d_model_), 0.0f);
-    const float   log_10000 = std::log(10000.0f);
-    const int32_t half      = (d_model_ + 1) / 2;
-    std::vector<float> div_term((size_t) half, 0.0f);
-    for (int32_t k = 0; k < half; ++k) {
-        const int32_t dim    = 2 * k;
-        div_term[(size_t) k] = std::exp(-(log_10000 / (float) d_model_) * (float) dim);
+    const int32_t cached = int32_t((pe_1td_.size() / d_model_ + 1) / 2);
+    if (cached >= size) {
+        return;
     }
-    for (int64_t t_out = 0; t_out < L; ++t_out) {
-        int32_t pos = 0;
-        bool    neg = false;
-        if (t_out < max_len_) {
-            pos = (int32_t) (max_len_ - 1 - t_out);
-            neg = false;
-        } else {
-            pos = (int32_t) (t_out - max_len_ + 1);
-            neg = true;
-        }
+    // Keep zero at the center. Grow geometrically up to the configured range
+    // so repeated small extensions do not shift the entire table each time.
+    const int32_t extent = std::max<int64_t>(size, std::min<int64_t>(2LL * cached, max_len_));
+    const size_t old_count = pe_1td_.size();
+    pe_1td_.resize(size_t(2LL * extent - 1) * d_model_);
+    if (cached) {
+        auto old_end = pe_1td_.begin() + old_count;
+        std::move_backward(pe_1td_.begin(), old_end, old_end + size_t(extent - cached) * d_model_);
+    }
+    float * center = pe_1td_.data() + size_t(extent - 1) * d_model_;
+    const float log_10000 = std::log(10000.0f);
+    const int32_t half = (d_model_ + 1) / 2;
+    std::vector<float> div_term(half);
+    for (int32_t k = 0; k < half; ++k) {
+        div_term[k] = std::exp(-(log_10000 / (float) d_model_) * (float) (2*k));
+    }
+    for (int32_t pos = cached; pos < extent; ++pos) {
+        const size_t offset = size_t(pos) * d_model_;
         for (int32_t k = 0; k < half; ++k) {
-            const float   angle = (float) pos * div_term[(size_t) k];
-            const int32_t d0    = 2 * k;
-            const int32_t d1    = d0 + 1;
-            const float   s     = std::sin(angle);
-            const float   c     = std::cos(angle);
-            pe_1td_[(size_t) d0 + (size_t) d_model_ * (size_t) t_out] = neg ? -s : s;
-            if (d1 < d_model_) {
-                pe_1td_[(size_t) d1 + (size_t) d_model_ * (size_t) t_out] = c;
+            const float angle = (float) pos * div_term[k];
+            const float sine = std::sin(angle);
+            (center - offset)[2*k] = sine;
+            if (pos) {
+                (center + offset)[2*k] = -sine;
+            }
+            if (2*k + 1 < d_model_) {
+                (center - offset)[2*k + 1] = (center + offset)[2*k + 1] = std::cos(angle);
             }
         }
     }
@@ -3010,23 +3040,14 @@ ggml_tensor * ueEspnetRelPositionalEncoding::position_encoding(ggml_context * ct
 }
 // 生成位置编码数据
 void ueEspnetRelPositionalEncoding::position_encoding_host(int32_t size, std::vector<float> & out_1td) const {
-    out_1td.clear();
-    if (size <= 0) {
+    if (size <= 0 || d_model_ == 0) {
+        out_1td.clear();
         return;
     }
     const_cast<ueEspnetRelPositionalEncoding *>(this)->extend_pe(size);
-    const int64_t L      = 2LL * max_len_ - 1;
-    const int64_t center = L / 2;
-    const int64_t start  = center - size + 1;
-    const int64_t end    = center + size;
-    const int64_t len    = end - start;
-    out_1td.resize((size_t) (len * d_model_), 0.0f);
-    for (int64_t t = 0; t < len; ++t) {
-        const int64_t src_t = start + t;
-        const float * src   = pe_1td_.data() + (size_t) d_model_ * (size_t) src_t;
-        float *       dst   = out_1td.data() + (size_t) d_model_ * (size_t) t;
-        std::copy(src, src + d_model_, dst);
-    }
+    const size_t count = size_t(2LL * size - 1) * d_model_;
+    auto first = pe_1td_.begin() + (pe_1td_.size() - count) / 2;
+    out_1td.assign(first, first + count);
 }
 ggml_tensor * ueEspnetRelPositionalEncoding::build_position_encoding_placeholder(ggml_context * ctx,
                                                                                  int32_t        size,
@@ -4490,19 +4511,16 @@ ggml_tensor * ue_uce_slice_att_cache_layer(ggml_context * ctx, ggml_tensor * att
     const int64_t T   = att_cache_packed->ne[1];
     const int64_t H   = att_cache_packed->ne[2];
     const size_t  off = att_cache_packed->nb[3] * static_cast<size_t>(layer_idx * B);
-    ggml_tensor * v = ggml_view_4d(ctx, att_cache_packed, E, T, H, B, att_cache_packed->nb[1], att_cache_packed->nb[2],
-                                   att_cache_packed->nb[3], off);
-    return ggml_cont(ctx, v);
+    return ggml_view_4d(ctx, att_cache_packed, E, T, H, B, att_cache_packed->nb[1], att_cache_packed->nb[2],
+                        att_cache_packed->nb[3], off);
 }
 // 从张量中切片
 ggml_tensor * ue_uce_slice_att_cache_prefix(ggml_context * ctx, ggml_tensor * cache_full_ethb, int64_t offset1) {
     if (offset1 == 0) {
         return nullptr;
     }
-    ggml_tensor * v =
-        ggml_view_4d(ctx, cache_full_ethb, cache_full_ethb->ne[0], offset1, cache_full_ethb->ne[2],
-                     cache_full_ethb->ne[3], cache_full_ethb->nb[1], cache_full_ethb->nb[2], cache_full_ethb->nb[3], 0);
-    return ggml_cont(ctx, v);
+    return ggml_view_4d(ctx, cache_full_ethb, cache_full_ethb->ne[0], offset1, cache_full_ethb->ne[2],
+                        cache_full_ethb->ne[3], cache_full_ethb->nb[1], cache_full_ethb->nb[2], cache_full_ethb->nb[3], 0);
 }
 }  // namespace
 ueUpsampleConformerEncoderV2::ueUpsampleConformerEncoderV2(int32_t input_size,
@@ -6261,11 +6279,10 @@ ggml_tensor * hg2_snake::hg_snake_build_graph(ggml_context * ctx, ggml_tensor * 
         return nullptr;
     }
     ggml_tensor * alpha_1cb = ggml_reshape_3d(ctx, alpha_c, 1, C, 1);
-    ggml_tensor * alpha_tcb = ggml_repeat(ctx, alpha_1cb, x_tcb);
-    ggml_tensor * xa = ggml_mul(ctx, x_tcb, alpha_tcb);
+    ggml_tensor * xa = ggml_mul(ctx, x_tcb, alpha_1cb);
     ggml_tensor * s = ggml_sin(ctx, xa);
     ggml_tensor * s2 = ggml_mul(ctx, s, s);
-    ggml_tensor * denom = ggml_scale_bias(ctx, alpha_tcb, 1.0f, 1e-9f);
+    ggml_tensor * denom = ggml_scale_bias(ctx, alpha_1cb, 1.0f, 1e-9f);
     ggml_tensor * term = ggml_div(ctx, s2, denom);
     ggml_tensor * y = ggml_add(ctx, x_tcb, term);
     ggml_set_name(y, "hg2.snake.y_tcb");
@@ -6877,14 +6894,7 @@ bool bind_flow_matching_weights(flow_matching::fmFlowMatchingModelLoaderGGUF & l
     dit.set_parameters(loader.get_tensor("estimator.in_proj.weight"), loader.get_tensor("estimator.in_proj.bias"));
     auto & blocks = dit.blocks();
     const int depth = (int) blocks.size();
-    // Phase 2.3: env gate for fused QKV (same policy as fm_loader_bind_all_weights).
-    static const bool fused_env_on = [] {
-        const char * s = std::getenv("OMNI_T2W_FUSED_QKV");
-        return (s == nullptr) || (s[0] != '0');
-    }();
-    const bool fused_enabled = fused_env_on && depth > 0 && dit.hidden_size() > 0 &&
-                               loader.build_fused_qkv(depth, dit.hidden_size());
-    const auto & fused_qkv = loader.fused_qkv();
+    const auto * fused_qkv = loader.fused_qkv(depth, dit.hidden_size());
     // 按block索引绑定每层注意力/卷积/MLP参数
     for (int i = 0; i < depth; ++i) {
         flow_matching::fmDiTBlock * blk = blocks[(size_t) i];
@@ -6895,10 +6905,10 @@ bool bind_flow_matching_weights(flow_matching::fmFlowMatchingModelLoaderGGUF & l
         blk->set_parameters(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                             loader.get_tensor("estimator.blocks." + std::to_string(i) + ".adaLN_modulation.1.weight"),
                             loader.get_tensor("estimator.blocks." + std::to_string(i) + ".adaLN_modulation.1.bias"));
-        ggml_tensor * qkv_w = nullptr;
+        flow_matching::fmMatrixWeight qkv_w{};
         ggml_tensor * qkv_b = nullptr;
-        if (fused_enabled && (size_t) i < fused_qkv.size()) {
-            qkv_w = fused_qkv[(size_t) i].weight;
+        if (fused_qkv) {
+            qkv_w = fused_qkv[(size_t) i].projection;
             qkv_b = fused_qkv[(size_t) i].bias;
         }
         blk->set_attention_parameters(
@@ -6912,17 +6922,17 @@ bool bind_flow_matching_weights(flow_matching::fmFlowMatchingModelLoaderGGUF & l
             loader.get_tensor("estimator.blocks." + std::to_string(i) + ".attn.q_norm.bias"),
             loader.get_tensor("estimator.blocks." + std::to_string(i) + ".attn.k_norm.weight"),
             loader.get_tensor("estimator.blocks." + std::to_string(i) + ".attn.k_norm.bias"),
-            loader.get_tensor("estimator.blocks." + std::to_string(i) + ".attn.proj.weight"),
+            loader.get_matrix_weight("estimator.blocks." + std::to_string(i) + flow_attention_output),
             loader.get_tensor("estimator.blocks." + std::to_string(i) + ".attn.proj.bias"), qkv_w, qkv_b);
-        blk->set_conv_parameters(loader.get_tensor("estimator.blocks." + std::to_string(i) + ".conv.block.1.weight"),
+        blk->set_conv_parameters(loader.get_matrix_weight("estimator.blocks." + std::to_string(i) + ".conv.block.1.weight"),
                                  loader.get_tensor("estimator.blocks." + std::to_string(i) + ".conv.block.1.bias"),
-                                 loader.get_tensor("estimator.blocks." + std::to_string(i) + ".conv.block.6.weight"),
+                                 loader.get_matrix_weight("estimator.blocks." + std::to_string(i) + ".conv.block.6.weight"),
                                  loader.get_tensor("estimator.blocks." + std::to_string(i) + ".conv.block.6.bias"),
                                  loader.get_tensor("estimator.blocks." + std::to_string(i) + ".conv.block.3.weight"),
                                  loader.get_tensor("estimator.blocks." + std::to_string(i) + ".conv.block.3.bias"));
-        blk->set_mlp_parameters(loader.get_tensor("estimator.blocks." + std::to_string(i) + ".mlp.fc1.weight"),
+        blk->set_mlp_parameters(loader.get_matrix_weight("estimator.blocks." + std::to_string(i) + ".mlp.fc1.weight"),
                                 loader.get_tensor("estimator.blocks." + std::to_string(i) + ".mlp.fc1.bias"),
-                                loader.get_tensor("estimator.blocks." + std::to_string(i) + ".mlp.fc2.weight"),
+                                loader.get_matrix_weight("estimator.blocks." + std::to_string(i) + ".mlp.fc2.weight"),
                                 loader.get_tensor("estimator.blocks." + std::to_string(i) + ".mlp.fc2.bias"));
     }
     flow_matching::fmFinalLayer * fl = dit.final_layer();
@@ -7433,15 +7443,6 @@ void runner_ctb_to_bct(const std::vector<float> & ctb, int64_t C, int64_t T, int
         }
     }
 }
-void runner_build_cosine_t_span(int n_timesteps, std::vector<float> & t_span_out) {
-    const int steps = n_timesteps > 0 ? n_timesteps : 1;
-    t_span_out.resize((size_t) steps + 1);
-    constexpr float kPi = 3.14159265358979323846f;
-    for (int i = 0; i <= steps; ++i) {
-        const float u          = (float) i / (float) steps;
-        t_span_out[(size_t) i] = 1.0f - std::cos(u * 0.5f * kPi);
-    }
-}
 void runner_fill_noise_ctb(std::vector<float> & noise_ctb,
                     int64_t              C,
                     int64_t              T,
@@ -7514,8 +7515,7 @@ void runner_feed_cfm_noise_ts(ggml_backend_t backend,
         }
     }
     {
-        std::vector<float> t_span;
-        runner_build_cosine_t_span(n_timesteps, t_span);
+        const auto t_span = flow_cosine_timesteps(n_timesteps);
         const int64_t B_total = 2 * B;
         for (int step = 0; step < n_timesteps; ++step) {
             char name_buf[80];
@@ -7612,9 +7612,9 @@ struct flowGGUFModelRunner::streamSession {
     }
 };
 namespace {
-ggml_tensor * o5_cache_view(ggml_context * ctx, ggml_tensor * tensor, int64_t frames) {
+ggml_tensor * o5_cache_view(ggml_context * ctx, ggml_tensor * tensor, int64_t frames, size_t offset = 0) {
     return ggml_view_4d(ctx, tensor, tensor->ne[0], frames, tensor->ne[2], tensor->ne[3], tensor->nb[1], tensor->nb[2],
-                        tensor->nb[3], 0);
+                        tensor->nb[3], offset);
 }
 
 ggml_tensor * o5_trim_conformer_cache(ggml_context * ctx, ggml_tensor * att, int64_t prompt) {
@@ -7638,7 +7638,8 @@ ggml_tensor * o5_trim_conformer_cache(ggml_context * ctx, ggml_tensor * att, int
     return ggml_concat(ctx, token, mel, 3);
 }
 
-bool o5_copy_cache_to_device(ggml_tensor * dst, const std::vector<uint8_t> & bytes, int64_t frames) {
+bool o5_copy_cache_to_device(ggml_tensor * dst, const std::vector<uint8_t> & bytes, int64_t frames,
+                             size_t offset = 0, int64_t resident_frames = 0) {
     if (frames <= 0 || frames > dst->ne[1]) {
         return false;
     }
@@ -7646,23 +7647,65 @@ bool o5_copy_cache_to_device(ggml_tensor * dst, const std::vector<uint8_t> & byt
     if (bytes.size() != row * dst->ne[2] * dst->ne[3]) {
         return false;
     }
-    std::vector<uint8_t> padded(ggml_nbytes(dst), 0);
-    for (int64_t i = 0; i < dst->ne[2] * dst->ne[3]; ++i) {
-        std::memcpy(padded.data() + i * dst->nb[2], bytes.data() + i * row, row);
+    if (resident_frames == frames) { return true; }
+    size_t resident = size_t(resident_frames) * dst->nb[1];
+    const size_t pitch = dst->nb[2];
+    if (row == pitch) {
+        ggml_backend_tensor_set(dst, bytes.data(), 0, bytes.size());
+        return true;
     }
-    ggml_backend_tensor_set(dst, padded.data(), 0, padded.size());
+
+    // Pack into the allocation itself on unified memory. Device-only buffers
+    // still use one bulk upload, including the zero-filled history capacity.
+    std::unique_ptr<uint8_t[]> staging;
+    auto * target = static_cast<uint8_t *>(dst->data);
+    if (!ggml_backend_buffer_is_host_addressable(dst->buffer)) {
+        staging.reset(new uint8_t[ggml_nbytes(dst)]);
+        target = staging.get();
+        resident = 0;
+    }
+    for (int64_t i = 0; i < dst->ne[2] * dst->ne[3]; ++i) {
+        auto * plane = target + i * pitch;
+        std::memcpy(plane + offset, bytes.data() + i * row, row - resident);
+        if (resident == 0) {
+            std::memset(plane, 0, offset);
+            std::memset(plane + offset + row, 0, pitch - offset - row);
+        }
+    }
+    if (staging) {
+        ggml_backend_tensor_set(dst, staging.get(), 0, ggml_nbytes(dst));
+    }
     return true;
 }
 
-void o5_read_cache(ggml_tensor * src, int64_t frames, std::vector<uint8_t> & bytes, std::vector<int64_t> & ne) {
+void o5_read_cache(ggml_tensor * src, int64_t frames, std::vector<uint8_t> & bytes, std::vector<int64_t> & ne,
+                   size_t offset = 0) {
     std::vector<uint8_t> padded(ggml_nbytes(src));
     ggml_backend_tensor_get(src, padded.data(), 0, padded.size());
     size_t row = static_cast<size_t>(src->ne[0] * frames) * sizeof(float);
     bytes.resize(row * src->ne[2] * src->ne[3]);
     for (int64_t i = 0; i < src->ne[2] * src->ne[3]; ++i) {
-        std::memcpy(bytes.data() + i * row, padded.data() + i * src->nb[2], row);
+        std::memcpy(bytes.data() + i * row, padded.data() + i * src->nb[2] + offset, row);
     }
     ne = {src->ne[0], frames, src->ne[2], src->ne[3]};
+}
+
+std::string o5_time_input_name(int step) {
+    return "fm_cfm_t_in_chunk0_step" + std::to_string(step);
+}
+
+bool o5_upload_timesteps(ggml_backend_t backend, const ggml_cgraph * graph, int steps) {
+    const auto span = flow_cosine_timesteps(steps);
+    for (int step = 0; step < steps; ++step) {
+        auto name = o5_time_input_name(step);
+        auto * time = ggml_graph_get_tensor(graph, name.c_str());
+        if (!time) {
+            return false;
+        }
+        const float values[] = {span[step], span[step]};
+        backend_tensor_set(backend, time, values, sizeof(values));
+    }
+    return true;
 }
 
 void o5_prepare_graph(ggml_cgraph * graph, ggml_context * ctx) {
@@ -7707,6 +7750,7 @@ struct flowGGUFModelRunner::O5Session {
     ggml_tensor * spk = nullptr;
     int64_t conf_frames = 0;
     int64_t est_frames = 0;
+    int64_t resident_prompt_frames = 0;
     int64_t conf_cnn_frames = 6;
     bool finalized = false;
     int steps = 10;
@@ -7715,6 +7759,62 @@ struct flowGGUFModelRunner::O5Session {
     std::vector<float> noise_bct;
     int64_t noise_frames = 0;
     std::unique_ptr<Graph> steady;
+    struct Projection {
+        const ggml_tensor * weight;
+        ggml_tensor * value;
+    };
+    std::vector<Projection> projections;
+
+    // Keep the live graph topology: changing Metal command-buffer boundaries can
+    // change norm fusion and its rounding even if every projection is identical.
+    bool bind_projections(ggml_cgraph * graph) const {
+        size_t index = 0;
+        for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+            auto * node = ggml_graph_node(graph, i);
+            if (node->op != GGML_OP_MUL_MAT || std::strcmp(node->name, flow_time_projection) != 0) {
+                continue;
+            }
+            if (index >= projections.size() || projections[index].weight != node->src[0]) { return false; }
+            auto * value = projections[index++].value;
+            if (node->type != value->type || !ggml_are_same_shape(node, value) ||
+                ggml_backend_tensor_alloc(value->buffer, node, value->data) != GGML_STATUS_SUCCESS) {
+                return false;
+            }
+            node->flags &= ~GGML_TENSOR_FLAG_COMPUTE;
+        }
+        return index == projections.size();
+    }
+
+    bool allocate_and_prepare_conditions(ggml_backend_t backend, const flow_matching::fmDiT & estimator) {
+        Graph graph;
+        const size_t metadata = ggml_tensor_overhead() * GGML_DEFAULT_GRAPH_SIZE + ggml_graph_overhead();
+        graph.ctx = ggml_init({metadata, nullptr, true});
+        if (!graph.ctx) { return false; }
+        graph.graph = ggml_new_graph(graph.ctx);
+        auto persist = [&](ggml_tensor * src) {
+            auto * dst = ggml_dup_tensor(ctx, src);
+            ggml_build_forward_expand(graph.graph, ggml_cpy(graph.ctx, src, dst));
+            return dst;
+        };
+        for (int step = 0; step < steps; ++step) {
+            auto * time = ggml_new_tensor_1d(graph.ctx, GGML_TYPE_F32, 2);
+            ggml_set_name(time, o5_time_input_name(step).c_str());
+            auto * embedding = estimator.build_time_embedding(graph.ctx, time);
+            auto * activated = flow_matching::build_silu(graph.ctx, embedding);
+            for (auto * block : estimator.blocks()) {
+                auto * projection = block->build_modulation(graph.ctx, activated, false);
+                projections.push_back({projection->src[0], persist(projection)});
+            }
+        }
+        buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
+        if (!buffer) { return false; }
+        o5_prepare_graph(graph.graph, graph.ctx);
+        graph.alloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
+        return graph.alloc && ggml_gallocr_alloc_graph(graph.alloc, graph.graph) &&
+               o5_upload_timesteps(backend, graph.graph, steps) &&
+               ggml_backend_graph_compute(backend, graph.graph) == GGML_STATUS_SUCCESS;
+    }
+
     void init_noise(int64_t prompt_frames) {
         std::mt19937 rng{42};
         std::normal_distribution<float> distribution{0.0f, 1.0f};
@@ -7735,7 +7835,10 @@ struct flowGGUFModelRunner::O5Session {
     }
 };
 
-void flowGGUFModelRunner::set_version(T2WVersion version) {
+bool flowGGUFModelRunner::set_version(T2WVersion version) {
+    if (version == T2WVersion::O5 && loader_.backend() && !omni_use_independent_metal_queue(loader_.backend())) {
+        return false;
+    }
     version_ = version;
     if (loader_.model()) {
         loader_.model()->set_version(version);
@@ -7745,6 +7848,7 @@ void flowGGUFModelRunner::set_version(T2WVersion version) {
             block->set_internal_cache_limit(version != T2WVersion::O5);
         }
     }
+    return true;
 }
 
 bool flowGGUFModelRunner::o5_feed_inputs(ggml_context * ctx, int64_t frames) {
@@ -7776,17 +7880,6 @@ bool flowGGUFModelRunner::o5_feed_inputs(ggml_context * ctx, int64_t frames) {
         }
     }
     backend_tensor_set(loader_.backend(), noise, ctb.data(), ctb.size() * sizeof(float));
-    std::vector<float> span;
-    runner_build_cosine_t_span(o5_->steps, span);
-    for (int step = 0; step < o5_->steps; ++step) {
-        auto name = "fm_cfm_t_in_chunk0_step" + std::to_string(step);
-        auto * time = ggml_get_tensor(ctx, name.c_str());
-        if (!time) {
-            return false;
-        }
-        const float values[] = {span[step], span[step]};
-        backend_tensor_set(loader_.backend(), time, values, sizeof(values));
-    }
     runner_feed_enc_stream_pos(loader_.backend(), ctx, loader_.encoder());
     return true;
 }
@@ -7837,7 +7930,7 @@ bool flowGGUFModelRunner::o5_setup_cache(const int32_t * tokens, int64_t count, 
     backend_tensor_set(loader_.backend(), ids, tokens, count * sizeof(int32_t));
     backend_tensor_set(loader_.backend(), mel, mel_btc, frames * 80 * sizeof(float));
     backend_tensor_set(loader_.backend(), speaker, spk, 192 * sizeof(float));
-    if (!o5_feed_inputs(ctx, frames)) {
+    if (!o5_upload_timesteps(loader_.backend(), graph.graph, steps) || !o5_feed_inputs(ctx, frames)) {
         return false;
     }
     omni_set_cuda_disable_graph(loader_.backend(), true);
@@ -7891,11 +7984,10 @@ bool flowGGUFModelRunner::o5_init_cache(const flowStreamCacheHost & cache, const
     session->est_cnn = make(cache.estimator_cnn_ne, cache.estimator_cnn_ne[1]);
     session->est_att = make(cache.estimator_att_ne, frames + kO5EstimatorHistoryFrames);
     session->spk = ggml_new_tensor_2d(session->ctx, GGML_TYPE_F32, 192, 1);
-    session->buffer = ggml_backend_alloc_ctx_tensors(session->ctx, loader_.backend());
-    if (!session->buffer) {
+    session->steps = steps;
+    if (!session->allocate_and_prepare_conditions(loader_.backend(), *loader_.estimator())) {
         return false;
     }
-    session->steps = steps;
     session->temperature = temperature;
     session->init_noise(frames);
     session->base.cache = cache;
@@ -7923,7 +8015,8 @@ bool flowGGUFModelRunner::snapshot(O5FlowSnapshot & out) const {
     cache.conformer_cnn_ne.resize(3);
     o5_read_cache(o5_->conf_att, o5_->conf_frames, cache.conformer_att_cache, cache.conformer_att_ne);
     o5_read_cache(o5_->est_cnn, o5_->est_cnn->ne[1], cache.estimator_cnn_cache, cache.estimator_cnn_ne);
-    o5_read_cache(o5_->est_att, o5_->est_frames, cache.estimator_att_cache, cache.estimator_att_ne);
+    o5_read_cache(o5_->est_att, o5_->est_frames, cache.estimator_att_cache, cache.estimator_att_ne,
+                  o5_cache_tail_offset(o5_->est_att, o5_->est_frames));
     return true;
 }
 
@@ -7946,14 +8039,20 @@ bool flowGGUFModelRunner::restore(const O5FlowSnapshot & state) {
         !valid(o5_->est_att, c.estimator_att_ne, c.estimator_att_cache)) {
         return false;
     }
+    const bool base = &state == &o5_->base;
+    const int64_t resident = base ? o5_->resident_prompt_frames : 0;
+    // A foreign snapshot or a partial upload can replace the entire prompt.
+    o5_->resident_prompt_frames = 0;
     if (!o5_copy_cache_to_device(o5_->conf_cnn, c.conformer_cnn_cache, c.conformer_cnn_ne[1]) ||
         !o5_copy_cache_to_device(o5_->conf_att, c.conformer_att_cache, c.conformer_att_ne[1]) ||
         !o5_copy_cache_to_device(o5_->est_cnn, c.estimator_cnn_cache, c.estimator_cnn_ne[1]) ||
-        !o5_copy_cache_to_device(o5_->est_att, c.estimator_att_cache, c.estimator_att_ne[1])) {
+        !o5_copy_cache_to_device(o5_->est_att, c.estimator_att_cache, c.estimator_att_ne[1],
+                                 o5_cache_tail_offset(o5_->est_att, c.estimator_att_ne[1]), resident)) {
         return false;
     }
     o5_->conf_frames = c.conformer_att_ne[1];
     o5_->est_frames = c.estimator_att_ne[1];
+    o5_->resident_prompt_frames = base ? c.estimator_att_ne[1] : 0;
     o5_->conf_cnn_frames = c.conformer_cnn_ne[1];
     o5_->finalized = state.finalized;
     return true;
@@ -8002,7 +8101,9 @@ bool flowGGUFModelRunner::o5_inference(const int32_t * tokens, int64_t count, bo
         ggml_set_input(next->tokens);
         flow_matching::fmCFMCache input;
         input.cnn_cache = o5_->est_cnn;
-        input.att_cache = ggml_cont(ctx, o5_cache_view(ctx, o5_->est_att, o5_->est_frames));
+        // Each estimator step consumes its own slots before the graph writes them back.
+        input.att_cache = o5_cache_view(ctx, o5_->est_att, o5_->est_frames,
+                                        o5_cache_tail_offset(o5_->est_att, o5_->est_frames));
         flow_matching::fmCFMCache output;
         output.cnn_cache = o5_->est_cnn;
         output.att_cache = o5_->est_att;
@@ -8010,8 +8111,8 @@ bool flowGGUFModelRunner::o5_inference(const int32_t * tokens, int64_t count, bo
         loader_.decoder()->reset_stream_state();
         auto result = loader_.model()->build_inference_chunk_graph(
             ctx, next->tokens, o5_->spk, final, o5_->conf_cnn,
-            ggml_cont(ctx, o5_cache_view(ctx, o5_->conf_att, o5_->conf_frames)), &input, o5_->steps, o5_->temperature,
-            &output, next->graph, o5_->base.prompt_frames);
+            o5_cache_view(ctx, o5_->conf_att, o5_->conf_frames), &input, o5_->steps, o5_->temperature, &output,
+            next->graph, o5_->base.prompt_frames);
         if (!result.feat_ctb || !result.conformer_att_cache || !output.att_cache) {
             return false;
         }
@@ -8028,6 +8129,7 @@ bool flowGGUFModelRunner::o5_inference(const int32_t * tokens, int64_t count, bo
             ggml_build_forward_expand(next->graph, copy);
         }
         o5_prepare_graph(next->graph, ctx);
+        if (!o5_->bind_projections(next->graph)) { return false; }
         next->alloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(loader_.backend()));
         if (!ggml_gallocr_alloc_graph(next->alloc, next->graph)) {
             return false;
@@ -8041,12 +8143,17 @@ bool flowGGUFModelRunner::o5_inference(const int32_t * tokens, int64_t count, bo
         }
     }
     backend_tensor_set(loader_.backend(), graph->tokens, tokens, count * sizeof(int32_t));
-    if (!o5_feed_inputs(graph->ctx, graph->mel->ne[1])) {
+    if (!o5_upload_timesteps(loader_.backend(), graph->graph, o5_->steps) || !o5_feed_inputs(graph->ctx, graph->mel->ne[1])) {
         return false;
     }
     const bool disable_graph = !steady || !cuda_graphs_enabled_;
     if (disable_graph) {
         omni_set_cuda_disable_graph(loader_.backend(), true);
+    }
+    // Growing windows prepend before the prompt. A crop can replace its prefix,
+    // but the history at the right edge stays resident even if compute fails.
+    if (o5_->est_frames + graph->mel->ne[1] > o5_->est_att->ne[1]) {
+        o5_->resident_prompt_frames = std::min<int64_t>(o5_->resident_prompt_frames, kO5EstimatorHistoryFrames);
     }
     const ggml_status status = ggml_backend_graph_compute(loader_.backend(), graph->graph);
     if (disable_graph) {
@@ -9224,7 +9331,10 @@ bool Token2Mel::load_model(const std::string & encoder_gguf,
         }
     }
 
-    runner_.set_version(config.version);
+    if (!runner_.set_version(config.version)) {
+        LOG_ERROR("Token2Mel.load_model: could not configure the estimator command queue\n");
+        return false;
+    }
     runner_.set_num_threads(threads);
     runner_.set_export_caches_to_host(false);
 

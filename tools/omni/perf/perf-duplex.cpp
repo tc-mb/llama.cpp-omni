@@ -131,10 +131,11 @@ static TestModelPaths resolve_model_paths(const std::string & llm_path) {
     TestModelPaths p;
     p.llm = llm_path;
     p.base_dir = get_parent_dir(llm_path);
-    p.vision        = p.base_dir + "/vision/MiniCPM-o-4_5-vision-F16.gguf";
-    p.audio         = p.base_dir + "/audio/MiniCPM-o-4_5-audio-F16.gguf";
-    p.tts           = p.base_dir + "/tts/MiniCPM-o-4_5-tts-F16.gguf";
-    p.projector     = p.base_dir + "/tts/MiniCPM-o-4_5-projector-F16.gguf";
+    // Canonical O45 names first, else the first matching *.gguf (O5 layouts), same as omni-cli
+    p.vision        = omni_resolve_model_file(p.base_dir + "/vision", "MiniCPM-o-4_5-vision-F16.gguf", /*want_projector=*/false);
+    p.audio         = omni_resolve_model_file(p.base_dir + "/audio", "MiniCPM-o-4_5-audio-F16.gguf", /*want_projector=*/false);
+    p.tts           = omni_resolve_model_file(p.base_dir + "/tts", "MiniCPM-o-4_5-tts-F16.gguf", /*want_projector=*/false);
+    p.projector     = omni_resolve_model_file(p.base_dir + "/tts", "MiniCPM-o-4_5-projector-F16.gguf", /*want_projector=*/true);
     p.vision_coreml = p.base_dir + "/vision/coreml_minicpmo45_vit_all_f16.mlmodelc";
     return p;
 }
@@ -348,6 +349,9 @@ static void show_usage(const char * prog_name) {
         "  -c, --ctx-size <n>  上下文大小 (默认: 4096)\n"
         "  -ngl <n>            GPU 层数 (默认: 99)\n"
         "  --no-tts            禁用 TTS\n"
+        "  --moe-experts <dir> Stream routed MoE experts from an experts directory (LES; qwen35moe LLM only)\n"
+        "  --moe-slot-bank <n> Resident routed expert slots per layer, required with --moe-experts\n"
+        "  -ub, --ubatch-size <n> Physical batch size (default: 512); with LES keep n * top-k <= slot bank\n"
         "  --omni              启用 omni 模式 (audio+vision)；默认已开\n"
         "  --vision-backend <m>  'metal'(默认) 或 'coreml'(ANE)\n"
         "  --vision-coreml <p>   CoreML/ANE 模型路径 (.mlmodelc)\n"
@@ -377,6 +381,9 @@ int main(int argc, char ** argv) {
     std::string vision_coreml_model_path;
     int n_ctx = 4096;
     int n_gpu_layers = 99;
+    std::string moe_experts;  // LES: expert-major experts directory for the LLM
+    int moe_slot_bank = 0;
+    int n_ubatch = 512;
     int media_type = 2;     // 1=audio only, 2=omni；默认 omni（硬编码样本含图像）
     bool use_tts = true;
     bool run_test = false;
@@ -400,6 +407,9 @@ int main(int argc, char ** argv) {
         else if ((arg == "-c" || arg == "--ctx-size") && i + 1 < argc) { n_ctx = std::atoi(argv[++i]); }
         else if (arg == "-ngl" && i + 1 < argc) { n_gpu_layers = std::atoi(argv[++i]); }
         else if (arg == "--no-tts") { use_tts = false; }
+        else if (arg == "--moe-experts" && i + 1 < argc) { moe_experts = argv[++i]; }
+        else if (arg == "--moe-slot-bank" && i + 1 < argc) { moe_slot_bank = std::atoi(argv[++i]); }
+        else if ((arg == "-ub" || arg == "--ubatch-size") && i + 1 < argc) { n_ubatch = std::atoi(argv[++i]); }
         else if (arg == "--omni") { media_type = 2; }
         else if (arg == "--vision-backend" && i + 1 < argc) {
             vision_backend = argv[++i];
@@ -473,6 +483,9 @@ int main(int argc, char ** argv) {
     params.tts_model    = paths.tts;
     params.n_ctx        = n_ctx;
     params.n_gpu_layers = n_gpu_layers;
+    params.moe_experts   = moe_experts;
+    params.moe_slot_bank = moe_slot_bank;
+    params.n_ubatch      = n_ubatch;
     if (vision_backend == "coreml") {
         params.vision_coreml_model_path = paths.vision_coreml;
     }

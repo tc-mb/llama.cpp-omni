@@ -170,6 +170,8 @@ static TestModelPaths resolve_model_paths(const std::string & llm_path) {
 
 // ==================== 双工测试核心 ====================
 
+static int g_slice_nums = -1;
+
 static void duplex_test_case(struct omni_context * ctx_omni,
                              const std::string & data_path_prefix,
                              int cnt,
@@ -186,6 +188,7 @@ static void duplex_test_case(struct omni_context * ctx_omni,
         std::string img = data_path_prefix + idx + ".jpg";
         if (file_exists(img)) frames[il].img_fname = img;
         frames[il].user_seq = il + 1;
+        frames[il].max_slice_nums = g_slice_nums;
         if (!file_exists(frames[il].aud_fname)) {
             fprintf(stderr, "[错误] 音频不存在: %s\n", frames[il].aud_fname.c_str());
             return;
@@ -261,6 +264,9 @@ static void duplex_test_case(struct omni_context * ctx_omni,
     int drain_completed = duplex_drain_llm_to_end_of_turn(ctx_omni, "./", 8,
                                                           speak, listen, sum_decode);
     omni_duplex_session_end(ctx_omni);
+    if (completed == cnt && cnt > 0 && ctx_omni->version == omni::OmniVersion::O5) {
+        GGML_ASSERT(llama_get_logits_ith(ctx_omni->ctx_llama, -1) != nullptr);
+    }
 
     double total_s = std::chrono::duration<double>(
         std::chrono::high_resolution_clock::now() - total_t0).count();
@@ -307,7 +313,9 @@ static void show_usage(const char * prog_name) {
         "  --vision-coreml <p>   CoreML/ANE 模型路径 (.mlmodelc)；--vision-backend=coreml 时\n"
         "                        若未指定则默认 <llm 同级目录>/vision/coreml_minicpmo45_vit_all_f16.mlmodelc\n"
         "  --test <prefix> <n> 指定测试数据前缀和 chunk 数量\n"
-        "  --moe-slot-bank <n>     MoE expert slot bank size (>0 enables LES expert paging)\n"
+        "  --temp/--top-k/--top-p/--repeat-penalty/--repeat-last-n  duplex text sampling (temp<=0: greedy)\n"
+        "  --force-listen <n>      force <|listen|> for the first n units\n"
+        "  --max-speak-tokens <n>  per-unit token budget (Python max_new_speak_tokens_per_chunk)\n"
         "  --stream-interval <ms>  push frame 的最小间隔 (默认 0=背靠背压测；\n"
         "                          设为 1000 模拟真实 MiniCPM-o 流式输入)\n"
         "  -o <dir>            输出目录 (默认: ./tools/omni/output)\n"
@@ -339,8 +347,11 @@ int main(int argc, char ** argv) {
     bool use_tts = true;
     bool run_test = false;
     int  stream_interval_ms = 0;  // 0 = 背靠背（压测）；真实流式建议 1000
-    // LES / MoE expert streaming (see docs/les). Default 0 keeps the inline-expert path.
-    int  moe_slot_bank = 0;       // >0 enables the slot bank (+ expert paging for LES ggufs)
+    // duplex text sampling, defaults of the Python reference session
+    float temp = 0.7f, top_p = 0.8f, repeat_penalty = 1.05f;
+    int   top_k = 20, repeat_last_n = 512;
+    int   force_listen = -1, max_speak_tokens = -1;
+    int   moe_slot_bank = 0;      // 0 = model default; >0 overrides common_params
     std::string test_prefix;
     int test_count = 0;
     std::string token2wav_device = "gpu";
@@ -385,12 +396,15 @@ int main(int argc, char ** argv) {
         else if (arg == "--stream-interval" && i + 1 < argc) {
             stream_interval_ms = std::atoi(argv[++i]);
         }
-        else if (arg == "--pcm-push") {
-            g_pcm_push = true;
-        }
-        else if (arg == "--moe-slot-bank" && i + 1 < argc) {
-            moe_slot_bank = std::atoi(argv[++i]);
-        }
+        else if (arg == "--temp" && i + 1 < argc) { temp = (float) std::atof(argv[++i]); }
+        else if (arg == "--top-k" && i + 1 < argc) { top_k = std::atoi(argv[++i]); }
+        else if (arg == "--top-p" && i + 1 < argc) { top_p = (float) std::atof(argv[++i]); }
+        else if (arg == "--repeat-penalty" && i + 1 < argc) { repeat_penalty = (float) std::atof(argv[++i]); }
+        else if (arg == "--repeat-last-n" && i + 1 < argc) { repeat_last_n = std::atoi(argv[++i]); }
+        else if (arg == "--max-slice-nums" && i + 1 < argc) { g_slice_nums = std::atoi(argv[++i]); }
+        else if (arg == "--force-listen" && i + 1 < argc) { force_listen = std::atoi(argv[++i]); }
+        else if (arg == "--max-speak-tokens" && i + 1 < argc) { max_speak_tokens = std::atoi(argv[++i]); }
+        else if (arg == "--moe-slot-bank" && i + 1 < argc) { moe_slot_bank = std::atoi(argv[++i]); }
         else {
             fprintf(stderr, "Unknown argument: %s\n", arg.c_str());
             show_usage(argv[0]);
@@ -475,6 +489,14 @@ int main(int argc, char ** argv) {
         printf("  Sampler seed: %u (env OMNI_SAMPLER_SEED to override)\n", seed);
     }
 
+    params.sampling.temp           = temp;
+    params.sampling.top_k          = top_k;
+    params.sampling.top_p          = top_p;
+    params.sampling.penalty_repeat = repeat_penalty;
+    params.sampling.penalty_last_n = repeat_last_n;
+    printf("  Sampling: temp=%.2f top_k=%d top_p=%.2f repeat_penalty=%.2f repeat_last_n=%d\n",
+           temp, top_k, top_p, repeat_penalty, repeat_last_n);
+
     std::string tts_bin_dir = get_parent_dir(paths.tts);
 
     common_init();
@@ -490,6 +512,8 @@ int main(int argc, char ** argv) {
     }
     ctx_omni->async = true;
     ctx_omni->ref_audio_path = ref_audio_path;
+    if (force_listen >= 0)     ctx_omni->force_listen_count = force_listen;
+    if (max_speak_tokens >= 2) ctx_omni->max_new_speak_tokens_per_chunk = max_speak_tokens;
 
     const std::string default_prefix = "tools/omni/assets/test_case/audio_test_case/audio_test_case_";
     duplex_test_case(ctx_omni,

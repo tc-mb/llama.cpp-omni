@@ -63,6 +63,8 @@ static void show_usage(const char * prog_name) {
         "  --ref-audio <path>  Reference audio for voice cloning (default: tools/omni/assets/default_ref_audio/default_ref_audio.wav)\n"
         "  -c, --ctx-size <n>  Context size (default: 4096)\n"
         "  -ngl <n>            Number of GPU layers (default: 99)\n"
+        "  -ub <n>             Micro-batch size (default: 0 = n_batch; duplex caps at one frame)\n"
+        "  --moe-slot-bank <n> Resident MoE expert slots per layer (0 = disable streaming)\n"
         "  --no-tts            Disable TTS output\n"
         "  --omni              Enable omni mode (audio + vision, media_type=2)\n"
         "  --o5                Force the MiniCPM-o 5 pipeline (auto-detected by default)\n"
@@ -236,6 +238,8 @@ int main(int argc, char ** argv) {
     std::string bench_vision_image;
     int n_ctx = 4096;
     int n_gpu_layers = 99;  // GPU 层数，默认 99
+    int n_ubatch = 0;       // 0 = use n_batch; duplex mode narrows this to one frame
+    int moe_slot_bank = 0;  // >0 enables LES expert slot bank
     int media_type = 1;     // 1=audio only, 2=omni (audio+vision)
     bool use_tts = true;
     bool run_test = false;
@@ -275,6 +279,12 @@ int main(int argc, char ** argv) {
         }
         else if (arg == "-ngl" && i + 1 < argc) {
             n_gpu_layers = std::atoi(argv[++i]);
+        }
+        else if (arg == "-ub" && i + 1 < argc) {
+            n_ubatch = std::atoi(argv[++i]);
+        }
+        else if (arg == "--moe-slot-bank" && i + 1 < argc) {
+            moe_slot_bank = std::atoi(argv[++i]);
         }
         else if (arg == "--no-tts") {
             use_tts = false;
@@ -434,6 +444,9 @@ int main(int argc, char ** argv) {
     params.vpm_batch_encode = vision_batch_encode;
     params.n_ctx = n_ctx;
     params.n_gpu_layers = n_gpu_layers;
+    // LES loads experts from the packed main.gguf; there is no separate experts directory
+    if (moe_slot_bank > 0) params.moe_slot_bank = moe_slot_bank;
+    if (n_ubatch > 0)      params.n_ubatch    = n_ubatch;
     
     // Projector 路径需要通过 tts_bin_dir 传递
     // omni.cpp 中 projector 路径计算: gguf_root_dir + "/projector.gguf"

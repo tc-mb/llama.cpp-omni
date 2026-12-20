@@ -22,6 +22,9 @@
 // Disable CUDA graph capture for eager calls.
 void omni_set_cuda_disable_graph(ggml_backend_t backend, bool disable);
 
+// Use a model-owned command queue on shared-memory Metal devices.
+bool omni_use_independent_metal_queue(ggml_backend_t backend);
+
 namespace omni {
 namespace flow_matching {
 class fmDiT;
@@ -163,6 +166,11 @@ class flowExtraModelLoaderGGUF {
 }  // namespace omni
 namespace omni {
 namespace flow_matching {
+struct fmMatrixWeight {
+    ggml_tensor * weight;
+    ggml_tensor * tiles;
+};
+
 class fmAttention {
   public:
     fmAttention(int   dim,
@@ -183,9 +191,9 @@ class fmAttention {
                         ggml_tensor * q_norm_bias,
                         ggml_tensor * k_norm_weight,
                         ggml_tensor * k_norm_bias,
-                        ggml_tensor * proj_weight,
+                        fmMatrixWeight proj_weight,
                         ggml_tensor * proj_bias,
-                        ggml_tensor * to_qkv_weight = nullptr,
+                        fmMatrixWeight to_qkv_weight = {},
                         ggml_tensor * to_qkv_bias   = nullptr);
     ggml_tensor * build_forward_graph(ggml_context * ctx, ggml_tensor * x, ggml_tensor * attn_mask) const;
     ggml_tensor * build_forward_chunk_graph(ggml_context * ctx,
@@ -217,13 +225,13 @@ class fmAttention {
     ggml_tensor * q_norm_bias_   = nullptr;
     ggml_tensor * k_norm_weight_ = nullptr;
     ggml_tensor * k_norm_bias_   = nullptr;
-    ggml_tensor * proj_weight_ = nullptr;
+    fmMatrixWeight proj_weight_{};
     ggml_tensor * proj_bias_   = nullptr;
     // Phase 2.3: fused Q/K/V linear weights and bias (optional).
     // When non-null, build_forward_graph / build_forward_chunk_graph replace
     // three separate mul_mat+add with a single fused mul_mat+add, then slice
     // via ggml_view_4d directly into [head_dim, num_heads, T, B] heads layout.
-    ggml_tensor * to_qkv_weight_ = nullptr;  // [dim, 3*dim]
+    fmMatrixWeight to_qkv_weight_{};  // [dim, 3*dim]
     ggml_tensor * to_qkv_bias_   = nullptr;  // [3*dim]
 };
 }  // namespace flow_matching
@@ -278,7 +286,6 @@ class fmCausalConditionalCFM {
                                              float          temperature,
                                              int64_t        offset_ct);
     static ggml_tensor * build_timestep_tensor(ggml_context * ctx, int64_t B_total, float t_value);
-    static void build_cosine_t_span(int n_timesteps, std::vector<float> & t_span_out);
 };
 }  // namespace flow_matching
 }  // namespace omni
@@ -289,7 +296,7 @@ namespace flow_matching {
 class fmCausalConv1d {
   public:
     fmCausalConv1d(int in_channels, int out_channels, int kernel_size);
-    void set_parameters(ggml_tensor * weight, ggml_tensor * bias);
+    void set_parameters(fmMatrixWeight weight, ggml_tensor * bias);
     ggml_tensor * build_forward_graph(ggml_context * ctx, ggml_tensor * x) const;
     ggml_tensor * build_forward_chunk_graph(ggml_context * ctx,
                                             ggml_tensor *  x,
@@ -303,6 +310,7 @@ class fmCausalConv1d {
     int out_channels_;
     int kernel_size_;
     ggml_tensor * weight_ = nullptr;
+    ggml_tensor * tiles_  = nullptr;
     ggml_tensor * bias_   = nullptr;
 };
 }  // namespace flow_matching
@@ -346,6 +354,7 @@ class fmDiT {
     ~fmDiT();
     void set_parameters(ggml_tensor * in_proj_weight, ggml_tensor * in_proj_bias);
     fmTimestepEmbedder * timestep_embedder() const { return t_embedder_; }
+    ggml_tensor * build_time_embedding(ggml_context * ctx, ggml_tensor * time) const;
     fmFinalLayer * final_layer() const { return final_layer_; }
     std::vector<fmDiTBlock *> & blocks() { return blocks_; }
     const std::vector<fmDiTBlock *> & blocks() const { return blocks_; }
@@ -448,19 +457,19 @@ class fmDiTBlock {
                                   ggml_tensor * q_norm_bias,
                                   ggml_tensor * k_norm_weight,
                                   ggml_tensor * k_norm_bias,
-                                  ggml_tensor * proj_weight,
+                                  fmMatrixWeight proj_weight,
                                   ggml_tensor * proj_bias,
-                                  ggml_tensor * to_qkv_weight = nullptr,
+                                  fmMatrixWeight to_qkv_weight = {},
                                   ggml_tensor * to_qkv_bias   = nullptr);
-    void set_conv_parameters(ggml_tensor * conv1_weight,
+    void set_conv_parameters(fmMatrixWeight conv1_weight,
                              ggml_tensor * conv1_bias,
-                             ggml_tensor * conv2_weight,
+                             fmMatrixWeight conv2_weight,
                              ggml_tensor * conv2_bias,
                              ggml_tensor * ln_weight,
                              ggml_tensor * ln_bias);
-    void set_mlp_parameters(ggml_tensor * fc1_weight,
+    void set_mlp_parameters(fmMatrixWeight fc1_weight,
                             ggml_tensor * fc1_bias,
-                            ggml_tensor * fc2_weight,
+                            fmMatrixWeight fc2_weight,
                             ggml_tensor * fc2_bias);
     ggml_tensor * build_forward_graph(ggml_context * ctx,
                                       ggml_tensor *  x,
@@ -474,6 +483,7 @@ class fmDiTBlock {
                                             ggml_tensor *  mask,
                                             ggml_tensor ** new_cnn_cache,
                                             ggml_tensor ** new_att_cache) const;
+    ggml_tensor * build_modulation(ggml_context * ctx, ggml_tensor * activated, bool with_bias = true) const;
     int hidden_size() const { return hidden_size_; }
     void set_internal_cache_limit(bool enabled) { attn_->set_internal_cache_limit(enabled); }
     int num_heads() const { return num_heads_; }
@@ -548,19 +558,16 @@ class fmFlowMatchingModelLoaderGGUF {
     ggml_tensor * get_tensor(const std::string & name) const;
     ggml_context * ctx_meta() const { return ctx_meta_; }
     ggml_context * ctx_data() const { return ctx_data_; }
+    fmMatrixWeight get_matrix_weight(const std::string & name) const;
     const std::string & path() const { return path_; }
     ggml_backend_t backend() const { return backend_; }
-    // Phase 2.3: build fused QKV weight + bias for `depth` blocks.
-    // Returns nullptr on failure.  Pointers are owned by this loader and live
-    // as long as the loader instance.  Safe to call multiple times; repeat
-    // calls are a no-op.
     struct fmFusedQKV {
-        ggml_tensor * weight = nullptr;  // [dim, 3*dim]
+        fmMatrixWeight projection{};     // [dim, 3*dim]
         ggml_tensor * bias   = nullptr;  // [3*dim]
     };
-    bool build_fused_qkv(int depth, int dim);
-    const std::vector<fmFusedQKV> & fused_qkv() const { return fused_qkv_; }
+    const fmFusedQKV * fused_qkv(int depth, int dim) const;
   private:
+    void prepare_qkv_views();
     void reset();
     std::string path_;
     gguf_context * ctx_gguf_ = nullptr;
@@ -569,11 +576,7 @@ class fmFlowMatchingModelLoaderGGUF {
     ggml_backend_t        backend_     = nullptr;
     ggml_backend_buffer_t buf_weights_ = nullptr;
     std::unordered_map<std::string, ggml_tensor *> tensors_;
-    // Phase 2.3: dedicated context + backend buffer for fused qkv weights.
-    // Kept separate from ctx_data_/buf_weights_ so the original gguf-sourced
-    // tensors are untouched and ordinary bind still works when fused is off.
-    ggml_context *        ctx_fused_ = nullptr;
-    ggml_backend_buffer_t buf_fused_ = nullptr;
+    std::unordered_map<const ggml_tensor *, ggml_tensor *> matrix_tiles_;
     std::vector<fmFusedQKV> fused_qkv_;
 };
 }  // namespace flow_matching
@@ -601,9 +604,9 @@ class fmMLP {
           const char * norm_layer      = nullptr,
           bool         bias            = true,
           float        drop            = 0.0f);
-    void set_parameters(ggml_tensor * fc1_weight,
+    void set_parameters(fmMatrixWeight fc1_weight,
                         ggml_tensor * fc1_bias,
-                        ggml_tensor * fc2_weight,
+                        fmMatrixWeight fc2_weight,
                         ggml_tensor * fc2_bias);
     ggml_tensor * build_forward_graph(ggml_context * ctx, ggml_tensor * x) const;
   private:
@@ -614,9 +617,9 @@ class fmMLP {
     const char * norm_layer_;
     bool         bias_;
     float        drop_;
-    ggml_tensor * fc1_weight_ = nullptr;
+    fmMatrixWeight fc1_weight_{};
     ggml_tensor * fc1_bias_   = nullptr;
-    ggml_tensor * fc2_weight_ = nullptr;
+    fmMatrixWeight fc2_weight_{};
     ggml_tensor * fc2_bias_   = nullptr;
 };
 }  // namespace flow_matching
@@ -738,7 +741,6 @@ class fmFlowMatchingGGUFModelLoader {
     void reset();
     bool init_backend(const std::string & device);
     bool bind_parameters();
-    static void build_cosine_t_span(int n_timesteps, std::vector<float> & t_span_out);
     static void fill_noise_ctb(std::vector<float> & noise_ctb,
                                int64_t              C,
                                int64_t              T,
@@ -834,9 +836,9 @@ class fmCausalConvBlock {
     fmCausalConvBlock(const fmCausalConvBlock &)             = delete;
     fmCausalConvBlock & operator=(const fmCausalConvBlock &) = delete;
     ~fmCausalConvBlock();
-    void set_parameters(ggml_tensor * conv1_weight,
+    void set_parameters(fmMatrixWeight conv1_weight,
                         ggml_tensor * conv1_bias,
-                        ggml_tensor * conv2_weight,
+                        fmMatrixWeight conv2_weight,
                         ggml_tensor * conv2_bias,
                         ggml_tensor * ln_weight,
                         ggml_tensor * ln_bias);
@@ -1671,7 +1673,7 @@ class flowGGUFModelRunner {
     void set_num_threads(int n_threads);
     const std::string & backend_name() const { return loader_.backend_name(); }
     void set_export_caches_to_host(bool enable) { export_caches_to_host_ = enable; }
-    void set_version(T2WVersion version);
+    bool set_version(T2WVersion version);
     void set_cuda_graphs(bool enabled) { cuda_graphs_enabled_ = enabled; }
     void set_reference_noise(std::vector<float> bct) { reference_noise_ = std::move(bct); }
     bool snapshot(O5FlowSnapshot & out) const;

@@ -67,6 +67,8 @@ static bool ensure_omni_model_paths_from_llm(common_params & params) {
     if (root.empty()) {
         return false;
     }
+    // canonical O45 names first (existing deployments), then any *.gguf in the
+    // component dir so O5 / future model layouts resolve without code changes.
     if (params.vpm_model.empty()) {
         params.vpm_model = omni_resolve_model_file(root + "/vision", "MiniCPM-o-4_5-vision-F16.gguf", /*want_projector=*/false);
     }
