@@ -1436,9 +1436,7 @@ ggml_tensor * llm_graph_context::build_ffn(
 }
 
 int64_t llm_graph_context::moe_n_expert_used(int il, int64_t n_default) const {
-    static constexpr int64_t max_tokens = 32;
-
-    if (cparams.warmup || n_default <= 0 || ubatch.n_tokens >= max_tokens) {
+    if (cparams.warmup || n_default <= 0) {
         return n_default;
     }
     // Runtime override takes precedence over the metadata table.
@@ -1449,7 +1447,11 @@ int64_t llm_graph_context::moe_n_expert_used(int il, int64_t n_default) const {
         return n_default;
     }
 
-    const int32_t n = hparams.moe_expert_prun[il];
+    // Decode and prefill have separate per-layer tables; missing entries fall
+    // back to n_default. Single-token steps (or moe_decode_phase) use decode.
+    const bool prefill = ubatch.n_tokens > 1 && !moe_decode_phase;
+    const int32_t n = prefill ? hparams.moe_expert_prun_prefill[il]
+                              : hparams.moe_expert_prun[il];
     if (n <= 0) {
         return n_default;
     }

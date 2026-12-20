@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Write a per-layer MoE top-k table into an existing GGUF model.
 
-The table is read by llama.cpp-omni as {arch}.moe_expert_prun and
-applied to decode only (small batches). Prefill keeps the model default.
+The table is read by llama.cpp-omni as {arch}.moe_expert_prun and applied to
+decode; --prefill writes {arch}.moe_expert_prun_prefill for prefill batches.
+The two tables are independent.
 
 The GGUF header is rebuilt and the tensor data is copied as-is, so this works on
 files that already exist without re-running the conversion.
@@ -24,6 +25,8 @@ import numpy as np  # noqa: E402
 from gguf import GGUFReader, GGUFWriter, GGUFValueType  # noqa: E402
 
 KEY_SUFFIX = "moe_expert_prun"
+# Large batches (prefill) read their own table; see moe_n_expert_used() in llama-graph.cpp.
+KEY_SUFFIX_PREFILL = "moe_expert_prun_prefill"
 
 
 def fail(message: str) -> None:
@@ -85,6 +88,8 @@ def rewrite(reader: GGUFReader, src: Path, dst: Path, key: str, topk: list[int])
     writer = GGUFWriter(dst, arch, use_temp_file=False)
     writer.data_alignment = int(reader.alignment)
 
+    # Everything but the table being written is copied verbatim, so the other table
+    # (decode vs prefill) survives a rewrite untouched.
     skip = {"general.architecture", key}
     for name, field in reader.fields.items():
         if name in skip or name.startswith("GGUF.") or not field.types:
@@ -134,10 +139,12 @@ def verify(dst: Path, key: str, topk: list[int]) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Set per-layer MoE top-k in a GGUF file")
+    parser = argparse.ArgumentParser(description="Set a per-layer MoE top-k table in a GGUF file")
     parser.add_argument("--model", required=True, type=Path, help="source GGUF (single file)")
     parser.add_argument("--topk", required=True,
                         help="comma separated values, a single value, or @table.json (list or layer -> topk)")
+    parser.add_argument("--prefill", action="store_true",
+                        help="write the prefill table (large batches) instead of the decode table")
     parser.add_argument("--out", type=Path, help="output GGUF (default: <model>-topk.gguf)")
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
@@ -158,11 +165,12 @@ def main() -> int:
         fail(f"{arch} is not a routed MoE model (block_count={n_layer}, expert_count={n_expert}, expert_used_count={n_expert_used})")
 
     topk = parse_topk(args.topk, n_layer, n_expert_used)
-    key = f"{arch}.{KEY_SUFFIX}"
+    key = f"{arch}.{KEY_SUFFIX_PREFILL if args.prefill else KEY_SUFFIX}"
 
     check_layout(reader, src)
 
-    dst = args.out.expanduser().resolve() if args.out else src.with_name(f"{src.stem}-topk{src.suffix}")
+    suffix = "-topk-prefill" if args.prefill else "-topk"
+    dst = args.out.expanduser().resolve() if args.out else src.with_name(f"{src.stem}{suffix}{src.suffix}")
     if dst == src:
         fail("output must differ from the input")
     if dst.exists() and not args.overwrite:
