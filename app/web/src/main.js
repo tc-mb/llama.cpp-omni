@@ -5,7 +5,7 @@
 import { brandMark } from './brand.js';
 import { toHtml } from './markdown.js';
 import { prepareImage } from './image.js';
-import { Engine, MODEL, ensureCrossOriginIsolation, probeWebGPU, formatEngine } from './engine.js';
+import { Engine, MODEL, IS_IOS, ensureCrossOriginIsolation, probeWebGPU, formatEngine } from './engine.js';
 import {
   loadConversations, saveConversations, createConversation, newMessage,
   titleFrom, formatWhen,
@@ -56,6 +56,7 @@ const state = {
   backend: null,        // 'gpu' | 'cpu' | null
   loading: false,
   stage: '',
+  blocked: '',          // set on devices that cannot run the model (iPhone / iPad)
 };
 
 const logLines = [];
@@ -69,7 +70,82 @@ function log(...parts) {
   if (logLines.length > 300) logLines.splice(0, logLines.length - 300);
   const pre = $('log');
   if (pre) pre.textContent = logLines.join('\n');
+  noteLoadStage(line);
 }
+
+// ---------- loading stage / elapsed time / screen wake lock ----------
+
+// Loading a model takes 40-120 s on a phone (start wasm, read weights, upload
+// to the GPU, compile shaders); a single "正在加载模型…" looks frozen. Map the
+// engine log milestones to a stage with the elapsed seconds. Log order is not
+// strictly monotonic — the vision projector repeats llama_model_loader /
+// load_hparams — so the stage only moves forward.
+const LOAD_STAGES = [
+  [/Calling wllamaStart|Loading "wllama\.wasm"/, '启动推理引擎'],
+  [/Loading model|llama_model_loader|load_hparams|llama_model_load/, '读取模型权重'],
+  [/load_tensors|WebGPU model buffer/, '上传权重到显卡'],
+  [/llama_kv_cache|llama_memory_recurrent|sched_reserve/, '分配显存与计算图'],
+  [/clip_ctx|clip_model_loader/, '加载视觉编码器'],
+  [/warmup:|reserve_compute_meta/, '预热计算图（编译着色器）'],
+];
+let loadStartedAt = 0;
+let loadTicker = 0;
+let loadStage = '';
+let loadStageRank = -1;
+
+function paintLoadElapsed() {
+  if (!state.loading || state.stage !== 'load' || !loadStage) return;
+  const seconds = Math.max(0, Math.floor((performance.now() - loadStartedAt) / 1000));
+  const hint = $('empty-hint');
+  if (hint) hint.textContent = `${loadStage} · 已用 ${seconds} 秒…`;
+}
+
+function noteLoadStage(line) {
+  if (!state.loading || state.stage !== 'load') return;
+  let rank = -1;
+  for (let i = 0; i < LOAD_STAGES.length; i += 1) {
+    if (LOAD_STAGES[i][0].test(line)) rank = i;
+  }
+  if (rank < 0 || rank < loadStageRank) return;
+  loadStageRank = rank;
+  loadStage = LOAD_STAGES[rank][1];
+  paintLoadElapsed();
+}
+
+function startLoadTicker() {
+  loadStartedAt = performance.now();
+  loadStage = '';
+  loadStageRank = -1;
+  clearInterval(loadTicker);
+  loadTicker = setInterval(paintLoadElapsed, 1000);
+}
+
+function stopLoadTicker() {
+  clearInterval(loadTicker);
+  loadTicker = 0;
+  loadStage = '';
+  loadStageRank = -1;
+}
+
+// Keep the screen awake while loading or generating: on a phone a lock or a
+// suspended background tab interrupts the minute-long load.
+let wakeLock = null;
+async function acquireWakeLock() {
+  if (!navigator.wakeLock || wakeLock || document.visibilityState !== 'visible') return;
+  try {
+    const lock = await navigator.wakeLock.request('screen');
+    wakeLock = lock;
+    lock.addEventListener('release', () => { if (wakeLock === lock) wakeLock = null; });
+  } catch { /* unsupported or refused: not fatal */ }
+}
+async function releaseWakeLock() {
+  const lock = wakeLock;
+  wakeLock = null;
+  try { await lock?.release(); } catch { /* ignore */ }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && (state.loading || state.sending)) acquireWakeLock();
+});
 
 let toastTimer = 0;
 function toast(text, ms = 2600) {
@@ -122,7 +198,11 @@ function emptyState() {
   const startButton = wrap.querySelector('#btn-start');
   const hint = wrap.querySelector('#empty-hint');
 
-  if (state.loading) {
+  if (state.blocked) {
+    startButton.disabled = true;
+    startButton.textContent = '当前设备暂不支持';
+    hint.textContent = state.blocked;
+  } else if (state.loading) {
     startButton.disabled = true;
     startButton.textContent = '准备中…';
     wrap.querySelector('#empty-progress').hidden = false;
@@ -143,6 +223,7 @@ function stageText() {
     case 'isolate': return '正在启用跨源隔离…';
     case 'gpu': return '正在检查 WebGPU…';
     case 'download': return '正在下载模型（只需一次）…';
+    case 'download-retry': return '下载中断，正在自动重试…';
     case 'cached': return '已找到浏览器缓存，正在加载…';
     case 'load': return '正在加载模型…';
     case 'fallback': return 'GPU 加载失败，改用 CPU 重试…';
@@ -247,7 +328,10 @@ function iconAction(icon, label, onClick) {
 
 async function startEngine() {
   if (state.loading || engine.ready) return;
+  if (state.blocked) { toast(state.blocked); return; }
   state.loading = true;
+  startLoadTicker();
+  acquireWakeLock();
   render();
   log('开始加载', settings);
 
@@ -260,6 +344,8 @@ async function startEngine() {
       onProgress: ({ loaded, total }) => progress(loaded, total),
       onStage: stage => {
         state.stage = stage;
+        // A GPU failure restarts the load on the CPU; stage progress starts over.
+        if (stage === 'fallback') { loadStage = ''; loadStageRank = -1; }
         const hint = $('empty-hint');
         if (hint) hint.textContent = stageText();
       },
@@ -281,6 +367,9 @@ async function startEngine() {
     render();
     toast(String(error.message ?? error), 5200);
     log('加载失败', String(error.stack ?? error));
+  } finally {
+    stopLoadTicker();
+    releaseWakeLock();
   }
 }
 
@@ -458,6 +547,7 @@ function editMessage(messageId) {
 }
 
 async function streamAnswer(conversation, userText, imageData) {
+  acquireWakeLock();
   const answer = newMessage('assistant', '');
   conversation.messages.push(answer);
   render();
@@ -516,6 +606,7 @@ async function streamAnswer(conversation, userText, imageData) {
     state.abort = null;
     state.sending = false;
     setSending(false);
+    if (!state.loading) releaseWakeLock();
     if (nearEnd()) scrollToEnd();
     $('input')?.focus();
   }
@@ -930,11 +1021,13 @@ function applySettings() {
 // ---------- chrome ----------
 
 function updateChrome() {
-  $('footnote-backend').textContent = engine.deviceLost
-    ? '后端：显卡设备已丢失（刷新页面恢复）'
-    : engine.ready
-      ? `后端：${engine.backend === 'gpu' ? 'WebGPU' : 'CPU'}`
-      : '模型：尚未加载';
+  $('footnote-backend').textContent = state.blocked
+    ? '当前设备暂不支持'
+    : engine.deviceLost
+      ? '后端：显卡设备已丢失（刷新页面恢复）'
+      : engine.ready
+        ? `后端：${engine.backend === 'gpu' ? 'WebGPU' : 'CPU'}`
+        : '模型：尚未加载';
 }
 
 function nearEnd() {
@@ -1054,6 +1147,10 @@ async function boot() {
   autogrow();
   updateChrome();
 
+  if (IS_IOS) {
+    state.blocked = 'iPhone / iPad 的浏览器内核（WebKit）缺少 WebGPU 必需的 subgroups 支持，内存也装不下约 1.8 GB 权重。请改用电脑上的 Chrome 或 Edge 打开本页。';
+  }
+
   // Isolation first: it reloads the page, and nothing else should run twice.
   if (!globalThis.crossOriginIsolated) {
     const isolated = await ensureCrossOriginIsolation();
@@ -1072,6 +1169,7 @@ async function boot() {
   $('input').focus();
 
   // Already downloaded? Then there is nothing to ask permission for: load it.
+  if (state.blocked) return;
   const cached = await engine.cachedBytes().catch(() => 0);
   if (cached > 0 && !engine.ready) startEngine();
 }

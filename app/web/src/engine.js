@@ -49,6 +49,23 @@ const SETUP_HINT = '缺少 vendor/wllama.js。请在 app/web 目录下先运行 
 // compute; an exclusive Web Lock turns that silent slowdown into a clear hint.
 const GPU_LOCK = 'lcomni:webgpu';
 
+// Phones need smaller batches than a desktop GPU. Measured on a Redmi K70E
+// (Mali-G615, Chrome 156, MiniCPM-V 4.7 1B): with 2048/256 the first token
+// took 27.4 s; 1024/128 cut it to 9.9 s and uses a smaller compute buffer;
+// 64 was slower again (39.3 s). Desktop keeps 2048/256.
+export const IS_ANDROID = /Android/i.test(navigator.userAgent || '');
+export const BATCH_DEFAULTS = IS_ANDROID
+  ? { n_batch: 1024, n_ubatch: 128 }
+  : { n_batch: 2048, n_ubatch: 256 };
+
+// iPhone / iPad run WebKit, whose WebGPU lacks the `subgroups` builtins the
+// ggml-webgpu shaders need (the shader fails to compile), and the CPU fallback
+// cannot hold ~1.8 GB of weights in one tab's wasm memory (measured: 1 GiB
+// crashes the tab, 768 MB barely fits). Every iOS browser is WebKit, so block
+// before downloading instead of fetching 1.8 GB and crashing.
+export const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent || '') ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
 // WebGPU drops the whole device when VRAM runs out; the error surfaces as
 // `(ABORT)` / `device lost` rather than a catchable OOM.
 export function isDeviceLoss(error) {
@@ -104,6 +121,25 @@ function clearCooldownParam() {
   window.history.replaceState(null, '', url);
 }
 
+// Can this adapter actually compile the ggml-webgpu shaders? Prefer the
+// `subgroups` feature flag (recent Chrome / Edge), but some versions do not
+// list it while still compiling the shader, so compiling a minimal module is
+// the fallback check — WebKit fails it.
+async function adapterCanRunShaders(adapter) {
+  if (adapter.features.has('subgroups')) return true;
+  let device;
+  try {
+    device = await adapter.requestDevice();
+    const module = device.createShaderModule({ code: 'enable subgroups; @compute @workgroup_size(1) fn main() {}' });
+    const info = await module.getCompilationInfo();
+    return !(info.messages || []).some(m => m.type === 'error');
+  } catch {
+    return false;
+  } finally {
+    try { device?.destroy(); } catch { /* ignore */ }
+  }
+}
+
 /** Is WebGPU usable here, and what is it? */
 export async function probeWebGPU() {
   if (!navigator.gpu) return { ok: false, reason: '浏览器不支持 WebGPU' };
@@ -111,6 +147,7 @@ export async function probeWebGPU() {
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) return { ok: false, reason: '没有可用的 GPU' };
     if (!adapter.features.has('shader-f16')) return { ok: false, reason: 'GPU 不支持 shader-f16' };
+    if (!(await adapterCanRunShaders(adapter))) return { ok: false, reason: 'GPU 不支持 subgroups 着色器' };
     const info = adapter.info ?? {};
     return { ok: true, name: `${info.vendor ?? ''} ${info.architecture ?? ''}`.trim() || 'WebGPU' };
   } catch (error) {
@@ -201,6 +238,40 @@ export class Engine {
     return instance;
   }
 
+  // Downloads break when the phone locks its screen, switches networks, or the
+  // browser closes the OPFS sync handle (`AccessHandle is closed`). Retry
+  // instead of dropping the user back on the start screen.
+  async #downloadWithRetry(files, onProgress, onStage) {
+    const retries = 2;
+    let lastError;
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      const controller = new AbortController();
+      try {
+        return await this.#wllama.modelManager.downloadModel(
+          { url: files.url, mmprojUrl: files.mmprojUrl },
+          {
+            progressCallback: ({ loaded, total }) => onProgress({ loaded, total }),
+            signal: controller.signal,
+          }
+        );
+      } catch (error) {
+        lastError = error;
+        if (attempt === retries) break;
+        // Both files download in parallel; only one coroutine failed while the
+        // other may still be writing OPFS. Abort it and give the worker time to
+        // exit, or the retry will fight it over the same file handle.
+        try { controller.abort(); } catch { /* ignore */ }
+        const why = String(error?.message ?? error).replace(/\s+/g, ' ').slice(0, 120);
+        this.#log('下载中断', `第 ${attempt + 1} 次失败：${why}；${attempt + 2} 秒后自动重试`);
+        onProgress({ loaded: 0, total: 0 });
+        onStage('download-retry');
+        await new Promise(resolve => setTimeout(resolve, 1000 * (attempt + 2)));
+        onStage('download');
+      }
+    }
+    throw lastError;
+  }
+
   async #acquireGpuLock() {
     if (!navigator.locks) return true;   // 老浏览器没有 Web Locks，只能放过
     if (this.#gpuLockHeld) return true;
@@ -272,6 +343,9 @@ export class Engine {
   } = {}) {
     if (this.#ready) return { backend: this.#backend, vision: this.#vision };
     if (this.#deviceLost) throw new Error('显卡设备已被系统回收，刷新页面后才能重新加载模型。');
+    if (IS_IOS) {
+      throw new Error('iPhone / iPad 的浏览器内核（WebKit）缺少 WebGPU 必需的 subgroups 支持，内存也装不下约 1.8 GB 权重。请改用电脑上的 Chrome 或 Edge 打开本页。');
+    }
 
     onStage('isolate');
     const isolated = await ensureCrossOriginIsolation();
@@ -306,18 +380,16 @@ export class Engine {
 
     if (!entry) {
       onStage('download');
-      entry = await this.#wllama.modelManager.downloadModel(
-        { url: files.url, mmprojUrl: files.mmprojUrl },
-        { progressCallback: ({ loaded, total }) => onProgress({ loaded, total }) }
-      );
+      entry = await this.#downloadWithRetry(files, onProgress, onStage);
     } else {
       this.#log('缓存命中', `${(entry.size / 1e6).toFixed(0)} MB`);
       onStage('cached');
     }
 
     // Match the configuration used by the LComni WebGPU client:
-    //   n_batch 2048 / n_ubatch 256 — 256 keeps the compute buffer at ~244 MiB
-    //     instead of ~489 MiB for 512, with the same prefill latency.
+    //   n_batch 2048 / n_ubatch 256 on desktop (256 keeps the compute buffer at
+    //     ~244 MiB instead of ~489 MiB for 512, with the same prefill latency);
+    //     1024/128 on Android, where small batches are both faster and lighter.
     //   checkpoint_min_step 0 — keep hybrid-attention context checkpoints so
     //     long conversations reuse the prefix instead of re-prefilling.
     //   n_threads — half the cores, leaving the rest to the page/compositor.
@@ -325,8 +397,8 @@ export class Engine {
     const options = {
       n_ctx: ctx,
       n_threads: threads,
-      n_batch: 2048,
-      n_ubatch: 256,
+      n_batch: BATCH_DEFAULTS.n_batch,
+      n_ubatch: BATCH_DEFAULTS.n_ubatch,
       checkpoint_min_step: 0,
       n_gpu_layers: useGpu ? 99999 : 0,
       offload_kqv: useGpu,
@@ -346,6 +418,7 @@ export class Engine {
       gpuLocked = true;
     }
 
+    this.#log('批量参数', `n_batch ${options.n_batch} / n_ubatch ${options.n_ubatch}${IS_ANDROID ? '（安卓）' : ''}`);
     onStage('load');
     try {
       await this.#wllama.loadModel(entry, options);
