@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  macOS Privacy Manifest for SideLamp.
+
+	  Every entry below reflects an API actually called in `app/macos/App/MiniCPM` or
+	  `app/macos/Packages/`. SideLamp performs inference locally on-device with no analytics,
+	  no crash reporter, and no accounts; the only outbound network traffic is user-initiated
+	  model downloads (and 1-byte Range host probes for those downloads).
+	-->
+	<key>NSPrivacyTracking</key>
+	<false/>
+	<key>NSPrivacyTrackingDomains</key>
+	<array/>
+	<key>NSPrivacyCollectedDataTypes</key>
+	<array/>
+	<key>NSPrivacyAccessedAPITypes</key>
+	<array>
+		<!--
+		  UserDefaults: app preferences, saved model directory bookmarks, global hotkey config,
+		  companion dock position, generation-switch guard, and localization overrides.
+		  CA92.1 — access to preferences written and read only by this app.
+		-->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>CA92.1</string>
+			</array>
+		</dict>
+		<!--
+		  File timestamps: `FileManager.attributesOfItem(atPath:)` is used to inspect file sizes
+		  and types (model validation, download resume, storage inventory, and container checks).
+		  C617.1 — access to metadata of files inside the app's own container or user-granted directories.
+		-->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
+			</array>
+		</dict>
+		<!--
+		  Disk space: `volumeAvailableCapacityForImportantUsageKey` checks available space on the
+		  managed-models volume before starting a model download (`ModelDownloadTransport.swift`).
+		  E174.1 — checking free space before writing files to disk.
+		-->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryDiskSpace</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>E174.1</string>
+			</array>
+		</dict>
+		<!--
+		  System boot time: `ProcessInfo.processInfo.systemUptime` measures elapsed time between
+		  local desk-presence samples (`MacCameraPresenceSensor.swift`).
+		  35F9.1 — measuring elapsed time between in-app events and driving internal timers.
+		-->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategorySystemBootTime</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>35F9.1</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>
