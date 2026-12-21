@@ -39,7 +39,11 @@
 #define MA_NO_ENGINE
 #define MA_NO_GENERATION
 #define MA_API static
+// miniaudio declares `ma_atomic_spinlock ma_atomic_global_lock;` without static/MA_API,
+// which collides with mtmd-helper.cpp when libomni and libmtmd are linked together.
+#define ma_atomic_global_lock omni_audition_ma_atomic_global_lock
 #include "miniaudio/miniaudio.h"
+#undef ma_atomic_global_lock
 
 struct omni_logger_state audition_g_logger_state = {GGML_LOG_LEVEL_CONT, omni_log_callback_default, NULL};
 

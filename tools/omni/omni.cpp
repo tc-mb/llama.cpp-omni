@@ -37,6 +37,7 @@
 #include "ggml-cuda.h"
 #endif
 
+#define STB_IMAGE_STATIC
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb/stb_image.h"
 
@@ -878,18 +879,40 @@ static bool encode_image_with_vision(vision_ctx * ctx_vision, int n_threads, con
     return true;
 }
 
+static constexpr int     kMaxVisionImageDim = 16384;
+static constexpr int64_t kMaxVisionPixels   = 64LL * 1024 * 1024;
+
 static void build_vision_image_from_data(const stbi_uc * data, int nx, int ny, vision_image_u8 * img) {
     img->nx = nx;
     img->ny = ny;
-    img->buf.resize(3 * nx * ny);
+    img->buf.resize((size_t) 3 * (size_t) nx * (size_t) ny);
     std::memcpy(img->buf.data(), data, img->buf.size());
 }
 
 bool vision_image_load_from_bytes(const unsigned char * bytes, size_t bytes_length, struct vision_image_u8 * img) {
-    int nx, ny, nc;
-    auto * data = stbi_load_from_memory(bytes, bytes_length, &nx, &ny, &nc, 3);
+    if (!bytes || bytes_length == 0 || bytes_length > (size_t) std::numeric_limits<int>::max() || !img) {
+        LOG_ERR("%s: invalid image buffer\n", __func__);
+        return false;
+    }
+    int nx = 0, ny = 0, nc = 0;
+    if (!stbi_info_from_memory(bytes, (int) bytes_length, &nx, &ny, &nc)) {
+        LOG_ERR("%s: failed to parse image header\n", __func__);
+        return false;
+    }
+    if (nx <= 0 || ny <= 0 || nx > kMaxVisionImageDim || ny > kMaxVisionImageDim ||
+        (int64_t) nx * (int64_t) ny > kMaxVisionPixels) {
+        LOG_ERR("%s: image dimensions out of bounds (%dx%d)\n", __func__, nx, ny);
+        return false;
+    }
+    auto * data = stbi_load_from_memory(bytes, (int) bytes_length, &nx, &ny, &nc, 3);
     if (!data) {
         LOG_ERR("%s: failed to decode image bytes\n", __func__);
+        return false;
+    }
+    if (nx <= 0 || ny <= 0 || nx > kMaxVisionImageDim || ny > kMaxVisionImageDim ||
+        (int64_t) nx * (int64_t) ny > kMaxVisionPixels) {
+        stbi_image_free(data);
+        LOG_ERR("%s: decoded image dimensions out of bounds (%dx%d)\n", __func__, nx, ny);
         return false;
     }
     build_vision_image_from_data(data, nx, ny, img);
@@ -955,7 +978,9 @@ struct omni_embed * omni_image_embed_make_with_filename(struct vision_ctx * ctx_
 
 static bool omni_image_embed_make_chunks_ex(struct vision_ctx * ctx_vision, int n_threads, std::string image_path,
                                             std::vector<std::vector<float>> & vision_chunks,
-                                            std::vector<std::pair<int, int>> * grids);
+                                            std::vector<std::pair<int, int>> * grids,
+                                            const std::vector<uint8_t> * bytes = nullptr,
+                                            const vision_image_u8 * decoded_img = nullptr);
 
 bool omni_image_embed_make_chunks_with_filename(struct vision_ctx * ctx_vision, int n_threads, std::string image_path,
                                                  std::vector<std::vector<float>> & vision_chunks) {
@@ -964,18 +989,28 @@ bool omni_image_embed_make_chunks_with_filename(struct vision_ctx * ctx_vision, 
 
 static bool omni_image_embed_make_chunks_ex(struct vision_ctx * ctx_vision, int n_threads, std::string image_path,
                                             std::vector<std::vector<float>> & vision_chunks,
-                                            std::vector<std::pair<int, int>> * grids) {
+                                            std::vector<std::pair<int, int>> * grids,
+                                            const std::vector<uint8_t> * bytes,
+                                            const vision_image_u8 * decoded_img) {
     std::lock_guard<std::mutex> vision_lock(g_vision_encode_mtx);
-    unsigned char* image_bytes;
-    long image_bytes_length;
-    auto loaded = load_file_to_bytes(image_path.c_str(), &image_bytes, &image_bytes_length);
-    if (!loaded) {
+    if (decoded_img) {
+        bool success = encode_image_with_vision_chunks(ctx_vision, n_threads, decoded_img, vision_chunks, grids);
+        if (success) {
+            LOG_INF("%s: created %d vision chunks from pre-decoded image (%dx%d)\n",
+                    __func__, (int)vision_chunks.size(), decoded_img->nx, decoded_img->ny);
+        }
+        return success;
+    }
+    unsigned char * image_bytes = nullptr;
+    long image_bytes_length = 0;
+    if (!bytes && !load_file_to_bytes(image_path.c_str(), &image_bytes, &image_bytes_length)) {
         LOG_ERR("%s: failed to load %s\n", __func__, image_path.c_str());
         return false;
     }
     
     vision_image_u8 * img = vision_image_u8_init();
-    if (!vision_image_load_from_bytes(image_bytes, image_bytes_length, img)) {
+    if (!vision_image_load_from_bytes(bytes ? bytes->data() : image_bytes,
+                                      bytes ? bytes->size() : image_bytes_length, img)) {
         vision_image_u8_free(img);
         free(image_bytes);
         LOG_ERR("%s: can't load image from bytes, is it a valid image?", __func__);
@@ -1260,6 +1295,9 @@ static int o5_window_cells(const omni_context * c, int p0, int p1) {
 }
 static int o5_window_live_cells(const omni_context * c) {
     return c->n_past - omni_kv_gap(c);
+}
+int omni_live_kv_cells(const struct omni_context * ctx_omni) {
+    return ctx_omni ? o5_window_live_cells(ctx_omni) : 0;
 }
 static void o5_window_note_gen(omni_context * c, llama_token id) {
     if (!o5_window_unit_mode(c)) return;
@@ -5791,9 +5829,12 @@ struct DuplexEncodeReq {
     int         index;
     int         max_slice_nums;
     std::shared_ptr<std::vector<float>> pcm;
+    std::shared_ptr<const std::vector<uint8_t>> image_bytes;
+    std::shared_ptr<const vision_image_u8> decoded_image;
 };
 
 struct DuplexPrefillPacket {
+    bool                            failed = false;
     std::vector<std::vector<float>> vision_embed;  // [0]=overview, [1..]=slices
     std::vector<std::pair<int, int>> vision_grid;  // token grid (rows, cols) per tile
     std::vector<float>              audio_embed;
@@ -5855,6 +5896,15 @@ struct DuplexPipeline {
 
     std::vector<llama_token> deferred_tokens;
 
+    // One decision boundary only. Never record or replay microphone or camera data.
+    struct ReplyStart {
+        std::vector<uint8_t> recurrent;
+        int position, dropped;
+        size_t sampled, extra, units, rounds;
+        std::mt19937 rng;
+    };
+    std::unique_ptr<ReplyStart> reply_start;
+
     std::atomic<int> in_flight_prefill{0};
     std::condition_variable in_flight_cv;
 };
@@ -5865,7 +5915,9 @@ static bool duplex_prefill(omni_context * ctx_omni,
                            const std::string & aud_fname,
                            const std::string & img_fname,
                            int index, int max_slice_nums,
-                           const std::shared_ptr<std::vector<float>> & pcm = nullptr);
+                           const std::shared_ptr<std::vector<float>> & pcm = nullptr,
+                           const std::shared_ptr<const std::vector<uint8_t>> & image_bytes = nullptr,
+                           const std::shared_ptr<const vision_image_u8> & decoded_image = nullptr);
 static bool duplex_decode(omni_context * ctx_omni,
                           const std::string & debug_dir,
                           int round_idx);
@@ -5981,6 +6033,19 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
                                 const std::string & base_output_dir,
                                 omni::OmniVersion version_request,
                                 bool fc_mode) {
+    return omni_init(params, media_type, use_tts, std::move(tts_bin_dir),
+                     tts_gpu_layers, token2wav_device, duplex_mode,
+                     existing_model, existing_ctx, base_output_dir,
+                     version_request, fc_mode, {}, 0);
+}
+
+struct omni_context * omni_init(struct common_params * params, int media_type, bool use_tts, std::string tts_bin_dir,
+                                int tts_gpu_layers, const std::string & token2wav_device, bool duplex_mode,
+                                llama_model * existing_model, llama_context * existing_ctx,
+                                const std::string & base_output_dir,
+                                omni::OmniVersion version_request,
+                                bool fc_mode,
+                                const std::string & token2wav_dir, int token2wav_steps) {
     // process the prompt
     print_with_timestamp("=== omni_init start\n");
     // if (params->prompt.empty() && params->interactive == false) {
@@ -6307,12 +6372,13 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
         if (last_slash != std::string::npos) {
             gguf_root_dir = gguf_root_dir.substr(0, last_slash);
         }
-        ctx_omni->token2wav_model_dir = gguf_root_dir + "/token2wav-gguf";
+        ctx_omni->token2wav_model_dir = token2wav_dir.empty() ? gguf_root_dir + "/token2wav-gguf" : token2wav_dir;
+        if (token2wav_steps > 0) ctx_omni->t2w_config.n_timesteps = token2wav_steps;
         
         std::string encoder_test = ctx_omni->token2wav_model_dir + "/encoder.gguf";
         {
             std::ifstream f(encoder_test);
-            if (!f.good() && !strict_cache) {
+            if (!f.good() && !strict_cache && token2wav_dir.empty()) {
                 ctx_omni->token2wav_model_dir = "tools/omni/token2wav-gguf";
                 print_with_timestamp("Token2Wav: trying fallback path %s\n", ctx_omni->token2wav_model_dir.c_str());
             } else if (f.good()) {
@@ -6420,7 +6486,7 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
                     encoder_gguf, flow_matching_gguf, flow_extra_gguf, prompt_cache_gguf,
                     vocoder_gguf, device_token2mel, device_vocoder, ctx_omni->t2w_config, coreml_model_path,
                     trt_vocoder_engine);
-            if (!init_ok && use_prompt_bundle && !strict_cache) {
+            if (!init_ok && use_prompt_bundle && !strict_cache && token2wav_dir.empty()) {
                 print_with_timestamp("Token2Wav: prompt_cache failed, fallback to prompt_bundle from %s\n", prompt_bundle_dir.c_str());
                 init_ok = ctx_omni->token2wav_session->init_from_prompt_bundle(
                         encoder_gguf, flow_matching_gguf, flow_extra_gguf, prompt_bundle_dir,
@@ -6584,6 +6650,10 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
         ctx_omni->special_token_user_audio_slot_end   = find_token("</user_audio_slot>");
         ctx_omni->special_token_ai_spoken_slot_start  = find_token("<ai_spoken_slot>");
         ctx_omni->special_token_ai_spoken_slot_end    = find_token("</ai_spoken_slot>");
+        ctx_omni->input_event_start = find_token("<input_event_slot>");
+        ctx_omni->input_event_end   = find_token("</input_event_slot>");
+        ctx_omni->standalone_start  = find_token("<standalone_event>");
+        ctx_omni->standalone_end    = find_token("</standalone_event>");
         const bool slot_tokens_present =
             ctx_omni->special_token_user_video_slot_start >= 0 && ctx_omni->special_token_user_video_slot_end >= 0 &&
             ctx_omni->special_token_user_audio_slot_start >= 0 && ctx_omni->special_token_user_audio_slot_end >= 0 &&
@@ -8164,7 +8234,7 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
     };
 
     const std::string dbg_dir = std::string(ctx_omni->base_output_dir) + "/llm_debug";
-    cross_platform_mkdir_p(dbg_dir);
+    if (!ctx_omni->duplex_unit_cb) cross_platform_mkdir_p(dbg_dir);
     print_with_timestamp("TTS thread (O5 duplex) started\n");
     ctx_omni->tts_state_reset_request = false;
     reset_talker();
@@ -8314,6 +8384,13 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
         }
         if (!ok) {
             LOG_ERR("TTS O5 duplex: failed to voice unit %d\n", unit_idx);
+            if (ctx_omni->duplex_unit_cb) {
+                ctx_omni->duplex_unit_cb(-1, {}, false);
+                pop_item();
+                done();
+                unit_idx++;
+                continue;
+            }
         }
 
         if (duplex_trace_on()) {
@@ -8326,7 +8403,7 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
                               ",\"end_of_turn\":" + (end_of_turn ? "true" : "false") +
                               ",\"tokens\":" + duplex_trace_arr(tokens) + "}");
         }
-        if (!item->text.empty()) {
+        if (!ctx_omni->duplex_unit_cb && !item->text.empty()) {
             FILE * f = fopen((dbg_dir + "/llm_text.txt").c_str(), "a");
             if (f) { fprintf(f, "%s\n", item->text.c_str()); fclose(f); }
         }
@@ -10823,6 +10900,7 @@ static void t2w_thread_func_o5(omni_context * ctx) {
     session.set_fc_turn_start(ctx->fc_mode);
     if (!session.begin_turn()) {
         LOG_ERR("O5 T2W initial turn reset failed\n");
+        if (ctx->duplex_unit_cb) ctx->duplex_unit_cb(-1, {}, false);
         return;
     }
     int round = -1;
@@ -10851,6 +10929,7 @@ static void t2w_thread_func_o5(omni_context * ctx) {
                 }
                 unit_pcm.clear();
                 new_turn = false;
+                lock.lock();
                 ctx->break_event.store(false);
                 info.cv.notify_all();
                 continue;
@@ -10863,6 +10942,7 @@ static void t2w_thread_func_o5(omni_context * ctx) {
         if (new_turn || (!ctx->duplex_mode && round >= 0 && event->round_idx != round)) {
             if (!session.begin_turn()) {
                 LOG_ERR("O5 T2W begin failed\n");
+                if (ctx->duplex_unit_cb) ctx->duplex_unit_cb(-1, {}, false);
                 info.processing.store(false);
                 break;
             }
@@ -10890,6 +10970,7 @@ static void t2w_thread_func_o5(omni_context * ctx) {
         }
         if (!success) {
             LOG_ERR("O5 T2W inference failed\n");
+            if (ctx->duplex_unit_cb) ctx->duplex_unit_cb(-1, {}, false);
             session.abort_turn();
             unit_pcm.clear();
         } else if (!ctx->break_event.load()) {
@@ -10899,7 +10980,9 @@ static void t2w_thread_func_o5(omni_context * ctx) {
                 if (ctx->duplex_mode && !ctx->fc_mode && !event->is_final && !unit_pcm.empty() && unit_pcm.size() < 24000) {
                     unit_pcm.insert(unit_pcm.begin(), 24000 - unit_pcm.size(), 0.0f);
                 }
-                if (ctx->audio_output_cb && (!unit_pcm.empty() || event->is_final) && !ctx->break_event.load()) {
+                if (ctx->duplex_unit_cb) {
+                    ctx->duplex_unit_cb(event->round_idx, unit_pcm, event->is_final);
+                } else if (ctx->audio_output_cb && (!unit_pcm.empty() || event->is_final) && !ctx->break_event.load()) {
                     if (std::getenv("OMNI_SPEECH_BENCH")) {
                         uint64_t h = 14695981039346656037ULL;
                         size_t first = 0;
@@ -10924,7 +11007,7 @@ static void t2w_thread_func_o5(omni_context * ctx) {
                     dir += suffix;
                 }
                 dir += "/tts_wav";
-                if (!unit_pcm.empty() && cross_platform_mkdir_p(dir)) {
+                if (!ctx->duplex_unit_cb && !unit_pcm.empty() && cross_platform_mkdir_p(dir)) {
                     const int base = ctx->duplex_mode && event->round_idx < 0
                             ? ctx->wav_turn_base.load() : std::max(0, event->round_idx) * 1000;
                     auto path = dir + "/wav_" + std::to_string(base + wav_index++) + ".wav";
@@ -11292,7 +11375,6 @@ void t2w_thread_func(struct omni_context * ctx_omni, common_params *params) {
 // ============================================================================
 
 static void duplex_encoder_thread_func(omni_context * ctx_omni, common_params * params);
-static void duplex_decode_unit_o5(omni_context * ctx_omni, common_params * params, const std::string & debug_dir, int round_idx);
 static void duplex_llm_thread_func(omni_context * ctx_omni, common_params * params);
 static bool duplex_init_emb_cache(omni_context * ctx_omni, common_params * params);
 
@@ -11378,7 +11460,7 @@ static void duplex_encoder_thread_func(omni_context * ctx_omni, common_params * 
         DuplexPrefillPacket * packet = new DuplexPrefillPacket();
         packet->index = req->index;
 
-        const bool has_img = !req->img_fname.empty() && ctx_omni->ctx_vision != nullptr;
+        const bool has_img = (req->decoded_image || req->image_bytes || !req->img_fname.empty()) && ctx_omni->ctx_vision != nullptr;
         const bool has_aud = !req->aud_fname.empty() || (req->pcm && !req->pcm->empty());
 
         auto t_enc_begin = std::chrono::high_resolution_clock::now();
@@ -11398,9 +11480,9 @@ static void duplex_encoder_thread_func(omni_context * ctx_omni, common_params * 
                     params->cpuparams.n_threads,
                     req->img_fname,
                     packet->vision_embed,
-                    &packet->vision_grid)) {
+                    &packet->vision_grid, req->image_bytes.get(), req->decoded_image.get())) {
                 LOG_ERR("Duplex encoder: vision encode failed for %s\n",
-                        req->img_fname.c_str());
+                        req->img_fname.empty() ? "<in-memory>" : req->img_fname.c_str());
                 packet->vision_embed.clear();
             }
             auto t1 = std::chrono::high_resolution_clock::now();
@@ -11465,6 +11547,8 @@ static void duplex_encoder_thread_func(omni_context * ctx_omni, common_params * 
             apm_ms = apm_task();
         }
 
+        packet->failed = ctx_omni->duplex_unit_cb && (packet->audio_embed.empty() ||
+                         ((req->decoded_image || req->image_bytes) && packet->vision_embed.empty()));
         auto t_enc_end = std::chrono::high_resolution_clock::now();
         double enc_wall_ms = std::chrono::duration<double, std::milli>(t_enc_end - t_enc_begin).count();
         duplex_phase::log("encoder id=%d vpm=%.2f apm=%.2f wall=%.2f", req->index, vpm_ms, apm_ms, enc_wall_ms);
@@ -11846,7 +11930,7 @@ static bool duplex_do_prefill_one_fused(omni_context * ctx_omni, common_params *
             fused_ntok += 1;
         }
     }
-    if (slot) {
+    if (slot && ctx_omni->live_user_text.empty()) {
         build_ok &= append_text_emb(dup, "<ai_spoken_slot>", fused, fused_ntok);
     }
 
@@ -11977,7 +12061,7 @@ static bool duplex_do_prefill_one_fused(omni_context * ctx_omni, common_params *
             ctx_omni->duplex_unit_positions.push_back(unit_start_pos);
         }
     }
-    ctx_omni->duplex_spoken_slot_open = slot;
+    ctx_omni->duplex_spoken_slot_open = slot && ctx_omni->live_user_text.empty();
 
     if (ctx_omni->fc_mode) {
         ctx_omni->fc_unit_index += 1;
@@ -12124,10 +12208,10 @@ static void duplex_do_prefill_one(omni_context * ctx_omni, common_params * param
             std::vector<llama_token> event_tokens(fc_in.encoded.begin(), fc_in.encoded.end());
             eval_tokens(ctx_omni, params, event_tokens, params->n_batch, &ctx_omni->n_past);
         }
-        if (slot) {
+        if (slot && ctx_omni->live_user_text.empty()) {
             feed_token(ctx_omni->special_token_ai_spoken_slot_start);
         }
-        ctx_omni->duplex_spoken_slot_open = slot;
+        ctx_omni->duplex_spoken_slot_open = slot && ctx_omni->live_user_text.empty();
 
         if (ctx_omni->fc_mode) {
             if (!fc_record_unit_prefill(ctx_omni, fc_in)) {
@@ -12188,6 +12272,8 @@ static llama_token duplex_sample_o5(struct omni_context * ctx_omni, common_param
         mask(ctx_omni->special_token_user_video_slot_start); mask(ctx_omni->special_token_user_video_slot_end);
         mask(ctx_omni->special_token_user_audio_slot_start); mask(ctx_omni->special_token_user_audio_slot_end);
         mask(ctx_omni->special_token_ai_spoken_slot_start);  mask(ctx_omni->special_token_ai_spoken_slot_end);
+        mask(ctx_omni->input_event_start); mask(ctx_omni->input_event_end);
+        mask(ctx_omni->standalone_start); mask(ctx_omni->standalone_end);
     }
 
     const auto & sp     = params->sampling;
@@ -12846,13 +12932,90 @@ static bool duplex_decode_non_spoken_o5(omni_context * ctx_omni, common_params *
     return true;
 }
 
-static void duplex_decode_unit_o5(omni_context * ctx_omni, common_params * params, const std::string & debug_dir, int round_idx) {
+// Keep the input prefill, but none of the unconfirmed reply. Attention is append-only
+// between evictions; the O5 recurrent layers need a separate snapshot before SPEAK.
+static void save_reply_start(omni_context * c, size_t sampled, const std::mt19937 & rng) {
+    auto & saved = c->duplex->reply_start;
+    saved.reset();
+    if (c->live_previous_unplayed || o5_window_unit_mode(c) || c->canvas_track_enabled) return;
+    constexpr auto flags = LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY;
+    const size_t size = llama_state_seq_get_size_ext(c->ctx_llama, 0, flags);
+    if (!size || size > (512u << 20)) return;
+    auto s = std::make_unique<DuplexPipeline::ReplyStart>();
+    s->recurrent.resize(size);
+    if (llama_state_seq_get_data_ext(c->ctx_llama, s->recurrent.data(), size, 0, flags) != size) return;
+    s->position = c->n_past;
+    s->dropped = c->kv_dropped_pos;
+    s->sampled = sampled;
+    s->extra = c->kv_extra_cells.size();
+    s->units = c->duplex_unit_positions.size();
+    s->rounds = c->round_start_positions.size();
+    s->rng = rng;
+    saved = std::move(s);
+}
+
+bool omni_duplex_cut_reply(omni_context * c) {
+    if (!c || !c->duplex_unit_cb || !c->duplex || !c->t2w_thread_info) return false;
+    auto s = std::move(c->duplex->reply_start);
+    if (!s || s->dropped != c->kv_dropped_pos || s->extra > c->kv_extra_cells.size() ||
+        s->sampled > c->duplex_generated_tokens.size() || s->units > c->duplex_unit_positions.size() ||
+        s->rounds > c->round_start_positions.size()) return false;
+
+    // Only called between synchronous units. The last callback precedes the vocoder's
+    // idle signal. Wait for abort_turn to discard even tokens that emitted no PCM yet.
+    auto & info = *c->t2w_thread_info;
+    {
+        std::unique_lock<std::mutex> lock(info.mtx);
+        omni_abort_audio(c);
+        if (!info.cv.wait_for(lock, std::chrono::seconds(2), [&] { return !c->break_event.load(); })) return false;
+    }
+    auto * llm = c->ctx_llama;
+    llama_synchronize(llm);
+    auto mem = llama_get_memory(llm);
+    const auto & bytes = s->recurrent;
+    if (llama_state_seq_set_data_ext(llm, bytes.data(), bytes.size(), 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) != bytes.size() ||
+        !llama_memory_seq_rm(mem, 0, s->position, -1) || llama_memory_seq_pos_max(mem, 0) != s->position - 1) return false;
+
+    c->n_past = s->position;
+    c->kv_extra_cells.resize(s->extra);
+    c->duplex_unit_positions.resize(s->units);
+    c->round_start_positions.resize(s->rounds);
+    c->duplex_generated_tokens.resize(s->sampled);
+    c->duplex_rng = s->rng;
+    c->duplex->deferred_tokens.clear();
+    c->duplex_unit_gen_text.clear();
+    c->duplex_unit_gen_tokens.clear();
+    c->duplex_spoken_slot_open = false;
+    c->current_turn_ended = true;
+    c->ended_with_listen = c->slide_last_was_listen = true;
+    audition_stream_reset(c->ctx_audio);
+    std::vector<llama_token> close = {c->special_token_listen};
+    if (c->duplex_slot_protocol) close.push_back(c->special_token_ai_spoken_slot_end);
+    close.push_back(c->special_token_unit_end);
+    return eval_tokens(c, c->params, close, c->params->n_batch, &c->n_past);
+}
+
+// One standalone user message after this unit's media. The model's delimiters
+// are host tokens; even literal tags in user text must stay ordinary text.
+static bool duplex_prefill_user_text(omni_context * c, common_params * params) {
+    auto body = common_tokenize(c->ctx_llama, c->live_user_text, false, false);
+    if (body.empty()) return false;
+    std::vector<llama_token> tail = {c->input_event_start, c->standalone_start};
+    tail.insert(tail.end(), body.begin(), body.end());
+    tail.insert(tail.end(), {c->standalone_end, c->input_event_end, c->special_token_ai_spoken_slot_start});
+    if (!eval_tokens(c, params, std::move(tail), params->n_batch, &c->n_past)) return false;
+    c->duplex_spoken_slot_open = true;
+    return true;
+}
+
+static bool duplex_decode_unit_o5(omni_context * ctx_omni, common_params * params, const std::string & debug_dir, int round_idx) {
     if (ctx_omni->fc_mode) {
         ctx_omni->fc_unit_decode_start_pos = ctx_omni->n_past;
         duplex_decode_spoken_fc_o5(ctx_omni, params, debug_dir, round_idx);
-        return;
+        return true;
     }
-    const bool has_talker = ctx_omni->use_tts && ctx_omni->tts_thread_info;
+    const bool text_only = ctx_omni->live_text_output;
+    const bool has_talker = !text_only && ctx_omni->use_tts && ctx_omni->tts_thread_info;
     const uint64_t audio_generation = has_talker ? ctx_omni->tts_thread_info->audio_generation.load() : 0;
     const llama_vocab * vocab = llama_model_get_vocab(llama_get_model(ctx_omni->ctx_llama));
     const int n_embd  = llama_n_embd(llama_get_model(ctx_omni->ctx_llama));
@@ -12864,8 +13027,12 @@ static void duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
                 ctx_omni->special_token_speak, listen);
     }
     const bool continuing_turn = !ctx_omni->current_turn_ended;
-    const bool force_listen = ctx_omni->force_listen_used < ctx_omni->force_listen_count;
-    if (force_listen) ctx_omni->force_listen_used++;
+    const bool startup = !ctx_omni->live_skip_startup && (!ctx_omni->duplex_unit_cb || !continuing_turn) &&
+                         ctx_omni->force_listen_used < ctx_omni->force_listen_count;
+    if (startup) ctx_omni->force_listen_used++;
+    const bool force_listen = startup || ctx_omni->live_listen_only;
+    const auto start_rng = ctx_omni->duplex_rng;
+    const size_t start_sampled = ctx_omni->duplex_generated_tokens.size();
 
     llama_token stop = LLAMA_TOKEN_NULL;
 
@@ -12898,6 +13065,9 @@ static void duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
         }
         sampled.push_back(id);
         is_listen = (id == listen);
+        if (j == 0 && !is_listen && !continuing_turn && ctx_omni->duplex_unit_cb) {
+            save_reply_start(ctx_omni, start_sampled, start_rng);
+        }
 
         if (id == listen || id == ctx_omni->special_token_chunk_eos || id == ctx_omni->special_token_chunk_tts_eos) {
             stop = id;
@@ -12906,12 +13076,16 @@ static void duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
 
         ctx_omni->current_turn_ended = false;
         float * hidden = nullptr;
-        eval_id_with_hidden(ctx_omni, params, id, &ctx_omni->n_past, hidden);
+        if (text_only) {
+            if (!eval_id(ctx_omni, params, id, &ctx_omni->n_past)) return false;
+        } else if (!eval_id_with_hidden(ctx_omni, params, id, &ctx_omni->n_past, hidden)) {
+            return false;
+        }
         end_of_turn = (id == ctx_omni->special_token_turn_eos);
         if (end_of_turn) ctx_omni->current_turn_ended = true;
-        if (j != 0 && hidden != nullptr) {
+        if (j != 0 && (text_only || hidden != nullptr)) {
             unit_ids.push_back(id);
-            unit_hidden.insert(unit_hidden.end(), hidden, hidden + n_embd);
+            if (hidden) unit_hidden.insert(unit_hidden.end(), hidden, hidden + n_embd);
             o5_window_note_gen(ctx_omni, id);
             if (ctx_omni->sliding_window_config.mode == "kv_surgery") {
                 sliding_window_mark_generation_end(ctx_omni);
@@ -12978,7 +13152,7 @@ static void duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
             dup->deferred_tokens.push_back(id);
             ctx_omni->n_past++;
         } else {
-            eval_id(ctx_omni, params, id, &ctx_omni->n_past, it + 1 == end);
+            if (!eval_id(ctx_omni, params, id, &ctx_omni->n_past, it + 1 == end)) return false;
         }
     }
 
@@ -13003,6 +13177,7 @@ static void duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
                           ",\"steps\":[" + step_trace + "]}");
     }
     if (has_talker && !enqueued) { enqueue_talker(); }
+    return true;
 }
 
 static bool duplex_do_decode(omni_context * ctx_omni, common_params * params,
@@ -13037,7 +13212,7 @@ static bool duplex_do_decode(omni_context * ctx_omni, common_params * params,
         ctx_omni->text_streaming  = true;
     }
 
-    if (ctx_omni->use_tts) {
+    if (ctx_omni->use_tts && !ctx_omni->live_text_output) {
         ctx_omni->speek_done = false;
     }
 
@@ -13045,9 +13220,17 @@ static bool duplex_do_decode(omni_context * ctx_omni, common_params * params,
 
     const bool o5_unit = ctx_omni->version == omni::OmniVersion::O5;
     if (o5_unit) {
+        auto fail_text_stream = [&]() {
+            std::lock_guard<std::mutex> tl(ctx_omni->text_mtx);
+            ctx_omni->text_done_flag = true;
+            ctx_omni->text_streaming = false;
+            ctx_omni->text_cv.notify_all();
+            return false;
+        };
 
         const auto t_fc_dec0 = std::chrono::high_resolution_clock::now();
-        duplex_decode_unit_o5(ctx_omni, params, debug_dir, round_idx >= 0 ? round_idx : ctx_omni->simplex_round_idx.load());
+        if (!ctx_omni->live_user_text.empty() && !duplex_prefill_user_text(ctx_omni, params)) return fail_text_stream();
+        if (!duplex_decode_unit_o5(ctx_omni, params, debug_dir, round_idx >= 0 ? round_idx : ctx_omni->simplex_round_idx.load())) return fail_text_stream();
         if (ctx_omni->fc_mode) {
             const double fc_ms = std::chrono::duration<double, std::milli>(
                 std::chrono::high_resolution_clock::now() - t_fc_dec0).count();
@@ -13446,6 +13629,17 @@ static void duplex_llm_thread_func(omni_context * ctx_omni, common_params * para
             }
             dup->llm_cv.notify_all();
 
+            if (packet && packet->failed) {
+                delete packet;
+                dup->in_flight_prefill.fetch_sub(1);
+                dup->in_flight_cv.notify_all();
+                {
+                    std::lock_guard<std::mutex> lk(dup->llm_mtx);
+                    decode_req->done.store(true);
+                }
+                dup->decode_done_cv.notify_all();
+                continue;
+            }
             if (packet) {
                 const int trace_n_past0 = ctx_omni->n_past;
                 if (duplex_trace_on()) {
@@ -13493,7 +13687,10 @@ static void duplex_llm_thread_func(omni_context * ctx_omni, common_params * para
         } else {
             decode_req->ok.store(false);
         }
-        decode_req->done.store(true);
+        {
+            std::lock_guard<std::mutex> lk(dup->llm_mtx);
+            decode_req->done.store(true);
+        }
         dup->decode_done_cv.notify_all();
     }
     print_with_timestamp("Duplex: llm_thread stopped\n");
@@ -13505,7 +13702,9 @@ static bool duplex_prefill(omni_context * ctx_omni,
                            const std::string & aud_fname,
                            const std::string & img_fname,
                            int index, int max_slice_nums,
-                           const std::shared_ptr<std::vector<float>> & pcm) {
+                           const std::shared_ptr<std::vector<float>> & pcm,
+                           const std::shared_ptr<const std::vector<uint8_t>> & image_bytes,
+                           const std::shared_ptr<const vision_image_u8> & decoded_image) {
     if (!ctx_omni || !ctx_omni->duplex) {
         LOG_ERR("duplex_prefill: pipeline not initialized\n");
         return false;
@@ -13518,6 +13717,8 @@ static bool duplex_prefill(omni_context * ctx_omni,
     req->index          = index;
     req->max_slice_nums = max_slice_nums;
     req->pcm            = pcm;
+    req->image_bytes    = image_bytes;
+    req->decoded_image  = decoded_image;
 
     {
         std::unique_lock<std::mutex> lk(dup->encoder_mtx);
@@ -13794,7 +13995,17 @@ bool stream_prefill(struct omni_context * ctx_omni, std::string aud_fname, std::
                 : (!ctx_omni->ref_audio_path.empty()
                     ? ctx_omni->ref_audio_path
                     : "tools/omni/assets/default_ref_audio/default_ref_audio.wav");
-            eval_string(ctx_omni, ctx_omni->params, voice_clone_prompt.c_str(), ctx_omni->params->n_batch, &ctx_omni->n_past, false);
+            if (!ctx_omni->live_system_prompt.empty()) {
+                auto tokens = common_tokenize(ctx_omni->ctx_llama, ctx_omni->live_system_prompt, false, false);
+                if (tokens.size() > 2048 ||
+                    !eval_string(ctx_omni, ctx_omni->params, "<|im_start|>system\nStreaming Duplex Conversation! ",
+                                 ctx_omni->params->n_batch, &ctx_omni->n_past, false) ||
+                    !eval_tokens(ctx_omni, ctx_omni->params, tokens, ctx_omni->params->n_batch, &ctx_omni->n_past) ||
+                    !eval_string(ctx_omni, ctx_omni->params, "\n<|audio_start|>", ctx_omni->params->n_batch,
+                                 &ctx_omni->n_past, false)) return false;
+            } else {
+                eval_string(ctx_omni, ctx_omni->params, voice_clone_prompt.c_str(), ctx_omni->params->n_batch, &ctx_omni->n_past, false);
+            }
             std::vector<uint8_t> ref_bytes;
             std::vector<float>   ref_pcm, ref_embed;
             int n_ref = -1;
@@ -14701,7 +14912,8 @@ static void duplex_session_prefill_worker_func(omni_context * ctx_omni) {
         sess->pending_cv.notify_all();
 
         bool ok = duplex_prefill(ctx_omni, pf.frame.aud_fname, pf.frame.img_fname,
-                                 (int)pf.frame_id, pf.frame.max_slice_nums, pf.frame.pcm);
+                                 (int)pf.frame_id, pf.frame.max_slice_nums, pf.frame.pcm,
+                                 pf.frame.image_bytes, pf.frame.decoded_image);
         if (!sess->running.load()) {
             sess->in_flight.fetch_sub(1);
             break;
@@ -14759,7 +14971,7 @@ static void duplex_session_decode_worker_func(omni_context * ctx_omni) {
                 }
             }
 
-            r.n_past_after = ctx_omni->n_past;
+            r.n_past_after     = ctx_omni->n_past;
             r.ms_decode = std::chrono::duration<double, std::milli>(t_dec_end - t_dec_start).count();
             r.ms_total  = std::chrono::duration<double, std::milli>(t_dec_end - inf.t_push).count();
         }
@@ -14805,19 +15017,43 @@ bool omni_duplex_session_begin(struct omni_context * ctx_omni,
             return !(e && *e && *e == '0');
         }();
         if (warmup_on) {
-            auto t0 = std::chrono::high_resolution_clock::now();
-            llama_token tok = ctx_omni->special_token_listen >= 0 ? ctx_omni->special_token_listen : 0;
-            int n_past_local = ctx_omni->n_past;
-            eval_id(ctx_omni, ctx_omni->params, tok, &n_past_local, true);
-            llama_memory_t mem = llama_get_memory(ctx_omni->ctx_llama);
-            if (mem) llama_memory_seq_rm(mem, 0, ctx_omni->n_past, -1);
-            double ms = std::chrono::duration<double, std::milli>(
-                std::chrono::high_resolution_clock::now() - t0).count();
-            print_with_timestamp("[prof] llm warmup ms=%.1f\n", ms);
+            constexpr auto flags = LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY;
+            const size_t snap_size = llama_state_seq_get_size_ext(ctx_omni->ctx_llama, 0, flags);
+            std::vector<uint8_t> snap;
+            bool snap_ok = false;
+            if (snap_size > 0 && snap_size <= (512u << 20)) {
+                snap.resize(snap_size);
+                snap_ok = llama_state_seq_get_data_ext(ctx_omni->ctx_llama, snap.data(), snap_size, 0, flags) == snap_size;
+            }
+            if (!snap_ok) {
+                LOG_WRN("omni_duplex_session_begin: skipping O5 warmup because recurrent state snapshot failed (size=%zu)\n",
+                        snap_size);
+            } else {
+                auto t0 = std::chrono::high_resolution_clock::now();
+                llama_token tok = ctx_omni->special_token_listen >= 0 ? ctx_omni->special_token_listen : 0;
+                int n_past_local = ctx_omni->n_past;
+                const bool eval_ok = eval_id(ctx_omni, ctx_omni->params, tok, &n_past_local, true);
+                llama_synchronize(ctx_omni->ctx_llama);
+                llama_memory_t mem = llama_get_memory(ctx_omni->ctx_llama);
+                const bool restored = llama_state_seq_set_data_ext(ctx_omni->ctx_llama, snap.data(), snap.size(), 0, flags) == snap.size();
+                const bool rolled_back = mem && llama_memory_seq_rm(mem, 0, ctx_omni->n_past, -1) &&
+                                         llama_memory_seq_pos_max(mem, 0) == ctx_omni->n_past - 1;
+                if (!restored || !rolled_back) {
+                    LOG_ERR("omni_duplex_session_begin: O5 warmup rollback failed (eval_ok=%d restored=%d rolled_back=%d n_past=%d)\n",
+                            (int) eval_ok, (int) restored, (int) rolled_back, ctx_omni->n_past);
+                    return false;
+                }
+                if (!eval_ok) {
+                    LOG_WRN("omni_duplex_session_begin: O5 warmup eval_id failed; state rolled back\n");
+                }
+                double ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::high_resolution_clock::now() - t0).count();
+                print_with_timestamp("[prof] llm warmup ms=%.1f\n", ms);
+            }
         }
     }
 
-    {
+    if (!ctx_omni->duplex_unit_cb) {
         const std::string dbg_dir = ctx_omni->base_output_dir + "/llm_debug";
         cross_platform_mkdir_p(dbg_dir);
         if (FILE * f = fopen((dbg_dir + "/llm_text.txt").c_str(), "a")) {
