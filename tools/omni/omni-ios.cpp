@@ -217,6 +217,9 @@ static omni_ios_session * create_session(const char * llm_path,
         tts_gpu_layers = std::atoi(v);
     }
 
+    const std::string base_output_dir = live_steps
+        ? std::string()
+        : (out_dir && *out_dir ? std::string(out_dir) : std::string("./omni_out"));
     session->ctx = omni_init(session->params.get(),
                              media_type,
                              use_tts,
@@ -226,7 +229,7 @@ static omni_ios_session * create_session(const char * llm_path,
                              /*duplex_mode=*/true,
                              /*existing_model=*/nullptr,
                              /*existing_ctx=*/nullptr,
-                             /*base_output_dir=*/out_dir ? out_dir : "./omni_out",
+                             /*base_output_dir=*/base_output_dir,
                              version,
                              /*fc_mode=*/false,
                              live_steps ? t2w_dir : "",
@@ -378,6 +381,9 @@ static void reset_live_session_state(omni_ios_session * s) {
     ctx->live_system_prompt.clear();
     ctx->live_user_text.clear();
     ctx->live_text_output = false;
+    ctx->live_listen_only = false;
+    ctx->live_skip_startup = false;
+    ctx->live_previous_unplayed = false;
     s->pending_utf8.clear();
     ctx->system_prompt_initialized = false;
     ctx->duplex_spoken_slot_open = false;
@@ -570,8 +576,9 @@ int32_t omni_ios_process_unit(omni_ios_session * s, int64_t seq, const int16_t *
     s->ctx->live_previous_unplayed = flags & OMNI_LIVE_PREVIOUS_UNPLAYED;
     s->ctx->live_user_text = user_text ? user_text : "";
     s->ctx->live_text_output = flags & OMNI_LIVE_TEXT_OUTPUT;
+    constexpr int32_t kLiveUnitWaitMs = 120000;
     const int64_t id = omni_duplex_push_frame(s->ctx, frame);
-    if (id <= 0 || omni_ios_wait(s, result, 30000) != 1 || !result->ok ||
+    if (id <= 0 || omni_ios_wait(s, result, kLiveUnitWaitMs) != 1 || !result->ok ||
         result->frame_id != id || result->user_seq != seq) return -1;
     s->ctx->live_user_text.clear();
     if (s->ctx->live_text_output) {
@@ -580,7 +587,7 @@ int32_t omni_ios_process_unit(omni_ios_session * s, int64_t seq, const int16_t *
     }
 
     std::unique_lock<std::mutex> lock(s->pcm_mtx);
-    if (!s->unit_cv.wait_for(lock, std::chrono::seconds(30), [&] { return s->unit_id != 0; }) ||
+    if (!s->unit_cv.wait_for(lock, std::chrono::milliseconds(kLiveUnitWaitMs), [&] { return s->unit_id != 0; }) ||
         s->unit_id != id || s->unit_audio.size() > (size_t) capacity) return -1;
     const int32_t count = (int32_t) s->unit_audio.size();
     for (int i = 0; i < count; ++i) {

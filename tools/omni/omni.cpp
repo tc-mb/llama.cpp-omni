@@ -12937,7 +12937,8 @@ static bool duplex_decode_non_spoken_o5(omni_context * ctx_omni, common_params *
 static void save_reply_start(omni_context * c, size_t sampled, const std::mt19937 & rng) {
     auto & saved = c->duplex->reply_start;
     saved.reset();
-    if (c->live_previous_unplayed || o5_window_unit_mode(c) || c->canvas_track_enabled) return;
+    if (c->live_previous_unplayed || o5_window_unit_mode(c) || c->canvas_track_enabled ||
+        c->sliding_window_config.mode != "off") return;
     constexpr auto flags = LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY;
     const size_t size = llama_state_seq_get_size_ext(c->ctx_llama, 0, flags);
     if (!size || size > (512u << 20)) return;

@@ -556,11 +556,9 @@ private nonisolated final class HeaderProbe: NSObject, URLSessionDataDelegate, @
                 }
             }
         } onCancel: {
-            let pending = self.lock.withLock { () -> CheckedContinuation<HTTPURLResponse?, Never>? in
+            self.lock.withLock {
                 self.cancelledByCaller = true
-                return nil
             }
-            _ = pending
             task.cancel()
         }
     }

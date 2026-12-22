@@ -247,17 +247,27 @@ public enum Token2WavCacheStager {
         listProc.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
         listProc.arguments = ["-tzf", archiveURL.path]
         let listOut = Pipe()
-        let listErr = Pipe()
+        let listErrURL = fileManager.temporaryDirectory
+            .appendingPathComponent("lcomni-tar-\(UUID().uuidString).err")
+        guard fileManager.createFile(atPath: listErrURL.path, contents: nil),
+              let listErrHandle = try? FileHandle(forWritingTo: listErrURL) else {
+            throw StagingError.archiveExtractionFailed("create_stderr_tmp_failed")
+        }
+        defer {
+            try? listErrHandle.close()
+            try? fileManager.removeItem(at: listErrURL)
+        }
         listProc.standardOutput = listOut
-        listProc.standardError = listErr
+        listProc.standardError = listErrHandle
         do {
             try listProc.run()
         } catch {
             throw StagingError.archiveExtractionFailed(error.localizedDescription)
         }
         let stdoutData = listOut.fileHandleForReading.readDataToEndOfFile()
-        let stderrData = listErr.fileHandleForReading.readDataToEndOfFile()
         listProc.waitUntilExit()
+        try? listErrHandle.close()
+        let stderrData = (try? Data(contentsOf: listErrURL)) ?? Data()
         guard listProc.terminationStatus == 0 else {
             let msg = String(data: stderrData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "tar_list_failed"
             throw StagingError.archiveExtractionFailed(msg.isEmpty ? "exit \(listProc.terminationStatus)" : msg)
