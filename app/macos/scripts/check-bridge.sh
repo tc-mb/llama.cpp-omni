@@ -18,14 +18,14 @@ if (( $# )); then
     fi
 fi
 cd "$app"
-xcodebuild -quiet -project App/MiniCPM.xcodeproj -scheme MiniCPM -configuration Debug \
+xcodebuild -quiet -project App/LComni.xcodeproj -scheme LComni -configuration Debug \
     -destination 'platform=macOS,arch=arm64' -derivedDataPath build/Check \
     -disableAutomaticPackageResolution -skipPackageUpdates CODE_SIGNING_ALLOWED=NO ENABLE_DEBUG_DYLIB=NO \
-    'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) SIDELAMP_BRIDGE_CHECK' build
+    'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) LCOMNI_BRIDGE_CHECK' build
 work=$(mktemp -d "$app/build/check.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
-"$app/build/Check/Build/Products/Debug/SideLamp.app/Contents/MacOS/SideLamp" ${args[@]+"${args[@]}"}
+"$app/build/Check/Build/Products/Debug/LComni.app/Contents/MacOS/LComni" ${args[@]+"${args[@]}"}
 if [[ -n $(find . -mindepth 1 -print -quit) ]]; then
     echo 'Unexpected files in the live session working directory.' >&2; exit 1
 fi

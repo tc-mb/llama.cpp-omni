@@ -1,6 +1,6 @@
-# SideLamp · macOS
+# LComni · macOS
 
-Native Apple Silicon macOS client for `llama.cpp-omni`. SideLamp runs **MiniCPM-Omni-5 (O5)** full-duplex voice, vision, and text alongside in-process **MiniCPM** turn-based specialists (`MiniCPM-V 4.7 1B`, `MiniCPM5 15B-A2.5B`, `MiniCPM-V 4.7 35B-A3B`, and `MiniCPM-OCR 1.0`) through a single static `llama.xcframework`—no local server CLI or separate helper process required.
+Native Apple Silicon macOS client for `llama.cpp-omni`. LComni runs **MiniCPM-Omni-5 (O5)** full-duplex voice, vision, and text alongside in-process **MiniCPM** turn-based specialists (`MiniCPM-V 4.7 1B`, `MiniCPM5 15B-A2.5B`, `MiniCPM-V 4.7 35B-A3B`, and `MiniCPM-OCR 1.0`) through a single static `llama.xcframework`—no local server CLI or separate helper process required.
 
 ## Prerequisites
 
@@ -17,19 +17,19 @@ Run all commands from the repository root:
 # 1. Build the static macOS llama.xcframework and Config/Engine.xcconfig
 app/macos/scripts/build-xcframework.sh
 
-# 2. Build SideLamp (Debug)
-xcodebuild -project app/macos/App/MiniCPM.xcodeproj -scheme MiniCPM \
+# 2. Build LComni (Debug)
+xcodebuild -project app/macos/App/LComni.xcodeproj -scheme LComni \
   -configuration Debug -destination 'platform=macOS,arch=arm64' \
   -derivedDataPath app/macos/build/Debug CODE_SIGNING_ALLOWED=NO ENABLE_DEBUG_DYLIB=NO build
 
 # 3. Launch
-open -n app/macos/build/Debug/Build/Products/Debug/SideLamp.app
+open -n app/macos/build/Debug/Build/Products/Debug/LComni.app
 ```
 
 For a Release build:
 
 ```sh
-xcodebuild -project app/macos/App/MiniCPM.xcodeproj -scheme MiniCPM \
+xcodebuild -project app/macos/App/LComni.xcodeproj -scheme LComni \
   -configuration Release -destination 'platform=macOS,arch=arm64' \
   -derivedDataPath app/macos/build/Release CODE_SIGNING_ALLOWED=NO build
 ```
@@ -44,7 +44,7 @@ No model weights are bundled in the app.
 
 ### In-App Managed Downloads (3-Host Racing)
 
-SideLamp includes verified download manifests with SHA-256 verification for:
+LComni includes verified download manifests with SHA-256 verification for:
 
 - **MiniCPM-V 4.7 1B** (`MiniCPM-V-4_7-1B-Q4_K_M.gguf` + `mmproj-model-f16.gguf`)
 - **MiniCPM5 15B-A2.5B** (`MiniCPM5-15B-A2_5B-Q3_gud-LCO.gguf`, LES expert streaming)
@@ -54,7 +54,7 @@ Downloads probe `huggingface.co`, `hf-mirror.com`, and `modelscope.cn` concurren
 
 ### Local Folder Import
 
-- **MiniCPM-Omni-5 (O5):** Select the model directory (or its GGUF file) containing the LLM GGUF along with `audio/`, `tts/` (including projector), `token2wav/`, and optional `vision/` (camera/screen sharing is enabled when vision weights are present). When supported, [Token2WavCacheStager](Packages/SidelampMacMedia/Sources/SidelampMacMedia/Token2WavCacheStager.swift) stages the 5-step cache inside the app's cache directory without modifying source weights.
+- **MiniCPM-Omni-5 (O5):** Select the model directory (or its GGUF file) containing the LLM GGUF along with `audio/`, `tts/` (including projector), `token2wav/`, and optional `vision/` (camera/screen sharing is enabled when vision weights are present). When supported, [Token2WavCacheStager](Packages/LComniMacMedia/Sources/LComniMacMedia/Token2WavCacheStager.swift) stages the 5-step cache inside the app's cache directory without modifying source weights.
 - **MiniCPM-OCR 1.0:** Import a local folder containing the OCR GGUF and matching `mmproj` file for high-precision document/table OCR with numeric confidence checks.
 
 ## Verification & Tests
@@ -85,7 +85,7 @@ python3 app/macos/scripts/check-chat.py "$OMNI_O5_MODELS"
 
 - **Unified text, image, and voice:** Type in the main window for silent text replies (with quote-reply and edit-last-prompt support), attach or paste images, or start a live voice call in the same session without resetting context. Switch between O5 and specialists with `⌘K`.
 - **Hands-free, push-to-talk, and continuous listening:** Live calls support hands-free mode (with "wait for me to finish" hold) and push-to-talk. Continuous listening can be toggled independently from the toolbar, floating companion bar, menu bar, or Settings.
-- **In-process runtime routing:** [DualEngineRuntimeRouter](App/MiniCPM/Adapter/DualEngineRuntimeRouter.swift) coordinates [OmniDuplexAdapter](App/MiniCPM/Adapter/OmniDuplexAdapter.swift) (O5) and [LlamaTurnBasedAdapter](App/MiniCPM/Adapter/LlamaTurnBasedAdapter.swift) (`llama` + `mtmd`) inside the app process, allowing lightweight co-residency on 32 GB+ Macs and safe idle eviction on tighter memory budgets.
+- **In-process runtime routing:** [DualEngineRuntimeRouter](App/LComni/Adapter/DualEngineRuntimeRouter.swift) coordinates [OmniDuplexAdapter](App/LComni/Adapter/OmniDuplexAdapter.swift) (O5) and [LlamaTurnBasedAdapter](App/LComni/Adapter/LlamaTurnBasedAdapter.swift) (`llama` + `mtmd`) inside the app process, allowing lightweight co-residency on 32 GB+ Macs and safe idle eviction on tighter memory budgets.
 - **O5 duplex semantics:** Text turns advance O5 using a silence frame with a single `<input_event_slot>` tokenized as plain text (no special-token injection). `omni_ios_cut_reply` rolls back an interrupted reply cleanly to its pre-speech checkpoint, or resets context with a user notice if the rolling window has already evicted that checkpoint.
 
 ## Known v1 Boundaries
@@ -93,4 +93,4 @@ python3 app/macos/scripts/check-chat.py "$OMNI_O5_MODELS"
 - **Images only (no PDF input yet):** Vision and OCR specialists accept image attachments, screenshots, and camera frames; native PDF parsing is not enabled in v1.
 - **No Apple Reminders sync:** Apple Reminders integration is intentionally disabled in this release.
 - **Fixed reference voice:** O5 uses the bundled reference voice assets (`tools/omni/assets/default_ref_audio/`); custom voice cloning is not exposed.
-- **No remote fallback:** SideLamp is strictly local-only and does not connect to remote inference endpoints.
+- **No remote fallback:** LComni is strictly local-only and does not connect to remote inference endpoints.

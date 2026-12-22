@@ -4,12 +4,12 @@ set -euo pipefail
 # This branch builds the in-process O5 app only.
 #
 # Usage:
-#   SIDELAMP_SIGN_IDENTITY="<Apple Development or Developer ID identity>" bash scripts/build-signed-app.sh \
+#   LCOMNI_SIGN_IDENTITY="<Apple Development or Developer ID identity>" bash scripts/build-signed-app.sh \
 #     [--out <new-or-empty-dir>] [--configuration Debug|Release] [--timestamp|--no-timestamp]
 
 APP_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 VOICE_WAV="$APP_ROOT/../../tools/omni/assets/default_ref_audio/default_ref_audio.wav"
-APP_ENTITLEMENTS="$APP_ROOT/App/MiniCPM.entitlements"
+APP_ENTITLEMENTS="$APP_ROOT/App/LComni.entitlements"
 OUT_DIR=""
 CONFIGURATION="Debug"
 TIMESTAMP_MODE="auto"
@@ -29,15 +29,15 @@ case "$CONFIGURATION" in
     *) printf 'Unsupported configuration (expected Debug or Release): %s\n' "$CONFIGURATION" >&2; exit 2 ;;
 esac
 
-if [[ -z ${SIDELAMP_SIGN_IDENTITY:-} ]]; then
-    printf 'Set SIDELAMP_SIGN_IDENTITY to your Apple Development or Developer ID signing identity.\n' >&2
+if [[ -z ${LCOMNI_SIGN_IDENTITY:-} ]]; then
+    printf 'Set LCOMNI_SIGN_IDENTITY to your Apple Development or Developer ID signing identity.\n' >&2
     exit 2
 fi
 
 [[ -f "$VOICE_WAV" ]] || { printf 'Missing bundled reference WAV: %s\n' "$VOICE_WAV" >&2; exit 2; }
 [[ -f "$APP_ENTITLEMENTS" ]] || { printf 'Missing app entitlements: %s\n' "$APP_ENTITLEMENTS" >&2; exit 2; }
 
-OUT_DIR=${OUT_DIR:-$(mktemp -d /private/tmp/sidelamp.XXXXXX)}
+OUT_DIR=${OUT_DIR:-$(mktemp -d /private/tmp/lcomni.XXXXXX)}
 mkdir -p "$OUT_DIR"
 OUT_DIR=$(cd "$OUT_DIR" && pwd)
 shopt -s nullglob dotglob
@@ -50,19 +50,19 @@ fi
 
 "$APP_ROOT/scripts/build-xcframework.sh"
 
-xcodebuild -quiet -project "$APP_ROOT/App/MiniCPM.xcodeproj" -scheme MiniCPM -configuration "$CONFIGURATION" \
+xcodebuild -quiet -project "$APP_ROOT/App/LComni.xcodeproj" -scheme LComni -configuration "$CONFIGURATION" \
     -destination 'platform=macOS' -derivedDataPath "$OUT_DIR/DerivedData" \
     -disableAutomaticPackageResolution -skipPackageUpdates CODE_SIGNING_ALLOWED=NO ENABLE_DEBUG_DYLIB=NO build
 
-APP="$OUT_DIR/SideLamp.app"
-ditto "$OUT_DIR/DerivedData/Build/Products/$CONFIGURATION/SideLamp.app" "$APP"
-if [[ "$TIMESTAMP_MODE" == "on" ]] || [[ "$TIMESTAMP_MODE" == "auto" && "$SIDELAMP_SIGN_IDENTITY" == Developer\ ID\ Application:* ]]; then
+APP="$OUT_DIR/LComni.app"
+ditto "$OUT_DIR/DerivedData/Build/Products/$CONFIGURATION/LComni.app" "$APP"
+if [[ "$TIMESTAMP_MODE" == "on" ]] || [[ "$TIMESTAMP_MODE" == "auto" && "$LCOMNI_SIGN_IDENTITY" == Developer\ ID\ Application:* ]]; then
     TIMESTAMP_FLAG="--timestamp"
 else
     TIMESTAMP_FLAG="--timestamp=none"
 fi
 
-SIGN=(codesign --force --sign "$SIDELAMP_SIGN_IDENTITY" "$TIMESTAMP_FLAG")
+SIGN=(codesign --force --sign "$LCOMNI_SIGN_IDENTITY" "$TIMESTAMP_FLAG")
 "${SIGN[@]}" --options runtime \
     --entitlements "$APP_ENTITLEMENTS" \
     "$APP"
