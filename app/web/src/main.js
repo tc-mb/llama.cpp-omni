@@ -5,7 +5,7 @@
 import { brandMark } from './brand.js';
 import { toHtml } from './markdown.js';
 import { prepareImage } from './image.js';
-import { Engine, MODEL, ensureCrossOriginIsolation, probeWebGPU } from './engine.js';
+import { Engine, MODEL, IS_IOS, ensureCrossOriginIsolation, probeWebGPU, formatEngine } from './engine.js';
 import {
   loadConversations, saveConversations, createConversation, newMessage,
   titleFrom, formatWhen,
@@ -26,12 +26,25 @@ const SUGGESTIONS = [
 
 const SETTING_KEYS = ['source', 'backend', 'ctx', 'imageSize', 'maxTokens'];
 
+const clampNum = (raw, lo, hi, fallback) => {
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback;
+};
+const storedImageSize = (() => {
+  const raw = localStorage.getItem('minicpmv.imageSize');
+  if (raw === null) return 448;
+  const n = Number(raw);
+  return [0, 448, 896].includes(n) ? n : 448;
+})();
+
 const settings = {
-  source: localStorage.getItem('minicpmv.source') ?? 'modelscope',
-  backend: localStorage.getItem('minicpmv.backend') ?? 'auto',
-  ctx: Number(localStorage.getItem('minicpmv.ctx') ?? 4096),
-  imageSize: Number(localStorage.getItem('minicpmv.imageSize') ?? 448),
-  maxTokens: Number(localStorage.getItem('minicpmv.maxTokens') ?? 512),
+  source: ['modelscope', 'hfmirror'].includes(localStorage.getItem('minicpmv.source'))
+    ? localStorage.getItem('minicpmv.source') : 'modelscope',
+  backend: ['auto', 'gpu', 'cpu'].includes(localStorage.getItem('minicpmv.backend'))
+    ? localStorage.getItem('minicpmv.backend') : 'auto',
+  ctx: clampNum(localStorage.getItem('minicpmv.ctx') ?? 4096, 1024, 16384, 4096),
+  imageSize: storedImageSize,
+  maxTokens: clampNum(localStorage.getItem('minicpmv.maxTokens') ?? 512, 32, 2048, 512),
 };
 
 const state = {
@@ -43,6 +56,7 @@ const state = {
   backend: null,        // 'gpu' | 'cpu' | null
   loading: false,
   stage: '',
+  blocked: '',          // set on devices that cannot run the model (iPhone / iPad)
 };
 
 const logLines = [];
@@ -56,7 +70,82 @@ function log(...parts) {
   if (logLines.length > 300) logLines.splice(0, logLines.length - 300);
   const pre = $('log');
   if (pre) pre.textContent = logLines.join('\n');
+  noteLoadStage(line);
 }
+
+// ---------- loading stage / elapsed time / screen wake lock ----------
+
+// Loading a model takes 40-120 s on a phone (start wasm, read weights, upload
+// to the GPU, compile shaders); a single "正在加载模型…" looks frozen. Map the
+// engine log milestones to a stage with the elapsed seconds. Log order is not
+// strictly monotonic — the vision projector repeats llama_model_loader /
+// load_hparams — so the stage only moves forward.
+const LOAD_STAGES = [
+  [/Calling wllamaStart|Loading "wllama\.wasm"/, '启动推理引擎'],
+  [/Loading model|llama_model_loader|load_hparams|llama_model_load/, '读取模型权重'],
+  [/load_tensors|WebGPU model buffer/, '上传权重到显卡'],
+  [/llama_kv_cache|llama_memory_recurrent|sched_reserve/, '分配显存与计算图'],
+  [/clip_ctx|clip_model_loader/, '加载视觉编码器'],
+  [/warmup:|reserve_compute_meta/, '预热计算图（编译着色器）'],
+];
+let loadStartedAt = 0;
+let loadTicker = 0;
+let loadStage = '';
+let loadStageRank = -1;
+
+function paintLoadElapsed() {
+  if (!state.loading || state.stage !== 'load' || !loadStage) return;
+  const seconds = Math.max(0, Math.floor((performance.now() - loadStartedAt) / 1000));
+  const hint = $('empty-hint');
+  if (hint) hint.textContent = `${loadStage} · 已用 ${seconds} 秒…`;
+}
+
+function noteLoadStage(line) {
+  if (!state.loading || state.stage !== 'load') return;
+  let rank = -1;
+  for (let i = 0; i < LOAD_STAGES.length; i += 1) {
+    if (LOAD_STAGES[i][0].test(line)) rank = i;
+  }
+  if (rank < 0 || rank < loadStageRank) return;
+  loadStageRank = rank;
+  loadStage = LOAD_STAGES[rank][1];
+  paintLoadElapsed();
+}
+
+function startLoadTicker() {
+  loadStartedAt = performance.now();
+  loadStage = '';
+  loadStageRank = -1;
+  clearInterval(loadTicker);
+  loadTicker = setInterval(paintLoadElapsed, 1000);
+}
+
+function stopLoadTicker() {
+  clearInterval(loadTicker);
+  loadTicker = 0;
+  loadStage = '';
+  loadStageRank = -1;
+}
+
+// Keep the screen awake while loading or generating: on a phone a lock or a
+// suspended background tab interrupts the minute-long load.
+let wakeLock = null;
+async function acquireWakeLock() {
+  if (!navigator.wakeLock || wakeLock || document.visibilityState !== 'visible') return;
+  try {
+    const lock = await navigator.wakeLock.request('screen');
+    wakeLock = lock;
+    lock.addEventListener('release', () => { if (wakeLock === lock) wakeLock = null; });
+  } catch { /* unsupported or refused: not fatal */ }
+}
+async function releaseWakeLock() {
+  const lock = wakeLock;
+  wakeLock = null;
+  try { await lock?.release(); } catch { /* ignore */ }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && (state.loading || state.sending)) acquireWakeLock();
+});
 
 let toastTimer = 0;
 function toast(text, ms = 2600) {
@@ -109,7 +198,11 @@ function emptyState() {
   const startButton = wrap.querySelector('#btn-start');
   const hint = wrap.querySelector('#empty-hint');
 
-  if (state.loading) {
+  if (state.blocked) {
+    startButton.disabled = true;
+    startButton.textContent = '当前设备暂不支持';
+    hint.textContent = state.blocked;
+  } else if (state.loading) {
     startButton.disabled = true;
     startButton.textContent = '准备中…';
     wrap.querySelector('#empty-progress').hidden = false;
@@ -130,6 +223,7 @@ function stageText() {
     case 'isolate': return '正在启用跨源隔离…';
     case 'gpu': return '正在检查 WebGPU…';
     case 'download': return '正在下载模型（只需一次）…';
+    case 'download-retry': return '下载中断，正在自动重试…';
     case 'cached': return '已找到浏览器缓存，正在加载…';
     case 'load': return '正在加载模型…';
     case 'fallback': return 'GPU 加载失败，改用 CPU 重试…';
@@ -234,7 +328,10 @@ function iconAction(icon, label, onClick) {
 
 async function startEngine() {
   if (state.loading || engine.ready) return;
+  if (state.blocked) { toast(state.blocked); return; }
   state.loading = true;
+  startLoadTicker();
+  acquireWakeLock();
   render();
   log('开始加载', settings);
 
@@ -247,6 +344,8 @@ async function startEngine() {
       onProgress: ({ loaded, total }) => progress(loaded, total),
       onStage: stage => {
         state.stage = stage;
+        // A GPU failure restarts the load on the CPU; stage progress starts over.
+        if (stage === 'fallback') { loadStage = ''; loadStageRank = -1; }
         const hint = $('empty-hint');
         if (hint) hint.textContent = stageText();
       },
@@ -268,6 +367,9 @@ async function startEngine() {
     render();
     toast(String(error.message ?? error), 5200);
     log('加载失败', String(error.stack ?? error));
+  } finally {
+    stopLoadTicker();
+    releaseWakeLock();
   }
 }
 
@@ -445,6 +547,7 @@ function editMessage(messageId) {
 }
 
 async function streamAnswer(conversation, userText, imageData) {
+  acquireWakeLock();
   const answer = newMessage('assistant', '');
   conversation.messages.push(answer);
   render();
@@ -503,6 +606,7 @@ async function streamAnswer(conversation, userText, imageData) {
     state.abort = null;
     state.sending = false;
     setSending(false);
+    if (!state.loading) releaseWakeLock();
     if (nearEnd()) scrollToEnd();
     $('input')?.focus();
   }
@@ -532,19 +636,57 @@ function stopTurn(conversation, answer, body, live, fullText) {
 function failTurn(error, answer, body, live, node) {
   body.classList.remove('caret');
   body.classList.add('is-error');
-  body.textContent = `出错了：${error.message ?? error}`;
   live.remove();
+  if (engine.handleDeviceLoss(error)) {
+    body.textContent = '出错了：显卡设备被系统回收（多半是显存不够）。关掉占显卡的程序，再刷新页面。';
+    updateChrome();
+    toast('显卡设备被系统回收，刷新页面后可恢复', 6000);
+  } else {
+    body.textContent = `出错了：${error.message ?? error}`;
+  }
   log('生成失败', String(error.stack ?? error));
+}
+
+// A browser tab has no tokenizer, so budget the history with character counts.
+// Without this, a long conversation (or one long paste) overflows n_ctx and the
+// engine fails instead of simply dropping the oldest turns.
+const CJK_RE = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uff60\uffe0-\uffe6]/;
+function estimateTokens(text) {
+  let cjk = 0, other = 0;
+  for (const ch of String(text || '')) (CJK_RE.test(ch) ? cjk++ : other++);
+  return cjk * 0.6 + other / 3.6;
+}
+
+function fitHistory(history, budget) {
+  if (!(budget > 0)) return [];
+  let used = 0, keep = 0;
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const cost = estimateTokens(history[i].content) + 8;   // per-message template overhead
+    if (used + cost > budget) break;
+    used += cost;
+    keep += 1;
+  }
+  let start = history.length - keep;
+  // The retained suffix must start with a user turn, or the model sees half a pair.
+  while (start < history.length && history[start].role !== 'user') start += 1;
+  return history.slice(start);
 }
 
 /** Text history plus the picture, which only ever rides on the current turn. */
 function modelMessages(conversation, userText, imageData) {
   // The last two stored turns are the question being asked and the empty reply
   // streamAnswer has just appended, so the question must not be counted again.
-  const history = conversation.messages
+  const raw = conversation.messages
     .slice(0, -2)
-    .slice(-8)
     .map(m => ({ role: m.role, content: m.text }));
+
+  // Leave room for the reply and the picture (448 px ≈ 66 image tokens; scale the
+  // estimate up for larger settings). 32 tokens covers the chat template.
+  const imageEstimate = imageData
+    ? (settings.imageSize === 0 ? 2048 : settings.imageSize >= 896 ? 1024 : 640)
+    : 0;
+  const budget = settings.ctx - 32 - estimateTokens(userText) - imageEstimate - settings.maxTokens;
+  const history = fitHistory(raw, budget);
 
   const last = imageData
     ? [{ type: 'image', data: imageData }, { type: 'text', text: userText }]
@@ -837,10 +979,15 @@ function openSettings() {
   $('settings').setAttribute('aria-hidden', 'false');
   $('scrim').hidden = false;
   requestAnimationFrame(() => $('scrim').classList.add('open'));
+  engine.runtime().then(runtime => {
+    $('about-engine').textContent = formatEngine(runtime);
+  });
   probeWebGPU().then(probe => {
-    $('about-backend').textContent = engine.ready
-      ? (engine.backend === 'gpu' ? 'WebGPU' : 'CPU')
-      : (probe.ok ? `WebGPU 可用（${probe.name}）` : `不可用：${probe.reason}`);
+    $('about-backend').textContent = engine.deviceLost
+      ? '显卡设备已丢失（刷新页面恢复）'
+      : engine.ready
+        ? (engine.backend === 'gpu' ? 'WebGPU' : 'CPU')
+        : (probe.ok ? `WebGPU 可用（${probe.name}）` : `不可用：${probe.reason}`);
   });
 }
 
@@ -861,9 +1008,10 @@ async function renderCounts() {
 function applySettings() {
   settings.source = $('sel-source').value;
   settings.backend = $('sel-backend').value;
-  settings.imageSize = Number($('sel-imgsize').value);
-  settings.ctx = Number($('num-ctx').value) || 4096;
-  settings.maxTokens = Number($('num-maxtok').value) || 512;
+  const imageSize = Number($('sel-imgsize').value);
+  settings.imageSize = [0, 448, 896].includes(imageSize) ? imageSize : 448;
+  settings.ctx = clampNum($('num-ctx').value, 1024, 16384, 4096);
+  settings.maxTokens = clampNum($('num-maxtok').value, 32, 2048, 512);
 
   for (const key of SETTING_KEYS) localStorage.setItem(`minicpmv.${key}`, String(settings[key]));
   // Engine options are baked in at load time; the honest way to apply them is a reload.
@@ -873,9 +1021,13 @@ function applySettings() {
 // ---------- chrome ----------
 
 function updateChrome() {
-  $('footnote-backend').textContent = engine.ready
-    ? `后端：${engine.backend === 'gpu' ? 'WebGPU' : 'CPU'}`
-    : '模型：尚未加载';
+  $('footnote-backend').textContent = state.blocked
+    ? '当前设备暂不支持'
+    : engine.deviceLost
+      ? '后端：显卡设备已丢失（刷新页面恢复）'
+      : engine.ready
+        ? `后端：${engine.backend === 'gpu' ? 'WebGPU' : 'CPU'}`
+        : '模型：尚未加载';
 }
 
 function nearEnd() {
@@ -995,6 +1147,10 @@ async function boot() {
   autogrow();
   updateChrome();
 
+  if (IS_IOS) {
+    state.blocked = 'iPhone / iPad 的浏览器内核（WebKit）缺少 WebGPU 必需的 subgroups 支持，内存也装不下约 1.8 GB 权重。请改用电脑上的 Chrome 或 Edge 打开本页。';
+  }
+
   // Isolation first: it reloads the page, and nothing else should run twice.
   if (!globalThis.crossOriginIsolated) {
     const isolated = await ensureCrossOriginIsolation();
@@ -1013,6 +1169,7 @@ async function boot() {
   $('input').focus();
 
   // Already downloaded? Then there is nothing to ask permission for: load it.
+  if (state.blocked) return;
   const cached = await engine.cachedBytes().catch(() => 0);
   if (cached > 0 && !engine.ready) startEngine();
 }

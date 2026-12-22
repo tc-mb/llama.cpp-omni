@@ -7,31 +7,53 @@ No server, no upload, no account.
 This is the web client for `llama.cpp-omni`, laid out the way `app/ios` is: one
 folder per platform, self-contained, and following the same product design.
 
-## Why a browser build looks different from the iOS one
+## Engine: llama.cpp-omni, not stock wllama
 
-`app/ios` links `llama.xcframework` and calls the engine directly. A page cannot.
-Here the same `llama.cpp` runs as WebAssembly — [wllama](https://github.com/ngxson/wllama)
-3.13.0 — and WebGPU is what makes it fast enough to use:
+`app/ios` links `llama.xcframework` and calls the engine directly. A page cannot,
+so the same `llama.cpp-omni` is compiled to WebAssembly through
+[wllama](https://github.com/ngxson/wllama) — specifically the `feat/omni-backend`
+fork whose `llama.cpp` submodule points at this repository, not the stock
+`@wllama/wllama` npm package (which tracks upstream llama.cpp).
+
+The difference is visible: stock wllama has no WebGPU vision kernels, so the CLIP
+graph is split back onto the CPU and a 448 px image costs ~90 s to encode. The
+build in `omni/` carries the llama.cpp-omni WebGPU work — `CONV_2D_DW`,
+`GROUP_NORM`, `ARANGE`, `MEAN`, `DUP`, bf16 matmul, f16 flash attention, device
+memory accounting and checkpoint forwarding — and a 448 px image encodes in ~2 s
+on the GPU.
+
+Everything is pinned by `omni/build.json` (engine commit, binding commit, CI run,
+SHA-256 of both wasm binaries). `tools/vendor.mjs` verifies those hashes before
+copying into `vendor/` and refuses to run if `node_modules` was swapped for an
+upstream wllama build. The settings sheet shows the active engine and commit.
 
 | Piece | Where it lives | What it does |
 |---|---|---|
+| Engine runtime | `omni/*.tgz`, `tools/vendor.mjs` | llama.cpp-omni compiled to WASM by wllama `feat/omni-backend`; unpacked from `file:` dependencies, hash-checked against `omni/build.json`. |
 | Cross-origin isolation | `sw.js`, `src/engine.js` | WebGPU and the pthread pool need `crossOriginIsolated`. A static host cannot send COOP/COEP, so a Service Worker adds them and the page reloads once. `npm start` sends the real headers instead. |
 | WebGPU probe | `src/engine.js` → `probeWebGPU()` | Asks for an adapter and requires `shader-f16`; the kernels are half precision. |
 | GPU offload | `src/engine.js` → `load()` | `n_gpu_layers = 99999`, `offload_kqv`, and `mmproj_offload` so the vision projector rides the GPU with the text layers. |
+| WebGPU settings | `src/engine.js` → `load()` | Matches the LComni client: desktop `n_batch = 2048`, `n_ubatch = 256` (compute buffer ~244 MiB instead of ~489 MiB); Android `1024 / 128` (measured on a Redmi K70E / Mali-G615: first token 27.4 s → 9.9 s, smaller buffer); `checkpoint_min_step = 0` for hybrid-attention prefix reuse, `n_threads = cores / 2`. |
+| Mobile | `src/engine.js`, `src/main.js` | iPhone / iPad are stopped before download: WebKit's WebGPU lacks the `subgroups` shaders the kernels need, and one tab cannot hold ~1.8 GB of weights in wasm memory (1 GiB crashes). The WebGPU probe also compiles a minimal `subgroups` shader. Interrupted downloads retry twice; loading shows the current stage with elapsed seconds; the screen Wake Lock is held while loading or generating. |
+| GPU exclusivity | `src/engine.js` | One tab per GPU via an exclusive Web Lock (`navigator.locks`); a second tab gets a clear hint instead of silently running ~1.7x slower. |
+| Device loss | `src/engine.js`, `src/main.js` | Detects WebGPU device loss / OOM (`(ABORT)`, `device lost`, …), releases the lock and asks for a reload instead of leaving a dead engine looking ready. |
 | Fallback | `src/engine.js` → `load()` | A GPU that refuses is not fatal — the same file loads on the CPU and the UI is told which one answered. |
 
 ## Quick start
 
 ```bash
 cd app/web
-npm install          # also copies the wasm runtime into vendor/
+npm install          # unpacks omni/*.tgz, verifies hashes, copies into vendor/
 npm start            # http://localhost:8787
 ```
 
-`npm install` runs `tools/vendor.mjs`, which copies `wllama.js`, `wllama.wasm` and
-the compat build out of `node_modules` into `vendor/`. Those ~28 MB are git-ignored:
-the repository carries the integration, not the binaries. Re-run `npm run setup`
-after changing the wllama version in `package.json`.
+`package.json` points both dependencies at the pinned tarballs in `omni/`, so a
+fresh install always gets the llama.cpp-omni runtime. `npm install` runs
+`tools/vendor.mjs`, which copies `wllama.js`, `wllama.wasm` and the compat build
+out of `node_modules` into `vendor/` after checking their SHA-256 against
+`omni/build.json`. The ~21 MB of extracted wasm is git-ignored; the compressed
+runtime tarballs (8.3 MB) are what the repository carries. Re-run `npm run setup`
+to re-verify and re-copy.
 
 ## Models
 
@@ -58,7 +80,9 @@ src/store.js        conversations, in this browser only
 src/image.js        what the model is shown, and what the history keeps
 sw.js               COOP/COEP for static hosts
 serve.mjs           dev server: headers, ranges, gzip, local weights
-tools/vendor.mjs    copies the wllama runtime out of node_modules
+omni/build.json     llama.cpp-omni + wllama commit, CI run and wasm hashes
+omni/*.tgz          pinned llama.cpp-omni wasm build (core + compat)
+tools/vendor.mjs    verifies omni/build.json hashes, copies runtime into vendor/
 ```
 
 ## Design
