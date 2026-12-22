@@ -158,7 +158,7 @@ struct omni_logger_state {
     void * log_callback_user_data;
 };
 
-extern struct omni_logger_state g_logger_state;
+extern struct omni_logger_state vision_g_logger_state;
 
 static void omni_log_internal_v(enum ggml_log_level level, const char * format, va_list args) {
     if (format == NULL) {
@@ -178,7 +178,7 @@ static void omni_log_internal(enum ggml_log_level level, const char * format, ..
 
 #define LOG_TMPL(level, ...) \
     do { \
-        if ((level) >= g_logger_state.verbosity_thold) { \
+        if ((level) >= vision_g_logger_state.verbosity_thold) { \
             omni_log_internal((level), __VA_ARGS__); \
         } \
     } while (0)
