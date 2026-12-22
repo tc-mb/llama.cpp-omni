@@ -1,0 +1,536 @@
+{
+  "sourceLanguage": "zh-Hans",
+  "strings": {
+    "当前模型目录缺少 token2wav 语音权重目录，无法启用 5-step 模式。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The selected model folder is missing the token2wav directory, so 5-step mode cannot be enabled."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前模型目录缺少 token2wav 语音权重目录，无法启用 5-step 模式。"
+          }
+        }
+      }
+    },
+    "当前模型目录缺少语音权重文件 %@，无法启用 5-step 模式。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The selected model folder is missing required voice weight %@, so 5-step mode cannot be enabled."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前模型目录缺少语音权重文件 %@，无法启用 5-step 模式。"
+          }
+        }
+      }
+    },
+    "未在模型目录中找到 5-step 语音缓存文件，请切回 10-step 或先补齐缓存。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No 5-step voice prompt cache was found in the model folder. Switch to 10-step or install the 5-step cache first."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未在模型目录中找到 5-step 语音缓存文件，请切回 10-step 或先补齐缓存。"
+          }
+        }
+      }
+    },
+    "5-step 语音缓存压缩包内容无效（%@）。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The 5-step voice cache archive contains invalid contents (%@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "5-step 语音缓存压缩包内容无效（%@）。"
+          }
+        }
+      }
+    },
+    "解压 5-step 语音缓存失败（%@）。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to extract the 5-step voice cache (%@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解压 5-step 语音缓存失败（%@）。"
+          }
+        }
+      }
+    },
+    "安全输入期间无法截取屏幕。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Screen capture is unavailable while Secure Input is active."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安全输入期间无法截取屏幕。"
+          }
+        }
+      }
+    },
+    "当前没有检测到可用的摄像头设备。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No available camera was detected."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前没有检测到可用的摄像头设备。"
+          }
+        }
+      }
+    },
+    "录音 PCM 数据不完整或格式无效。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recorded audio data is incomplete or invalid."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "录音 PCM 数据不完整或格式无效。"
+          }
+        }
+      }
+    },
+    "录音文件路径无效，已拒绝访问。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid recording file path; access refused."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "录音文件路径无效，已拒绝访问。"
+          }
+        }
+      }
+    },
+    "摄像头未返回画面。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The camera did not return an image frame."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "摄像头未返回画面。"
+          }
+        }
+      }
+    },
+    "无法启动摄像头桌前感知，请检查摄像头是否被占用或重新选择设备。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t start camera presence sensing. Check if another app is using the camera or pick another device."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法启动摄像头桌前感知，请检查摄像头是否被占用或重新选择设备。"
+          }
+        }
+      }
+    },
+    "无法启动麦克风，请检查输入设备与访问权限。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t start the microphone. Check your input device and permissions."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法启动麦克风，请检查输入设备与访问权限。"
+          }
+        }
+      }
+    },
+    "无法处理截取的画面，请重新截取。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t process the captured frame. Try capturing again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法处理截取的画面，请重新截取。"
+          }
+        }
+      }
+    },
+    "无法将录音转换为离线转写所需的音频格式。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t convert the recording to the format needed for offline transcription."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将录音转换为离线转写所需的音频格式。"
+          }
+        }
+      }
+    },
+    "无法截取屏幕：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t capture the screen: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法截取屏幕：%@"
+          }
+        }
+      }
+    },
+    "无法监听音频输出设备切换，请重新启动应用。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t monitor audio output route changes. Restart LComni and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法监听音频输出设备切换，请重新启动应用。"
+          }
+        }
+      }
+    },
+    "无法访问摄像头，请在「系统设置 → 隐私与安全性 → 摄像头」中授权。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Camera access is off. Allow LComni in System Settings → Privacy & Security → Camera."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法访问摄像头，请在「系统设置 → 隐私与安全性 → 摄像头」中授权。"
+          }
+        }
+      }
+    },
+    "无法访问麦克风，请在「系统设置 → 隐私与安全性 → 麦克风」中授权。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Microphone access is off. Allow LComni in System Settings → Privacy & Security → Microphone."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法访问麦克风，请在「系统设置 → 隐私与安全性 → 麦克风」中授权。"
+          }
+        }
+      }
+    },
+    "无法读取或规范化这张图片。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t read or normalize this image."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取或规范化这张图片。"
+          }
+        }
+      }
+    },
+    "无法读取这个 PDF 文件。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t read this PDF file."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取这个 PDF 文件。"
+          }
+        }
+      }
+    },
+    "未找到可截取的显示器。请连接或唤醒显示器，解锁屏幕后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No display available to capture. Connect or wake a display, unlock the screen, and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到可截取的显示器。请连接或唤醒显示器，解锁屏幕后重试。"
+          }
+        }
+      }
+    },
+    "未获屏幕录制权限。请在「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中允许 LComni，然后重新打开应用。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Screen recording permission is off. Allow LComni in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen the app."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未获屏幕录制权限。请在「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中允许 LComni，然后重新打开应用。"
+          }
+        }
+      }
+    },
+    "本机不支持此语言的离线语音转写。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Offline speech transcription isn’t supported for this language on this Mac."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本机不支持此语言的离线语音转写。"
+          }
+        }
+      }
+    },
+    "本机的 %@ 离线语音资源尚未就绪。请先在 macOS 中安装相应语言的语音资源；LComni 不会联网转写。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Offline speech assets for %@ aren’t installed on this Mac. Install the language in macOS first; LComni never transcribes online."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本机的 %@ 离线语音资源尚未就绪。请先在 macOS 中安装相应语言的语音资源；LComni 不会联网转写。"
+          }
+        }
+      }
+    },
+    "此附件没有可读取的本机归档。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This attachment has no readable local archive."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此附件没有可读取的本机归档。"
+          }
+        }
+      }
+    },
+    "画面体积超出限制，无法发送，请尝试缩小内容区域后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The captured frame is too large to send. Try selecting a smaller area."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画面体积超出限制，无法发送，请尝试缩小内容区域后重试。"
+          }
+        }
+      }
+    },
+    "请在系统提示中允许使用麦克风，然后手动开启或继续。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow microphone access in the system prompt, then unmute or click Resume."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在系统提示中允许使用麦克风，然后手动开启或继续。"
+          }
+        }
+      }
+    },
+    "部分对话资料不可读取，无法确认哪些旧录音仍被引用，因此未删除任何文件。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some conversation records couldn’t be read, so no old recordings were deleted."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分对话资料不可读取，无法确认哪些旧录音仍被引用，因此未删除任何文件。"
+          }
+        }
+      }
+    },
+    "附件超过本机归档的 64 MiB 上限。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This attachment exceeds the 64 MiB local archive limit."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "附件超过本机归档的 64 MiB 上限。"
+          }
+        }
+      }
+    },
+    "音频输出已切换到扬声器，麦克风保持暂停。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audio output switched to speakers, so the microphone remains paused."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音频输出已切换到扬声器，麦克风保持暂停。"
+          }
+        }
+      }
+    },
+    "音频采集已中断，通话已暂停。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audio capture stopped unexpectedly, so the call was paused."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音频采集已中断，通话已暂停。"
+          }
+        }
+      }
+    },
+    "麦克风权限已关闭，通话已暂停。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Microphone permission was turned off, so the call was paused."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "麦克风权限已关闭，通话已暂停。"
+          }
+        }
+      }
+    },
+    "显示器 · %lld × %lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Display · %lld × %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示器 · %lld × %lld"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}
