@@ -387,6 +387,20 @@ struct mtmd_context {
                     ov_img_first      = true;
                     image_preproc     = std::make_unique<mtmd_image_preprocessor_llava_uhd>(ctx_v);
                 } break;
+            case PROJECTOR_TYPE_MINICPMO5:
+                {
+                    slice_tmpl        = MTMD_SLICE_TMPL_MINICPMV_2_6;
+                    tok_ov_img_start  = {lookup_token("<image>")};
+                    tok_ov_img_end    = {lookup_token("</image>")};
+                    tok_sli_img_start = {lookup_token("<slice>")};
+                    tok_sli_img_end   = {lookup_token("</slice>")};
+                    tok_row_end       = {lookup_token("\n")};
+                    tok_row_end_trail = false; // no trailing end-of-row token
+                    ov_img_first      = true;
+                    use_image_id      = false;
+                    // Note: use_canvas is a local flag computed from PROJECTOR_TYPE_MINICPMV4_7 (false here).
+                    image_preproc     = std::make_unique<mtmd_image_preprocessor_minicpmv>(ctx_v);
+                } break;
             case PROJECTOR_TYPE_MINICPMV4_7:
             case PROJECTOR_TYPE_MINICPM_OCR_1_0:
                 {

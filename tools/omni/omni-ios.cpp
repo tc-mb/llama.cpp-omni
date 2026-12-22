@@ -1,7 +1,10 @@
 #include "omni-ios.h"
 
 #include "omni.h"
+#include "vision.h"
+#include "audition.h"
 #include "arg.h"
+#include "../../common/unicode.h"
 
 #if defined(__APPLE__) && defined(ENABLE_COREML)
 #include "clip_coreml/clip_coreml.h"
@@ -18,9 +21,11 @@
 #include <cstdlib>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <mutex>
 #include <memory>
 #include <string>
@@ -47,6 +52,13 @@ struct omni_ios_session {
     int                     retry_delay_ms = 0;
     uint64_t                retry_at = 0;
     std::chrono::steady_clock::time_point release_at{};
+
+    // Synchronous live path. T2W may finish before the caller receives the LLM result.
+    std::condition_variable unit_cv;
+    int                     unit_id = 0;
+    bool                    unit_final = false;
+    std::vector<float>      unit_audio;
+    std::string             pending_utf8;
 };
 
 namespace {
@@ -97,18 +109,19 @@ omni_ios_session * omni_ios_create(const char * llm_path,
                               err, err_len);
 }
 
-omni_ios_session * omni_ios_create_ex(const char * llm_path,
-                                      const char * mmproj_path,
-                                      const char * audio_path,
-                                      const char * tts_path,
-                                      const char * t2w_dir,
-                                      const char * out_dir,
-                                      const char * coreml_dir,
-                                      int32_t      n_ctx,
-                                      int32_t      n_gpu_layers,
-                                      int32_t      moe_slot_bank,
-                                      char *       err,
-                                      int32_t      err_len) {
+static omni_ios_session * create_session(const char * llm_path,
+                                         const char * mmproj_path,
+                                         const char * audio_path,
+                                         const char * tts_path,
+                                         const char * t2w_dir,
+                                         const char * out_dir,
+                                         const char * coreml_dir,
+                                         int32_t      n_ctx,
+                                         int32_t      n_gpu_layers,
+                                         int32_t      moe_slot_bank,
+                                         char *       err,
+                                         int32_t      err_len,
+                                         int          live_steps) {
     if (!llm_path || !file_exists(llm_path)) {
         copy_err(err, err_len, "llm_path missing");
         return nullptr;
@@ -120,7 +133,7 @@ omni_ios_session * omni_ios_create_ex(const char * llm_path,
 
     const bool use_tts = tts_path && file_exists(tts_path);
 
-    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    if (!live_steps) std::setvbuf(stdout, nullptr, _IONBF, 0);
 
     auto * session = new omni_ios_session();
     session->params = std::make_unique<common_params>();
@@ -144,6 +157,12 @@ omni_ios_session * omni_ios_create_ex(const char * llm_path,
     params.n_gpu_layers  = n_gpu_layers;
     if (moe_slot_bank > 0) {
         params.moe_slot_bank = moe_slot_bank;
+        if (live_steps) {
+            // Reuse experts across adjacent frames. The shared bank alone rereads
+            // the prefill working set on every 1 Hz screen/camera tick.
+            params.moe_decode_window = 48;
+            params.moe_prefill_resident = 48;
+        }
     }
     params.sampling.seed = 42;
     auto env_f32 = [](const char * name, float fallback) {
@@ -163,15 +182,23 @@ omni_ios_session * omni_ios_create_ex(const char * llm_path,
             ? fallback : x;
     };
     auto & sp = params.sampling;
-    sp.temp           = env_f32("OMNI_TEXT_TEMPERATURE", (float) option("OMNI_TEXT_TEMP", 0.7, 0, 10));
+    // Live text+voice sessions keep a shorter repetition window and wider top-p so
+    // multi-turn persona prompts do not suppress <|speak|> on explicit typed turns;
+    // omni_ios_create_ex (live_steps == 0) keeps the upstream iOS defaults unchanged.
+    const double default_temp   = live_steps ? 0.8 : 0.7;
+    const int32_t default_top_k = live_steps ? 40 : 100;
+    const float default_top_p   = live_steps ? 0.95f : 0.8f;
+    const float default_rep     = live_steps ? 1.08f : 1.05f;
+    const int32_t default_last  = live_steps ? 64 : 512;
+    sp.temp           = env_f32("OMNI_TEXT_TEMPERATURE", (float) option("OMNI_TEXT_TEMP", default_temp, 0, 10));
     if (const char * v = std::getenv("OMNI_TEXT_TEMP")) {
         if (v && *v) sp.temp = (float) option("OMNI_TEXT_TEMP", sp.temp, 0, 10);
     }
-    sp.top_k          = env_i32("OMNI_TEXT_TOP_K", (int32_t) option("OMNI_TEXT_TOP_K", 100, 1, 1000000, true));
-    sp.top_p          = env_f32("OMNI_TEXT_TOP_P", (float) option("OMNI_TEXT_TOP_P", 0.8, 0, 1));
+    sp.top_k          = env_i32("OMNI_TEXT_TOP_K", (int32_t) option("OMNI_TEXT_TOP_K", default_top_k, 1, 1000000, true));
+    sp.top_p          = env_f32("OMNI_TEXT_TOP_P", (float) option("OMNI_TEXT_TOP_P", default_top_p, 0, 1));
     sp.seed           = (uint32_t) option("OMNI_SAMPLER_SEED", 42, 0, UINT32_MAX - 1, true);
-    sp.penalty_repeat = env_f32("OMNI_TEXT_REPEAT_PENALTY", 1.05f);
-    sp.penalty_last_n = env_i32("OMNI_TEXT_REPEAT_LAST_N", 512);
+    sp.penalty_repeat = env_f32("OMNI_TEXT_REPEAT_PENALTY", default_rep);
+    sp.penalty_last_n = env_i32("OMNI_TEXT_REPEAT_LAST_N", default_last);
 
     fprintf(stderr, "[o5-sampling] seed=%u temp=%.3f top_k=%d top_p=%.3f repeat=%.3f last_n=%d\n",
             sp.seed, sp.temp, sp.top_k, sp.top_p, sp.penalty_repeat, sp.penalty_last_n);
@@ -183,13 +210,16 @@ omni_ios_session * omni_ios_create_ex(const char * llm_path,
     omni::OmniVersion version = omni::OmniVersion::Auto;
 
     const char * t2w_dev_env = std::getenv("LLAMA_T2W_DEVICE");
-    const std::string t2w_device = (t2w_dev_env && *t2w_dev_env) ? t2w_dev_env : "cpu";
+    const std::string t2w_device = (t2w_dev_env && *t2w_dev_env) ? t2w_dev_env : (live_steps ? "gpu:0" : "cpu");
 
     int tts_gpu_layers = -1;
     if (const char * v = std::getenv("OMNI_TTS_GPU_LAYERS"); v && *v) {
         tts_gpu_layers = std::atoi(v);
     }
 
+    const std::string base_output_dir = live_steps
+        ? std::string()
+        : (out_dir && *out_dir ? std::string(out_dir) : std::string("./omni_out"));
     session->ctx = omni_init(session->params.get(),
                              media_type,
                              use_tts,
@@ -199,8 +229,11 @@ omni_ios_session * omni_ios_create_ex(const char * llm_path,
                              /*duplex_mode=*/true,
                              /*existing_model=*/nullptr,
                              /*existing_ctx=*/nullptr,
-                             /*base_output_dir=*/out_dir ? out_dir : "./omni_out",
-                             version);
+                             /*base_output_dir=*/base_output_dir,
+                             version,
+                             /*fc_mode=*/false,
+                             live_steps ? t2w_dir : "",
+                             live_steps);
     if (!session->ctx) {
         copy_err(err, err_len, "omni_init failed");
         delete session;
@@ -208,6 +241,27 @@ omni_ios_session * omni_ios_create_ex(const char * llm_path,
     }
     session->ctx->async       = true;
     session->ctx->duplex_mode = true;
+
+    if (live_steps) {
+        const auto * ctx = session->ctx;
+        if (ctx->version != omni::OmniVersion::O5 || !ctx->ctx_audio || !ctx->token2wav_initialized ||
+            !ctx->ctx_tts_llama || (mmproj_path && !ctx->ctx_vision) || !ctx->duplex_slot_protocol ||
+            ctx->input_event_start < 0 || ctx->input_event_end < 0 ||
+            ctx->standalone_start < 0 || ctx->standalone_end < 0) {
+            copy_err(err, err_len, "incomplete O5 duplex model");
+            omni_ios_destroy(session);
+            return nullptr;
+        }
+        session->ctx->duplex_unit_cb = [session](int id, const std::vector<float> & pcm, bool final) {
+            std::lock_guard<std::mutex> lock(session->pcm_mtx);
+            // A failed worker or a second unconsumed boundary poisons this session.
+            session->unit_id = session->unit_id == 0 ? id : -1;
+            session->unit_final = final;
+            session->unit_audio = pcm;
+            session->unit_cv.notify_one();
+        };
+        return session;
+    }
 
     if (use_tts) {
         omni_ios_session * self = session;
@@ -237,6 +291,32 @@ omni_ios_session * omni_ios_create_ex(const char * llm_path,
     return session;
 }
 
+omni_ios_session * omni_ios_create_ex(const char * llm, const char * vision, const char * audio,
+                                      const char * tts, const char * t2w_dir, const char * out_dir,
+                                      const char * coreml_dir, int32_t n_ctx, int32_t n_gpu_layers,
+                                      int32_t slots, char * err, int32_t err_len) {
+    return create_session(llm, vision, audio, tts, t2w_dir, out_dir, coreml_dir, n_ctx,
+                          n_gpu_layers, slots, err, err_len, 0);
+}
+
+omni_ios_session * omni_ios_create_live(const char * llm, const char * vision, const char * audio,
+                                        const char * tts, const char * t2w_dir, int32_t steps,
+                                        int32_t n_ctx, int32_t slots, char * err, int32_t err_len) {
+    for (auto key : {"OMNI_DUPLEX_TRACE_DIR", "OMNI_T2W_DUMP_DIR", "TTS_SAVE_HIDDEN_STATES_DIR", "OMNI_TRACE_FILE"}) {
+        const char * value = std::getenv(key);
+        if (value && *value) {
+            copy_err(err, err_len, "disable native debug dumps for live calls");
+            return nullptr;
+        }
+    }
+    if (!tts || !file_exists(tts) || !t2w_dir || !*t2w_dir || (steps != 5 && steps != 10) ||
+        (vision && !file_exists(vision))) {
+        copy_err(err, err_len, "invalid O5 live assets");
+        return nullptr;
+    }
+    return create_session(llm, vision, audio, tts, t2w_dir, "", nullptr, n_ctx, -1, slots, err, err_len, steps);
+}
+
 int32_t omni_ios_begin(omni_ios_session * s, const char * ref_audio) {
     if (!s || !s->ctx) {
         return -1;
@@ -249,6 +329,116 @@ int32_t omni_ios_begin(omni_ios_session * s, const char * ref_audio) {
         return -1;
     }
     s->begun = true;
+    return 0;
+}
+
+static void reset_live_session_state(omni_ios_session * s) {
+    if (!s || !s->ctx) {
+        return;
+    }
+    auto * ctx = s->ctx;
+    if (s->begun || ctx->duplex_session) {
+        omni_duplex_session_end(ctx);
+        s->begun = false;
+    }
+    // Session workers are joined above; join the encoder, Talker and T2W before
+    // clearing either KV. The next begin rebuilds the prompt and streaming APM.
+    omni_prepare_for_reuse(ctx);
+    for (auto * model : {ctx->ctx_llama, ctx->ctx_tts_llama}) {
+        if (model) {
+            if (auto mem = llama_get_memory(model)) llama_memory_clear(mem, true);
+        }
+    }
+    if (ctx->ctx_audio) {
+        audition_stream_reset(ctx->ctx_audio);
+    }
+    ctx->n_past = ctx->n_keep = ctx->kv_dropped_pos = ctx->force_listen_used = 0;
+    ctx->kv_extra_cells.clear();
+    ctx->round_start_positions.clear();
+    ctx->duplex_unit_gen_tokens.clear();
+    ctx->duplex_unit_gen_text.clear();
+    sliding_window_reset(ctx);
+    // Preserve ctx->o5_window.cfg; reset runtime fields not cleared by sliding_window_reset.
+    ctx->o5_window.events = 0;
+    ctx->o5_window.dropped_units = 0;
+    ctx->o5_window.prefix_end = -1;
+    ctx->o5_window.suffix_text.clear();
+    ctx->o5_window.suffix_len = 0;
+    ctx->voice_reanchor_embed.clear();
+    ctx->voice_reanchor_n = 0;
+    ctx->tts_state_reset_request = false;
+    ctx->warmup_done = false;
+    ctx->speek_done = true;
+    if (ctx->t2w_thread_info) {
+        ctx->t2w_thread_info->processing.store(false);
+    }
+    {
+        std::lock_guard<std::mutex> lock(ctx->text_mtx);
+        ctx->text_queue.clear();
+        ctx->text_done_flag = false;
+        ctx->text_streaming = false;
+    }
+    ctx->live_system_prompt.clear();
+    ctx->live_user_text.clear();
+    ctx->live_text_output = false;
+    ctx->live_listen_only = false;
+    ctx->live_skip_startup = false;
+    ctx->live_previous_unplayed = false;
+    s->pending_utf8.clear();
+    ctx->system_prompt_initialized = false;
+    ctx->duplex_spoken_slot_open = false;
+    ctx->current_turn_ended = true;
+    ctx->break_event = false;
+    ctx->llm_generation_done = false;
+    ctx->ended_with_listen = false;
+    ctx->slide_last_was_listen = true;
+    {
+        std::lock_guard<std::mutex> lock(s->pcm_mtx);
+        s->unit_id = 0;
+        s->unit_audio.clear();
+    }
+}
+
+int32_t omni_ios_begin_live(omni_ios_session * s, const char * ref_audio, const char * prompt) {
+    if (!s || !s->ctx || !s->ctx->ctx_llama || !s->ctx->duplex_unit_cb || s->begun) return -1;
+    std::string prompt_str = prompt ? prompt : "";
+    if (!prompt_str.empty()) {
+        const llama_model * model = llama_get_model(s->ctx->ctx_llama);
+        const llama_vocab * vocab = model ? llama_model_get_vocab(model) : nullptr;
+        if (!vocab) return -1;
+        if (prompt_str.size() > (size_t) std::numeric_limits<int32_t>::max()) {
+            return OMNI_LIVE_ERR_INVALID_INPUT;
+        }
+        std::vector<llama_token> probe(2048);
+        const int32_t n_tok = llama_tokenize(vocab, prompt_str.data(), (int32_t) prompt_str.size(),
+                                             probe.data(), (int32_t) probe.size(),
+                                             /*add_special=*/false, /*parse_special=*/false);
+        if (n_tok <= 0 || n_tok > 2048) {
+            return OMNI_LIVE_ERR_INVALID_INPUT;
+        }
+    }
+    if (s->ctx->system_prompt_initialized || s->ctx->duplex != nullptr || s->ctx->n_past > 0) {
+        reset_live_session_state(s);
+    }
+    s->ctx->live_system_prompt = std::move(prompt_str);
+    const int32_t rc = omni_ios_begin(s, ref_audio);
+    if (rc != 0) {
+        reset_live_session_state(s);
+    }
+    return rc;
+}
+
+int32_t omni_ios_cut_reply(omni_ios_session * s) {
+    if (!s || !s->begun) return 0;
+    s->pending_utf8.clear();
+    return omni_duplex_cut_reply(s->ctx) ? 1 : 0;
+}
+
+int32_t omni_ios_kv_stats(omni_ios_session * s, int32_t * live_cells, int32_t * n_keep, int32_t * n_ctx) {
+    if (!s || !s->ctx) return -1;
+    if (live_cells) *live_cells = omni_live_kv_cells(s->ctx);
+    if (n_keep)     *n_keep     = s->ctx->n_keep;
+    if (n_ctx)      *n_ctx      = s->ctx->ctx_llama ? (int32_t) llama_n_ctx(s->ctx->ctx_llama) : s->ctx->n_ctx_llm;
     return 0;
 }
 
@@ -327,8 +517,88 @@ int32_t omni_ios_wait(omni_ios_session * s, omni_ios_result * out, int32_t timeo
     out->ms_prefill = r.ms_prefill;
     out->ms_decode  = r.ms_decode;
     out->ms_total   = r.ms_total;
+    if (s->ctx->duplex_unit_cb && r.ok) {
+        if (!r.is_speak) {
+            s->pending_utf8.clear();
+        } else {
+            // A byte-fallback character can straddle units. Swift decodes each
+            // callback separately, so retain only the unfinished scalar here.
+            r.text.insert(0, s->pending_utf8);
+            s->pending_utf8.clear();
+            if (!s->ctx->current_turn_ended && !common_utf8_is_complete(r.text)) {
+                size_t i = r.text.size() - 1;
+                while (i && (r.text[i] & 0xc0) == 0x80) --i;
+                if (common_parse_utf8_codepoint(r.text, i).status == utf8_parse_result::INCOMPLETE) {
+                    s->pending_utf8 = r.text.substr(i);
+                    r.text.resize(i);
+                }
+            }
+            if (r.text.size() >= sizeof(out->text) || r.text.find('\0') != std::string::npos) return -1;
+        }
+    }
     std::snprintf(out->text, sizeof(out->text), "%s", r.text.c_str());
     return 1;
+}
+
+int32_t omni_ios_process_unit(omni_ios_session * s, int64_t seq, const int16_t * pcm, int32_t frames,
+                              const uint8_t * jpeg, int32_t jpeg_size, const char * user_text,
+                              float listen_prob_scale, int32_t flags,
+                              omni_ios_result * result, int16_t * audio, int32_t capacity, int32_t * final) {
+    if (!s || !s->ctx || !s->begun || !s->ctx->duplex_unit_cb || !pcm || frames != omni_ios_sample_rate() ||
+        !result || !final || (!(flags & OMNI_LIVE_TEXT_OUTPUT) && (!audio || capacity <= 0)) ||
+        !std::isfinite(listen_prob_scale)) return -1;
+
+    constexpr int32_t kMaxLiveImageBytes = 32 * 1024 * 1024;
+    if ((user_text && std::strlen(user_text) > 2048) || jpeg_size < 0 || jpeg_size > kMaxLiveImageBytes ||
+        (jpeg_size > 0 && (!jpeg || !s->ctx->ctx_vision))) {
+        return OMNI_LIVE_ERR_INVALID_INPUT;
+    }
+
+    std::shared_ptr<const vision_image_u8> decoded_image;
+    if (jpeg_size > 0) {
+        std::shared_ptr<vision_image_u8> img(vision_image_u8_init(), vision_image_u8_free);
+        if (!img || !vision_image_load_from_bytes(jpeg, (size_t) jpeg_size, img.get()) ||
+            img->nx <= 0 || img->ny <= 0 ||
+            img->buf.size() != (size_t) 3 * (size_t) img->nx * (size_t) img->ny) {
+            return OMNI_LIVE_ERR_INVALID_INPUT;
+        }
+        decoded_image = std::move(img);
+    }
+
+    OmniDuplexFrame frame;
+    frame.user_seq = seq;
+    frame.pcm = std::make_shared<std::vector<float>>(frames);
+    for (int i = 0; i < frames; ++i) (*frame.pcm)[i] = pcm[i] / 32768.0f;
+    if (decoded_image) frame.decoded_image = std::move(decoded_image);
+    s->ctx->listen_prob_scale = listen_prob_scale;
+    s->ctx->live_listen_only = flags & OMNI_LIVE_LISTEN_ONLY;
+    s->ctx->live_skip_startup = flags & OMNI_LIVE_SKIP_STARTUP;
+    s->ctx->live_previous_unplayed = flags & OMNI_LIVE_PREVIOUS_UNPLAYED;
+    s->ctx->live_user_text = user_text ? user_text : "";
+    s->ctx->live_text_output = flags & OMNI_LIVE_TEXT_OUTPUT;
+    constexpr int32_t kLiveUnitWaitMs = 120000;
+    const int64_t id = omni_duplex_push_frame(s->ctx, frame);
+    if (id <= 0 || omni_ios_wait(s, result, kLiveUnitWaitMs) != 1 || !result->ok ||
+        result->frame_id != id || result->user_seq != seq) return -1;
+    s->ctx->live_user_text.clear();
+    if (s->ctx->live_text_output) {
+        *final = result->is_speak && s->ctx->current_turn_ended;
+        return 0;
+    }
+
+    std::unique_lock<std::mutex> lock(s->pcm_mtx);
+    if (!s->unit_cv.wait_for(lock, std::chrono::milliseconds(kLiveUnitWaitMs), [&] { return s->unit_id != 0; }) ||
+        s->unit_id != id || s->unit_audio.size() > (size_t) capacity) return -1;
+    const int32_t count = (int32_t) s->unit_audio.size();
+    for (int i = 0; i < count; ++i) {
+        const float x = s->unit_audio[i] * 32768.0f;
+        if (!std::isfinite(x)) return -1;
+        audio[i] = (int16_t) std::lrint(std::max(-32768.0f, std::min(32767.0f, x)));
+    }
+    *final = s->unit_final;
+    s->unit_id = 0;
+    s->unit_audio.clear();
+    return count;
 }
 
 int32_t omni_ios_probe_dit(const char * modelc_path, int32_t iters) {
@@ -656,11 +926,19 @@ int32_t omni_ios_decode_wav(const char * path, float * out, int32_t cap) {
     return n;
 }
 
-void omni_ios_end(omni_ios_session * s) {    if (!s || !s->ctx || !s->begun) {
+void omni_ios_end(omni_ios_session * s) {
+    if (!s || !s->ctx) {
         return;
     }
-    omni_duplex_session_end(s->ctx);
-    s->begun = false;
+    if (!s->ctx->duplex_unit_cb) {
+        if (!s->begun) {
+            return;
+        }
+        omni_duplex_session_end(s->ctx);
+        s->begun = false;
+        return;
+    }
+    reset_live_session_state(s);
 }
 
 void omni_ios_destroy(omni_ios_session * s) {

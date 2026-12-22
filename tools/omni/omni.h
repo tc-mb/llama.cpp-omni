@@ -29,6 +29,7 @@
 #endif
 
 struct vision_ctx;
+struct vision_image_u8;
 struct audition_ctx;
 struct audition_audio_f32;
 class tts_output_head;
@@ -647,6 +648,18 @@ struct omni_context {
     bool use_python_token2wav = false;
     bool audio_retry_start = false; // Used synchronously on the T2W thread.
     audio_output_cb_t audio_output_cb = nullptr; // called by T2W threads when a chunk of audio is ready
+    // O5 in-memory sessions: one completion per frame, including silent LISTEN units.
+    // A negative frame id reports worker failure. No text/WAV debug files in this mode.
+    std::function<void(int frame_id, const std::vector<float> & pcm, bool final)> duplex_unit_cb;
+    // Live bridge only, written on the serial caller before submitting the next frame.
+    std::string live_system_prompt;
+    std::string live_user_text;
+    bool live_text_output = false;
+    llama_token input_event_start = -1, input_event_end = -1;
+    llama_token standalone_start = -1, standalone_end = -1;
+    bool live_listen_only = false;
+    bool live_skip_startup = false;
+    bool live_previous_unplayed = false;
     // FC: unit index of the audio currently handed to audio_output_cb (T2W thread
     // writes it immediately before the call; the callback runs synchronously).
     std::atomic<int> audio_output_unit_index{-1};
@@ -797,6 +810,14 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
                                 const std::string & base_output_dir = "./tools/omni/output",
                                 omni::OmniVersion version_request = omni::OmniVersion::Auto,
                                 bool fc_mode = false);
+struct omni_context * omni_init(struct common_params * params, int media_type, bool use_tts, std::string tts_bin_dir,
+                                int tts_gpu_layers, const std::string & token2wav_device,
+                                bool duplex_mode,
+                                llama_model * existing_model, llama_context * existing_ctx,
+                                const std::string & base_output_dir,
+                                omni::OmniVersion version_request,
+                                bool fc_mode,
+                                const std::string & token2wav_dir, int token2wav_steps = 0);
 
 // Request the existing cooperative break and wake the TTS/T2W workers.
 void omni_abort_audio(struct omni_context * ctx_omni);
@@ -811,6 +832,8 @@ void omni_warmup_vision(struct omni_context * ctx_omni);
 
 
 bool omni_tts_queues_empty(struct omni_context * ctx_omni);
+bool omni_duplex_cut_reply(struct omni_context * ctx);
+int  omni_live_kv_cells(const struct omni_context * ctx_omni);
 
 
 void omni_stop_threads(struct omni_context * ctx_omni);
@@ -887,6 +910,8 @@ struct OmniDuplexFrame {
 
     // Direct PCM input (mono float); overrides aud_fname.
     std::shared_ptr<std::vector<float>> pcm;
+    std::shared_ptr<const std::vector<uint8_t>> image_bytes;
+    std::shared_ptr<const vision_image_u8> decoded_image;
 };
 
 struct OmniDuplexFrameResult {
