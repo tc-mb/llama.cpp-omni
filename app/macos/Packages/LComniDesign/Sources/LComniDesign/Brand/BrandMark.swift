@@ -159,14 +159,15 @@ public struct BrandMark: View {
         self.concept = concept
     }
 
+    /// LComni two-track waveform (matches the iOS `BrandMark`): you on top, the model below.
+    private static let upperWave: [(x: CGFloat, y: CGFloat)] = [(4, 9), (8, 6), (12, 3.5), (16, 7.5), (20, 9.5)]
+    private static let lowerWave: [(x: CGFloat, y: CGFloat)] = [(4, 15), (8, 16.5), (12, 16), (16, 20.5), (20, 17)]
+
     public var body: some View {
         let jade = theme.jade
         let jadeWave = theme.jadeWave
         let youWave = theme.youWave
-        let surface = theme.surface
-        let isDark = colorScheme == .dark
         let isHighContrast = contrast == .increased
-        let selectedConcept = concept
 
         Canvas { context, size in
             let side = min(size.width, size.height)
@@ -174,32 +175,16 @@ public struct BrandMark: View {
             let scale = side / 24
             let origin = CGPoint(x: (size.width - side) / 2, y: (size.height - side) / 2)
 
-            switch selectedConcept {
-            case .lampDome:
-                drawConceptA(
-                    in: &context,
-                    origin: origin,
-                    scale: scale,
-                    jade: jade,
-                    jadeWave: jadeWave,
-                    youWave: youWave,
-                    surface: surface,
-                    isDark: isDark,
-                    isHighContrast: isHighContrast
-                )
-            case .diagonalCone:
-                drawConceptB(
-                    in: &context,
-                    origin: origin,
-                    scale: scale,
-                    jade: jade,
-                    jadeWave: jadeWave,
-                    youWave: youWave,
-                    surface: surface,
-                    isDark: isDark,
-                    isHighContrast: isHighContrast
-                )
+            func draw(_ bars: [(x: CGFloat, y: CGFloat)], from start: CGFloat, color: Color) {
+                var path = Path()
+                for bar in bars {
+                    path.move(to: CGPoint(x: origin.x + bar.x * scale, y: origin.y + start * scale))
+                    path.addLine(to: CGPoint(x: origin.x + bar.x * scale, y: origin.y + bar.y * scale))
+                }
+                context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 2 * scale, lineCap: .butt))
             }
+            draw(Self.upperWave, from: 10.5, color: youWave)
+            draw(Self.lowerWave, from: 13.5, color: isHighContrast ? jade : jadeWave)
         }
         .accessibilityHidden(true)
     }

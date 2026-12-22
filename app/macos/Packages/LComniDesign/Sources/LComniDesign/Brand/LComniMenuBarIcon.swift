@@ -82,7 +82,6 @@ public struct LComniMenuBarIcon: View {
     public var body: some View {
         let side = resolvedPointSize
         let selectedState = state
-        let selectedConcept = concept
         let cinnabar = theme.cinnabar
         let accessibilityLabel = selectedState.localizedAccessibilityDescription(locale: locale)
 
@@ -94,28 +93,52 @@ public struct LComniMenuBarIcon: View {
             let origin = CGPoint.zero
             let ink = Color.primary
 
-            switch selectedConcept {
-            case .lampDome:
-                Self.drawConceptA(
-                    in: &context,
-                    state: selectedState,
-                    origin: origin,
-                    scale: scale,
-                    ink: ink,
-                    cinnabar: cinnabar
-                )
-            case .diagonalCone:
-                Self.drawConceptB(
-                    in: &context,
-                    state: selectedState,
-                    origin: origin,
-                    scale: scale,
-                    ink: ink,
-                    cinnabar: cinnabar
-                )
-            }
+            Self.drawWaveform(
+                in: &context,
+                state: selectedState,
+                origin: origin,
+                scale: scale,
+                ink: ink,
+                cinnabar: cinnabar
+            )
         }
         .renderingMode(selectedState.renderingMode)
+    }
+
+    /// LComni two-track wave glyph. Amplitude grows by presence state; a top-right cinnabar dot marks capture.
+    private static func drawWaveform(
+        in context: inout GraphicsContext,
+        state: PresenceState,
+        origin: CGPoint,
+        scale: CGFloat,
+        ink: Color,
+        cinnabar: Color
+    ) {
+        let upper: [(x: CGFloat, y: CGFloat)] = [(4, 9), (8, 6), (12, 3.5), (16, 7.5), (20, 9.5)]
+        let lower: [(x: CGFloat, y: CGFloat)] = [(4, 15), (8, 16.5), (12, 16), (16, 20.5), (20, 17)]
+        let factor: CGFloat
+        switch state {
+        case .standby:
+            factor = 0.42
+        case .wake:
+            factor = 0.72
+        case .continuous, .liveCall:
+            factor = 1.0
+        }
+        func draw(_ bars: [(x: CGFloat, y: CGFloat)], baseline: CGFloat) {
+            var path = Path()
+            for bar in bars {
+                let y = baseline + (bar.y - baseline) * factor
+                path.move(to: LComniVectorGeometry.point(bar.x, baseline, origin: origin, scale: scale))
+                path.addLine(to: LComniVectorGeometry.point(bar.x, y, origin: origin, scale: scale))
+            }
+            context.stroke(path, with: .color(ink), style: StrokeStyle(lineWidth: 2 * scale, lineCap: .butt))
+        }
+        draw(upper, baseline: 10.5)
+        draw(lower, baseline: 13.5)
+        if state.showsCaptureDot {
+            drawCaptureDot(in: &context, origin: origin, scale: scale, cinnabar: cinnabar)
+        }
     }
 
     private static func drawConceptA(
