@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 #include <iomanip>
 #include <map>
@@ -154,7 +155,7 @@ struct common_speculative_impl {
 
     virtual void begin(llama_seq_id seq_id, const llama_tokens & prompt) = 0;
 
-    virtual bool process(const llama_batch & batch) = 0;
+    virtual bool process(const llama_batch & batch, common_speculative_batch_layout layout) = 0;
 
     virtual void draft(common_speculative_draft_params_vec & dparams) = 0;
 
@@ -246,7 +247,7 @@ struct common_speculative_impl_draft_simple : public common_speculative_impl {
         // noop
     }
 
-    bool process(const llama_batch & batch) override {
+    bool process(const llama_batch & batch, common_speculative_batch_layout) override {
         auto * ctx_dft = params.ctx_dft;
 
         const int ret = llama_decode(ctx_dft, batch);
@@ -518,7 +519,7 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
         }
     }
 
-    bool process(const llama_batch & batch_in) override {
+    bool process(const llama_batch & batch_in, common_speculative_batch_layout) override {
         if (batch_in.n_tokens <= 0) {
             return true;
         }
@@ -814,6 +815,14 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
     }
 };
 
+bool common_speculative_dspark_media_features_enabled() {
+    static const bool enabled = [] {
+        const char * env = std::getenv("LLAMA_DSPARK_MEDIA_FEATURES");
+        return env && std::strcmp(env, "1") == 0;
+    }();
+    return enabled;
+}
+
 // DFlash: block-diffusion drafting with a draft-side KV cache injection
 struct common_speculative_impl_draft_dflash : public common_speculative_impl {
     common_params_speculative_draft params;
@@ -937,12 +946,21 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
         }
     }
 
-    bool process(const llama_batch & batch_in) override {
+    bool process(const llama_batch & batch_in, common_speculative_batch_layout layout) override {
         if (batch_in.n_tokens <= 0) {
             return true;
         }
 
-        if (batch_in.token == nullptr || batch_in.embd != nullptr) {
+        const bool media = layout == common_speculative_batch_layout::mrope_media;
+        if (media) {
+            if (!is_dspark || !common_speculative_dspark_media_features_enabled()) {
+                return true;
+            }
+            if (!is_mrope || !batch_in.pos || !batch_in.embd || batch_in.token) {
+                LOG_ERR("%s: DSpark media injection requires an M-RoPE embedding batch\n", __func__);
+                return false;
+            }
+        } else if (!batch_in.token) {
             return true;
         }
 
@@ -991,17 +1009,23 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
                     }
                 }
 
+                auto pos_at = [&](int plane, int i) -> llama_pos {
+                    const int row = i_batch_beg[seq_id] + offset + i;
+                    if (media) {
+                        return batch_in.pos[(size_t) plane * batch_in.n_tokens + row];
+                    }
+                    return plane == 3 ? 0 : batch_in.pos[row];
+                };
+
                 // fuse extracted features through DFlash encoder
                 // M-RoPE drafts read 4 position rows per token from embd batches, so pass them explicitly
                 std::vector<llama_pos> enc_pos;
                 if (is_mrope) {
                     enc_pos.resize((size_t) 4 * n_chunk);
-                    for (int32_t i = 0; i < n_chunk; ++i) {
-                        const llama_pos p = batch_in.pos[i_batch_beg[seq_id] + offset + i];
-                        enc_pos[0 * n_chunk + i] = p;
-                        enc_pos[1 * n_chunk + i] = p;
-                        enc_pos[2 * n_chunk + i] = p;
-                        enc_pos[3 * n_chunk + i] = 0;
+                    for (int plane = 0; plane < 4; ++plane) {
+                        for (int32_t i = 0; i < n_chunk; ++i) {
+                            enc_pos[plane * n_chunk + i] = pos_at(plane, i);
+                        }
                     }
                 }
 
@@ -1030,12 +1054,11 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
                 std::memcpy(batch_inject.embd, inp_g, (size_t) n_chunk * n_embd_dec * sizeof(float));
 
                 for (int32_t i = 0; i < n_chunk; ++i) {
-                    const llama_pos p = batch_in.pos[i_batch_beg[seq_id] + offset + i];
-                    batch_inject.pos[i] = p;
+                    batch_inject.pos[i] = pos_at(0, i);
                     if (is_mrope) {
-                        batch_inject.pos[1 * n_chunk + i] = p;
-                        batch_inject.pos[2 * n_chunk + i] = p;
-                        batch_inject.pos[3 * n_chunk + i] = 0;
+                        for (int plane = 1; plane < 4; ++plane) {
+                            batch_inject.pos[plane * n_chunk + i] = pos_at(plane, i);
+                        }
                     }
                     batch_inject.n_seq_id[i]  = 1;
                     batch_inject.seq_id[i][0] = seq_id;
@@ -1302,7 +1325,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         }
     }
 
-    bool process(const llama_batch & batch_in) override {
+    bool process(const llama_batch & batch_in, common_speculative_batch_layout) override {
         if (batch_in.n_tokens <= 0) {
             return true;
         }
@@ -1565,7 +1588,7 @@ struct common_speculative_impl_ngram_simple : public common_speculative_impl {
         // noop
     }
 
-    bool process(const llama_batch & /*batch*/) override {
+    bool process(const llama_batch &, common_speculative_batch_layout) override {
         // TODO: implement
         return true;
     }
@@ -1616,7 +1639,7 @@ struct common_speculative_impl_ngram_map_k : public common_speculative_impl {
         common_ngram_map_begin(config[seq_id], prompt);
     }
 
-    bool process(const llama_batch & /*batch*/) override {
+    bool process(const llama_batch &, common_speculative_batch_layout) override {
         // TODO: implement
         return true;
     }
@@ -1778,7 +1801,7 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
         sinfo.n_draft_last = result.size();
     }
 
-    bool process(const llama_batch & /*batch*/) override {
+    bool process(const llama_batch &, common_speculative_batch_layout) override {
         // TODO: implement
         return true;
     }
@@ -1944,7 +1967,7 @@ struct common_speculative_impl_ngram_cache : public common_speculative_impl {
         }
     }
 
-    bool process(const llama_batch & /*batch*/) override {
+    bool process(const llama_batch &, common_speculative_batch_layout) override {
         // TODO: implement
         return true;
     }
@@ -2311,7 +2334,7 @@ void common_speculative_begin(common_speculative * spec, llama_seq_id seq_id, co
     }
 }
 
-bool common_speculative_process(common_speculative * spec, const llama_batch & batch) {
+bool common_speculative_process(common_speculative * spec, const llama_batch & batch, common_speculative_batch_layout layout) {
     bool result = true;
 
     if (spec == nullptr) {
@@ -2319,7 +2342,7 @@ bool common_speculative_process(common_speculative * spec, const llama_batch & b
     }
 
     for (auto & impl : spec->impls) {
-        result = result && impl->process(batch);
+        result = result && impl->process(batch, layout);
     }
 
     return result;
