@@ -74,9 +74,16 @@ static void check_window(const char * path) {
         }
     }
     const auto after_prefill = runtime.counters_snapshot();
-    if (route(decode) != slots || runtime.counters_snapshot().miss != after_prefill.miss) {
-        throw std::runtime_error("Prefill invalidated resident decode experts");
+    const char * keep_env = std::getenv("LLAMA_MOE_KEEP_DECODE");
+    const bool keep = keep_env && std::strcmp(keep_env, "1") == 0;
+    const auto reloaded = route(decode);
+    const auto after_decode = runtime.counters_snapshot();
+    if (reloaded != slots || after_decode.miss != after_prefill.miss + (keep ? 0 : 8)) {
+        throw std::runtime_error("Unexpected decode reload count across prefill");
     }
+    std::printf("Post-prefill decode: misses=%lld bytes=%lld\n",
+                (long long)(after_decode.miss - after_prefill.miss),
+                (long long)(after_decode.bytes - after_prefill.bytes));
     if (after_prefill.bytes != cold.bytes) { throw std::runtime_error("Prefill reread resident expert weights"); }
 
     std::vector<int32_t> oversized(40);
@@ -88,15 +95,18 @@ static void check_window(const char * path) {
         rejected = std::strstr(error.what(), "unique experts") != nullptr;
         if (!rejected) { throw; }
     }
-    if (!rejected || route(decode) != slots || runtime.counters_snapshot().bytes != cold.bytes) {
+    const auto after_reject = runtime.counters_snapshot();
+    if (!rejected || after_reject.bytes != after_decode.bytes || route(decode) != slots ||
+        runtime.counters_snapshot().bytes != after_reject.bytes + (keep ? 0 : cold.bytes)) {
         throw std::runtime_error("Oversized prefill modified a decode window");
     }
 
     // Mix cached and uncached experts in a new prefill; repeated IDs require only one install.
     std::replace(prefill.begin(), prefill.end(), 7, 11);
     std::replace(prefill.begin(), prefill.end(), 5, 9);
+    const auto before_mixed = runtime.counters_snapshot();
     route(prefill);
-    if (runtime.counters_snapshot().bytes != cold.bytes + 2 * (cold.bytes / 8)) {
+    if (runtime.counters_snapshot().bytes != before_mixed.bytes + 2 * (cold.bytes / 8)) {
         throw std::runtime_error("Expected exactly two expert reads");
     }
     runtime.park_expert_memory();
@@ -118,6 +128,7 @@ static void check_window(const char * path) {
         // File offsets provide an independent oracle for the returned slots.
         auto next = prefill;
         for (auto & expert : next) { expert += 32; }
+        route(resident_prefill);
         run(runtime, next, 1);
         auto check_layer_one = [&](const std::vector<int32_t> & experts, const std::vector<int32_t> & mapped) {
             const auto & weights = model->layers[1];
@@ -149,6 +160,9 @@ static void check_window(const char * path) {
         };
         const char * unified = std::getenv("LLAMA_MOE_PREFETCH_UNIFIED");
         if (!unified || std::atoi(unified)) {
+            // Start a decode batch before probing an interior layer. The
+            // preceding prefill deliberately stopped after layer 1.
+            route(decode);
             // Make the next layer's oldest experts part of the prediction, along
             // with one missing expert. Its speculative read must keep the hits.
             const int width = int(model->layers[3].ffn_down_exps_dec->ne[2]);
@@ -159,13 +173,15 @@ static void check_window(const char * path) {
             }
             run(runtime, decode, 2);
             auto mixed = decode;
-            mixed.back() = width;
+            const int k = llama_moe_decode_k(model->hparams, 3, int(mixed.size()));
+            if (k < 2) { throw std::runtime_error("Test needs at least two predictions"); }
+            mixed[k - 1] = width;
             const auto before = runtime.counters_snapshot().miss;
             run(runtime, decode, 2, tensor_ids(mixed));
             wait_reads(before + 1);
             // Inspect only the resident predictions, independent of when the
             // worker publishes its newly read slot.
-            mixed.back() = mixed.front();
+            std::fill(mixed.begin() + k - 1, mixed.end(), mixed.front());
             run(runtime, mixed, 3);
             if (runtime.counters_snapshot().miss != before + 1) {
                 throw std::runtime_error("Speculative reads evicted a predicted resident expert");
@@ -232,7 +248,9 @@ static void check_window(const char * path) {
         runtime.ensure_unparked();
         run(runtime, next, 1);
     }
-    route(prefill);
+    // Switch directly between decode calls: there is no intervening prefill
+    // to invalidate stale window mappings for us.
+    route(decode);
     {
         llama_moe_slot_runtime other(*model);
         if (other.routing_prediction_width(84) || runtime.routing_prediction_width(84)) {

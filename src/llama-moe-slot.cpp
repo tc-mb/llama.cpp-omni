@@ -1085,6 +1085,7 @@ struct llama_moe_slot_runtime::impl {
                 }
                 decode_window = 0;
             } else {
+                configure_window_reuse();
                 moe_log("decode-cache: %d 层绑定 decode 张量（基础 cache %d + prefetch %d slot，pack %d/%d）",
                         n_dec, (int) decode_window, (int) prefetch_slots, n_dec_pack_ok, n_dec);
             }
@@ -1569,21 +1570,28 @@ struct llama_moe_slot_runtime::impl {
         std::vector<range> win;
         auto add = [](std::vector<range> & v, const binding & b, int32_t slots) {
             if (!b.tensor || !b.tensor->data || b.entry->bytes_per_expert == 0 || slots <= 0) {
-                return;
+                return false;
             }
             const uintptr_t lo = (uintptr_t) b.tensor->data;
             v.push_back({ lo, lo + (uintptr_t) b.entry->bytes_per_expert * (uintptr_t) slots });
+            return true;
         };
         for (const auto & st : layers) {
             if (!st.enabled) {
                 continue;
             }
+            if (st.bindings.empty() || st.dec_bindings.empty()) {
+                return false;
+            }
             for (const auto & b : st.bindings) {
-                add(bank, b, n_slots);
+                if (!add(bank, b, n_slots)) { return false; }
             }
             for (const auto & b : st.dec_bindings) {
-                add(win, b, st.window_width);
+                if (!add(win, b, st.window_width)) { return false; }
             }
+        }
+        if (bank.empty() || win.empty()) {
+            return false;
         }
         for (const auto & a : bank) {
             for (const auto & b : win) {
@@ -1728,25 +1736,6 @@ struct llama_moe_slot_runtime::impl {
                     (int) lookahead.depth);
         }
 
-        //
-        {
-            promote_budget = model.moe_prefill_resident();
-            promote_src_any = windows_disjoint_from_bank();
-            if (promote_budget > 0 && !promote_src_any) {
-                moe_log("prefill-resident: off (window overlaps prefill bank)");
-                promote_budget = 0;
-            }
-            if (promote_budget > 0) {
-                const int32_t usable_min = decode_window;
-                promote_budget = std::min(promote_budget, usable_min);
-                const float mib = (float) ((double) promote_budget * (double) model.moe_experts_layer_count() *
-                                           (double) layers[0].pack_bytes / 1024.0 / 1024.0);
-                moe_log("prefill-resident: on max %d experts/layer promoted (%.0f MiB memcpy/frame, "
-                        "~%.0f ms at 50 GB/s)", (int) promote_budget, (double) mib,
-                        (double) mib / 1024.0 / 50.0 * 1000.0);
-            }
-        }
-
         const int32_t n_moe_layers = model.moe_experts_layer_count();
         const size_t total = (size_t) decode_window * (size_t) n_moe_layers;
         moe_log("decode-cache: on cache=%d + prefetch=%d slots/layer × %d 层 = %zu slots "
@@ -1754,6 +1743,25 @@ struct llama_moe_slot_runtime::impl {
                 (int) decode_window, (int) prefetch_slots, (int) n_moe_layers, total,
                 (double) total * (double) layers[0].pack_bytes / 1024.0 / 1024.0,
                 (int) n_slots);
+    }
+
+    // Only after binding the decode tensors can we check their actual addresses.
+    void configure_window_reuse() {
+        promote_src_any = windows_disjoint_from_bank();
+        promote_budget = std::min(model.moe_prefill_resident(), decode_window);
+        if (promote_budget > 0 && !promote_src_any) {
+            moe_log("prefill-resident: off (window overlaps prefill bank)");
+            promote_budget = 0;
+        }
+        if (promote_budget > 0) {
+            const float mib = (float) ((double) promote_budget * (double) model.moe_experts_layer_count() *
+                                       (double) layers[0].pack_bytes / 1024.0 / 1024.0);
+            moe_log("prefill-resident: on max %d experts/layer promoted (%.0f MiB memcpy/frame, "
+                    "~%.0f ms at 50 GB/s)", (int) promote_budget, (double) mib,
+                    (double) mib / 1024.0 / 50.0 * 1000.0);
+        }
+        const char * e = std::getenv("LLAMA_MOE_KEEP_DECODE");
+        keep_requested = e && e[0] == '1' && e[1] == '\0';
     }
 
     // Cross-layer prefill page warming workers.
@@ -2994,6 +3002,8 @@ struct llama_moe_slot_runtime::impl {
     int32_t prefill_target = -1;
 
     bool reused_windows = false;
+    bool keep_requested = false;
+    bool keep_logged = false;
     const llama_model & model;
     int32_t n_expert;
     int32_t n_slots;
@@ -3645,7 +3655,9 @@ void llama_moe_slot_runtime::process(
     // 用 n_rows 就会把 prefill 的最后一层误判成 decode：窗口路径被打开、
     // 触发中途的阶段切换清缓存，最后层按窗口张量算 —— prefill 结果随之改变。
     // `cur.n_tokens` 在本次 ubatch 的第一个 MoE 层写入，对后续各层都成立。
-    const int32_t n_tokens_ub = pimpl->cur.n_layers > 0 ? pimpl->cur.n_tokens : n_rows;
+    // An interrupted graph may not have reached the last layer / reset cur.
+    const int32_t n_tokens_ub = layer == pimpl->first_moe_layer || pimpl->cur.n_layers == 0
+        ? n_rows : pimpl->cur.n_tokens;
 
     const bool decode = n_tokens_ub == 1;
     // 窗口也覆盖投机验证这类**小批次**（批宽 = n_max+1）：它们与单 token decode 走
@@ -3704,6 +3716,12 @@ void llama_moe_slot_runtime::process(
         }
     }
     const bool reuse_windows = owner.owns_lock();
+    // A second context can overwrite the weights even between two decode calls.
+    if (pimpl->reused_windows && !reuse_windows) {
+        pimpl->was_window = false;
+        pimpl->prewarm_ready = false;
+    }
+    pimpl->reused_windows = reuse_windows;
     const bool separate_prefill = reuse_windows && !window_mode && pimpl->pf_k < 2;
     const bool predict_prefill = separate_prefill && pimpl->lookahead.enabled && pimpl->lookahead.read_n > 0;
     if (!predict_prefill) {
@@ -3718,25 +3736,24 @@ void llama_moe_slot_runtime::process(
     std::lock_guard<std::mutex> lock(state.mutex);
 
     if (window_mode && !pimpl->was_window) {
-        static const bool keep_decode = [] {
-            const char * e = std::getenv("LLAMA_MOE_KEEP_DECODE");
-            return e && e[0] == '1' && e[1] == '\0';
-        }();
+        const bool keep_decode = pimpl->keep_requested && reuse_windows &&
+                                 pimpl->pf_k < 2 && pimpl->promote_src_any;
+        if (pimpl->keep_requested && !pimpl->keep_logged) {
+            moe_log("decode-cache: keep=%d exclusive=%d disjoint=%d segments=%d",
+                    int(keep_decode), int(reuse_windows), int(pimpl->promote_src_any), pimpl->pf_k);
+            pimpl->keep_logged = true;
+        }
         if (keep_decode) {
-            static bool logged = false;
-            if (!logged) {
-                moe_log("decode-cache: keeping window mapping across prefill (LLAMA_MOE_KEEP_DECODE=1)");
-                logged = true;
-            }
+            pimpl->prewarm_ready = false;
         } else {
             for (auto & st : pimpl->layers) {
                 if (!st.enabled || &st == &state) {
                     continue;
                 }
                 std::lock_guard<std::mutex> lk(st.mutex);
-                llama_moe_slot_runtime::impl::clear_layer_cache(st, /*keep_promoted=*/true);
+                llama_moe_slot_runtime::impl::clear_layer_cache(st, /*keep_promoted=*/reuse_windows);
             }
-            llama_moe_slot_runtime::impl::clear_layer_cache(state, /*keep_promoted=*/true);
+            llama_moe_slot_runtime::impl::clear_layer_cache(state, /*keep_promoted=*/reuse_windows);
         }
 
         // Invalidate warming state along with the mapping table.

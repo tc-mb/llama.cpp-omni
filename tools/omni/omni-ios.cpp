@@ -364,8 +364,6 @@ static void reset_live_session_state(omni_ios_session * s) {
     ctx->o5_window.prefix_end = -1;
     ctx->o5_window.suffix_text.clear();
     ctx->o5_window.suffix_len = 0;
-    ctx->voice_reanchor_embed.clear();
-    ctx->voice_reanchor_n = 0;
     ctx->tts_state_reset_request = false;
     ctx->warmup_done = false;
     ctx->speek_done = true;
