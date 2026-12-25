@@ -8225,7 +8225,8 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
             out->unit_index   = unit_idx;
             ctx_omni->t2w_thread_info->queue.push(out);
         }
-        ctx_omni->t2w_thread_info->cv.notify_one();
+        // Video admission may also be waiting on this condition.
+        ctx_omni->t2w_thread_info->cv.notify_all();
     };
     auto done = [&]() {
         ctx_omni->speek_done  = true;
@@ -8372,7 +8373,8 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
                 // Only the first unit may force a short window. Continuing units
                 // can start a full window while the Talker samples the suffix.
                 if (!turn_start && packet.size() == omni::flow::Token2Mel::kPreLookahead) {
-                    push_t2w(std::move(packet), false, false, 0, item->round_idx);
+                    // Keep final chunks and their tails in the same callback.
+                    push_t2w(std::move(packet), false, false, end_of_turn ? 0 : 2, item->round_idx);
                     packet.clear();
                 }
                 std::vector<float> emb(ctx_omni->emb_code_weight + (size_t) idx * ctx_omni->emb_code_hidden_size,
@@ -10906,6 +10908,7 @@ static void t2w_thread_func_o5(omni_context * ctx) {
     int round = -1;
     bool new_turn = false;
     std::vector<float> unit_pcm;
+    bool pcm_sent = false;
     int wav_index = 0;
     while (t2w_thread_running) {
         std::unique_ptr<T2WOut> event;
@@ -10928,6 +10931,7 @@ static void t2w_thread_func_o5(omni_context * ctx) {
                     break;
                 }
                 unit_pcm.clear();
+                pcm_sent = false;
                 new_turn = false;
                 lock.lock();
                 ctx->break_event.store(false);
@@ -10947,6 +10951,7 @@ static void t2w_thread_func_o5(omni_context * ctx) {
                 break;
             }
             unit_pcm.clear();
+            pcm_sent = false;
             new_turn = false;
         }
         if (!ctx->duplex_mode && event->round_idx != round) {
@@ -10973,16 +10978,32 @@ static void t2w_thread_func_o5(omni_context * ctx) {
             if (ctx->duplex_unit_cb) ctx->duplex_unit_cb(-1, {}, false);
             session.abort_turn();
             unit_pcm.clear();
+            pcm_sent = false;
         } else if (!ctx->break_event.load()) {
             unit_pcm.insert(unit_pcm.end(), pcm.begin(), pcm.end());
             bool boundary = !ctx->duplex_mode || event->is_chunk_end || event->is_final;
+            // A full second of PCM may be ready after just three lookahead
+            // tokens. Send it now instead of blocking on the Talker's suffix.
+            // Skip short chunks (left padding), FC and unit-based consumers.
+            static const bool eager_pcm = [] {
+                const char * s = std::getenv("OMNI_O5_EAGER_PCM");
+                return s && std::strcmp(s, "1") == 0;
+            }();
+            if (!boundary && !pcm_sent && event->flush_mode == 2 && eager_pcm &&
+                !ctx->fc_mode && !ctx->duplex_unit_cb &&
+                ctx->audio_output_cb && unit_pcm.size() == 24000) {
+                ctx->audio_output_unit_index.store(event->unit_index);
+                ctx->audio_output_cb(unit_pcm.data(), unit_pcm.size(), 24000, false);
+                pcm_sent = true; // retain PCM for the ordinary per-unit WAV
+                print_with_timestamp("[speech] early PCM unit=%d\n", event->unit_index);
+            }
             if (boundary) {
                 if (ctx->duplex_mode && !ctx->fc_mode && !event->is_final && !unit_pcm.empty() && unit_pcm.size() < 24000) {
                     unit_pcm.insert(unit_pcm.begin(), 24000 - unit_pcm.size(), 0.0f);
                 }
                 if (ctx->duplex_unit_cb) {
                     ctx->duplex_unit_cb(event->round_idx, unit_pcm, event->is_final);
-                } else if (ctx->audio_output_cb && (!unit_pcm.empty() || event->is_final) && !ctx->break_event.load()) {
+                } else if (!pcm_sent && ctx->audio_output_cb && (!unit_pcm.empty() || event->is_final) && !ctx->break_event.load()) {
                     if (std::getenv("OMNI_SPEECH_BENCH")) {
                         uint64_t h = 14695981039346656037ULL;
                         size_t first = 0;
@@ -11016,6 +11037,7 @@ static void t2w_thread_func_o5(omni_context * ctx) {
                     }
                 }
                 unit_pcm.clear();
+                pcm_sent = false;
                 if (!ctx->duplex_mode && event->is_final && cross_platform_mkdir_p(dir)) {
                     write_generation_done_flag(dir, wav_index > 0 ? std::max(0, round) * 1000 + wav_index - 1 : 0);
                 }
@@ -11463,6 +11485,34 @@ static void duplex_encoder_thread_func(omni_context * ctx_omni, common_params * 
         const bool has_img = (req->decoded_image || req->image_bytes || !req->img_fname.empty()) && ctx_omni->ctx_vision != nullptr;
         const bool has_aud = !req->aud_fname.empty() || (req->pcm && !req->pcm->empty());
 
+        // Admit the next video unit after outstanding speech GPU work. Use one
+        // shared deadline: a stalled voice queue must never block capture.
+        static const int grace_ms = [] {
+            const char * value = std::getenv("OMNI_O5_AUDIO_GRACE_MS");
+            return value ? std::clamp(std::atoi(value), 0, 200) : 0;
+        }();
+        if (grace_ms && has_img && ctx_omni->version == omni::OmniVersion::O5 &&
+            ctx_omni->use_tts && !ctx_omni->fc_mode && !ctx_omni->duplex_unit_cb &&
+            ctx_omni->tts_thread_info && ctx_omni->t2w_thread_info) {
+            using clock = std::chrono::steady_clock;
+            const auto start = clock::now();
+            const auto deadline = start + std::chrono::milliseconds(grace_ms);
+            const auto aborted = [&] { return !dup->running.load() || ctx_omni->break_event.load(); };
+            auto & talk = *ctx_omni->tts_thread_info;
+            auto & wave = *ctx_omni->t2w_thread_info;
+            {
+                std::unique_lock<std::mutex> lock(talk.mtx);
+                talk.cv.wait_until(lock, deadline, [&] { return talk.queue.empty() || aborted(); });
+            }
+            {
+                std::unique_lock<std::mutex> lock(wave.mtx);
+                wave.cv.wait_until(lock, deadline, [&] {
+                    return (wave.queue.empty() && !wave.processing.load()) || aborted();
+                });
+            }
+            const double waited = std::chrono::duration<double, std::milli>(clock::now()-start).count();
+            if (waited > 1) print_with_timestamp("[speech] video index=%d grace_ms=%.1f\n", req->index, waited);
+        }
         auto t_enc_begin = std::chrono::high_resolution_clock::now();
 
         static const int slice_cap = std::getenv("OMNI_SLICE_CAP") ? std::atoi(std::getenv("OMNI_SLICE_CAP")) : 1;
@@ -13346,20 +13396,6 @@ static bool duplex_do_decode(omni_context * ctx_omni, common_params * params,
 
             OmniTokenType token_type = get_token_type(ctx_omni, sampled_token);
 
-            if (ctx_omni->voice_reanchor_n > 0
-                && ctx_omni->slide_last_was_listen.load()
-                && is_valid_tts_token(ctx_omni, sampled_token)) {
-                print_with_timestamp("voice reanchor: re-prefill ref audio (%d embeds) at n_past=%d\n",
-                                     ctx_omni->voice_reanchor_n, ctx_omni->n_past);
-                eval_string(ctx_omni, params, "<|audio_start|>", ctx_omni->params->n_batch,
-                            &ctx_omni->n_past, false);
-                prefill_with_emb(ctx_omni, params, ctx_omni->voice_reanchor_embed.data(),
-                                 ctx_omni->voice_reanchor_n, ctx_omni->params->n_batch,
-                                 &ctx_omni->n_past);
-                eval_string(ctx_omni, params, "<|audio_end|>", ctx_omni->params->n_batch,
-                            &ctx_omni->n_past, false);
-            }
-
             if (token_type == OmniTokenType::TURN_EOS
                 || token_type == OmniTokenType::TTS_EOS
                 || token_type == OmniTokenType::EOS) {
@@ -14019,15 +14055,6 @@ bool stream_prefill(struct omni_context * ctx_omni, std::string aud_fname, std::
                 duplex_trace_tensor("ref_audio_embed.bin", ref_embed.data(), ref_embed.size());
                 duplex_trace_line("{\"event\":\"ref_audio\",\"n_past0\":" + std::to_string(ctx_omni->n_past) +
                                   ",\"n_tokens\":" + std::to_string(n_ref) + "}");
-                {
-                    const char * reanchor_env = getenv("OMNI_VOICE_REANCHOR");
-                    if (reanchor_env && reanchor_env[0] != '\0' && reanchor_env[0] != '0') {
-                        ctx_omni->voice_reanchor_embed = ref_embed;
-                        ctx_omni->voice_reanchor_n     = n_ref;
-                        print_with_timestamp("voice reanchor: ref audio cached (n=%d) for per-turn re-injection\n",
-                                             ctx_omni->voice_reanchor_n);
-                    }
-                }
                 prefill_with_emb(ctx_omni, ctx_omni->params, ref_embed.data(), n_ref,
                                  ctx_omni->params->n_batch, &ctx_omni->n_past);
             } else {

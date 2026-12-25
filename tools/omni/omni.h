@@ -96,7 +96,7 @@ struct T2WOut {
     std::vector<llama_token> audio_tokens;  // Audio token IDs (25 tokens per chunk)
     bool is_final = false;  // Whether this is the final chunk (turn end)
     bool is_chunk_end = false;  // Whether this is the end of a TTS chunk (flush buffer, but not final)
-    // -1 = auto; 0/1 = explicit flush of the unit.
+    // -1 = auto; 0/1 = explicit flush; 2 = non-final streaming window, no flush.
     int flush_mode = -1;
     bool retry_start = false;
     int round_idx = -1;  // round index from the TTS thread
@@ -638,12 +638,6 @@ struct omni_context {
     std::unique_ptr<omni::flow::Token2WavSession> token2wav_session;
     bool token2wav_initialized = false;
     std::string token2wav_model_dir;  // Directory containing token2wav GGUF models
-
-    std::vector<float> voice_reanchor_embed;
-    int voice_reanchor_n = 0;
-    
-
-
 
     bool use_python_token2wav = false;
     bool audio_retry_start = false; // Used synchronously on the T2W thread.
