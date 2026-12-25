@@ -173,7 +173,7 @@ struct SpecialistDispatchAndCoResidencyTests {
     @Test("Legacy TurnMessage JSON without dispatchSteps decodes cleanly")
     func testLegacyTurnMessageDecoding() throws {
         let json = """
-        {"id":"\(UUID())","role":"assistant","modelID":"minicpm-omni-5","modelShortName":"O5",
+        {"id":"\(UUID())","role":"assistant","modelID":"minicpm-o-5_5","modelShortName":"O5",
          "text":"你好","attachments":[],"isStreaming":false,"wasCancelled":false,"createdAt":"2026-01-01T00:00:00Z"}
         """
         let decoder = JSONDecoder()

@@ -1,6 +1,6 @@
 # LComni · macOS
 
-Native Apple Silicon macOS client for `llama.cpp-omni`. LComni runs **MiniCPM-Omni-5 (O5)** full-duplex voice, vision, and text alongside in-process **MiniCPM** turn-based specialists (`MiniCPM-V 4.7 1B`, `MiniCPM5 15B-A2.5B`, `MiniCPM-V 4.7 35B-A3B`, and `MiniCPM-OCR 1.0`) through a single static `llama.xcframework`—no local server CLI or separate helper process required.
+Native Apple Silicon macOS client for `llama.cpp-omni`. LComni runs **MiniCPM-o-5_5** full-duplex voice, vision, and text alongside in-process **MiniCPM** turn-based specialists (`MiniCPM-V 4.7 1B`, `MiniCPM5 15B-A2.5B`, `MiniCPM-V 4.7 35B-A3B`, and `MiniCPM-OCR 1.0`) through a single static `llama.xcframework`—no local server CLI or separate helper process required.
 
 ## Prerequisites
 
@@ -54,7 +54,7 @@ Downloads probe `huggingface.co`, `hf-mirror.com`, and `modelscope.cn` concurren
 
 ### Local Folder Import
 
-- **MiniCPM-Omni-5 (O5):** Select the model directory (or its GGUF file) containing the LLM GGUF along with `audio/`, `tts/` (including projector), `token2wav/`, and optional `vision/` (camera/screen sharing is enabled when vision weights are present). When supported, [Token2WavCacheStager](Packages/LComniMacMedia/Sources/LComniMacMedia/Token2WavCacheStager.swift) stages the 5-step cache inside the app's cache directory without modifying source weights.
+- **MiniCPM-o-5_5:** Select the model directory (or its GGUF file) containing the LLM GGUF along with `audio/`, `tts/` (including projector), `token2wav/`, and optional `vision/` (camera/screen sharing is enabled when vision weights are present). When supported, [Token2WavCacheStager](Packages/LComniMacMedia/Sources/LComniMacMedia/Token2WavCacheStager.swift) stages the 5-step cache inside the app's cache directory without modifying source weights.
 - **MiniCPM-OCR 1.0:** Import a local folder containing the OCR GGUF and matching `mmproj` file for high-precision document/table OCR with numeric confidence checks.
 
 ## Verification & Tests
@@ -66,7 +66,7 @@ for pkg in app/macos/Packages/*; do swift test --package-path "$pkg" || break; d
 # 2. Verify C bridge, invalid-import rejection, and capability bounds (no weights needed)
 app/macos/scripts/check-bridge.sh
 
-# 3. End-to-end O5 duplex replay with local weights (default 12 frames, max 36)
+# 3. End-to-end MiniCPM-o-5_5 duplex replay with local weights (default 12 frames, max 36)
 app/macos/scripts/check-bridge.sh "$OMNI_O5_MODELS" 12
 
 # 4. Native CLI text & solid-color vision smoke test against the same weights
@@ -83,14 +83,14 @@ python3 app/macos/scripts/check-chat.py "$OMNI_O5_MODELS"
 
 ## Usage & Session Architecture
 
-- **Unified text, image, and voice:** Type in the main window for silent text replies (with quote-reply and edit-last-prompt support), attach or paste images, or start a live voice call in the same session without resetting context. Switch between O5 and specialists with `⌘K`.
+- **Unified text, image, and voice:** Type in the main window for silent text replies (with quote-reply and edit-last-prompt support), attach or paste images, or start a live voice call in the same session without resetting context. Switch between MiniCPM-o-5_5 and specialists with `⌘K`.
 - **Hands-free, push-to-talk, and continuous listening:** Live calls support hands-free mode (with "wait for me to finish" hold) and push-to-talk. Continuous listening can be toggled independently from the toolbar, floating companion bar, menu bar, or Settings.
-- **In-process runtime routing:** [DualEngineRuntimeRouter](App/LComni/Adapter/DualEngineRuntimeRouter.swift) coordinates [OmniDuplexAdapter](App/LComni/Adapter/OmniDuplexAdapter.swift) (O5) and [LlamaTurnBasedAdapter](App/LComni/Adapter/LlamaTurnBasedAdapter.swift) (`llama` + `mtmd`) inside the app process, allowing lightweight co-residency on 32 GB+ Macs and safe idle eviction on tighter memory budgets.
-- **O5 duplex semantics:** Text turns advance O5 using a silence frame with a single `<input_event_slot>` tokenized as plain text (no special-token injection). `omni_ios_cut_reply` rolls back an interrupted reply cleanly to its pre-speech checkpoint, or resets context with a user notice if the rolling window has already evicted that checkpoint.
+- **In-process runtime routing:** [DualEngineRuntimeRouter](App/LComni/Adapter/DualEngineRuntimeRouter.swift) coordinates [OmniDuplexAdapter](App/LComni/Adapter/OmniDuplexAdapter.swift) (MiniCPM-o-5_5) and [LlamaTurnBasedAdapter](App/LComni/Adapter/LlamaTurnBasedAdapter.swift) (`llama` + `mtmd`) inside the app process, allowing lightweight co-residency on 32 GB+ Macs and safe idle eviction on tighter memory budgets.
+- **MiniCPM-o-5_5 duplex semantics:** Text turns advance MiniCPM-o-5_5 using a silence frame with a single `<input_event_slot>` tokenized as plain text (no special-token injection). `omni_ios_cut_reply` rolls back an interrupted reply cleanly to its pre-speech checkpoint, or resets context with a user notice if the rolling window has already evicted that checkpoint.
 
 ## Known v1 Boundaries
 
 - **Images only (no PDF input yet):** Vision and OCR specialists accept image attachments, screenshots, and camera frames; native PDF parsing is not enabled in v1.
 - **No Apple Reminders sync:** Apple Reminders integration is intentionally disabled in this release.
-- **Fixed reference voice:** O5 uses the bundled reference voice assets (`tools/omni/assets/default_ref_audio/`); custom voice cloning is not exposed.
+- **Fixed reference voice:** MiniCPM-o-5_5 uses the bundled reference voice assets (`tools/omni/assets/default_ref_audio/`); custom voice cloning is not exposed.
 - **No remote fallback:** LComni is strictly local-only and does not connect to remote inference endpoints.

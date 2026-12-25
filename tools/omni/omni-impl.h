@@ -130,7 +130,7 @@ enum omni_model_type {
 
 static std::map<omni_model_type, std::string> OMNI_MODEL_TYPE_NAMES = {
     { MiniCPM_o,     "MiniCPM-o" },
-    { MiniCPM_o_5,   "MiniCPM-o-5" },
+    { MiniCPM_o_5,   "MiniCPM-o-5_5" },
 };
 
 static omni_model_type omni_model_type_from_string(const std::string & str) {

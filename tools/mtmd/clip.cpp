@@ -3077,7 +3077,7 @@ struct clip_init_result clip_init(const char * fname, struct clip_context_params
             // The encoder is only meaningful for the projector it was exported for;
             // loading it against another one would produce plausible-looking numbers
             // from the wrong network, so the projection type is checked here.
-            // MiniCPM-o 5 shares the 4.6/4.7 ViT layout; patch capacity and output
+            // MiniCPM-o-5_5 shares the 4.6/4.7 ViT layout; patch capacity and output
             // width are checked below.
             const bool coreml_proj_ok =
                 ctx_vision->model.proj_type == PROJECTOR_TYPE_MINICPMV4_7 ||

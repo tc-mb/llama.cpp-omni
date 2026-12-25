@@ -608,9 +608,9 @@ private struct ReadOnlyOtherLiveBar: View {
 #Preview("已记住本机模型 · 载入并发送", traits: .fixedLayout(width: 870, height: 580)) {
     PreviewStage(.noModel) { store in
         LiveWorkspaceView(
-            store: store, onChooseModelDirectory: { _ in }, savedModelFolderName: "MiniCPM-Omni-5",
+            store: store, onChooseModelDirectory: { _ in }, savedModelFolderName: "MiniCPM-o-5_5",
             onLoadSavedModel: {}, modelSwitcherDirectories: .init(
-                readFiles: { [ModelCatalog.omni5.id: .remembered(folderName: "MiniCPM-Omni-5", revision: 1)] },
+                readFiles: { [ModelCatalog.omni5.id: .remembered(folderName: "MiniCPM-o-5_5", revision: 1)] },
                 load: { _, _ in LS("未发送，草稿已保留。请检查模型和会话状态。") }
             )
         )

@@ -171,7 +171,7 @@ public enum ModelCatalog {
     // Q3mix-p45 LES: the App defaults to 256 slots. Developer mmap residency depends on OS paging.
     // The resident estimate is based on M5 measurements, not a 16 GiB device qualification.
     public static let omni5 = ModelProfile(
-        id: "minicpm-omni-5", displayName: "MiniCPM-Omni-5", shortName: "O5", family: .omniDuplex,
+        id: "minicpm-o-5_5", displayName: "MiniCPM-o-5_5", shortName: "o5.5", family: .omniDuplex,
         summary: "本机实时语音对话，可在通话中发送图片。", parameterLabel: "MoE", quantizationLabel: "Q3mix-p45 LES",
         estimatedWeightBytes: 7_000_000_000,
         diskSizeBytes: 20_300_000_000,

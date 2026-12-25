@@ -120,9 +120,9 @@ nonisolated enum NativeCoordinatorError: LocalizedError, Sendable, Equatable {
     var errorDescription: String? {
         switch self {
         case .o5SessionAlreadyActive:
-            return "Another O5 live session is already active in this process."
+            return "Another MiniCPM-o-5_5 live session is already active in this process."
         case .specialistBlockedDuringActiveCall:
-            return "Specialist inference cannot run concurrently during an active O5 live call."
+            return "Specialist inference cannot run concurrently during an active MiniCPM-o-5_5 live call."
         }
     }
 }

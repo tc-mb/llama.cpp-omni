@@ -103,7 +103,7 @@ struct vision_hparams {
     int minicpmv_version = 0;
     int32_t minicpmv_query_num = 0;         // MiniCPM-V query number
     int minicpmv_max_slice_nums = 0;
-    int32_t insert_layer_id = 0;            // MiniCPM-o 5 ViT merger insertion layer
+    int32_t insert_layer_id = 0;            // MiniCPM-o-5_5 ViT merger insertion layer
 };
 
 struct vision_layer {
@@ -188,7 +188,7 @@ struct vision_model {
     ggml_tensor * mm_model_ln_post_w = nullptr;
     ggml_tensor * mm_model_ln_post_b = nullptr;
 
-    // MiniCPM-o 5 ViT merger (ported from the MiniCPM-V 4.6 vision tower)
+    // MiniCPM-o-5_5 ViT merger (ported from the MiniCPM-V 4.6 vision tower)
     ggml_tensor * vit_merger_ln1_w     = nullptr;
     ggml_tensor * vit_merger_ln1_b     = nullptr;
     ggml_tensor * vit_merger_attn_q_w  = nullptr;
@@ -469,12 +469,12 @@ struct vision_graph {
         return gf;
     }
 
-    // ViT graph for MiniCPM-o 5: SigLIP-style ViT with an inserted window-attention
+    // ViT graph for MiniCPM-o-5_5: SigLIP-style ViT with an inserted window-attention
     // merger (2x2 spatial downsample) at hparams.insert_layer_id, followed by the
     // remaining ViT layers on the downsampled tokens and a final 2x2 downsample
     // merger that projects into the LLM embedding space.
     // Structure originally introduced in MiniCPM-V 4.6 (PROJECTOR_TYPE_MINICPMV4_6
-    // in upstream llama.cpp / tools/mtmd); reused here for MiniCPM-o 5.
+    // in upstream llama.cpp / tools/mtmd); reused here for MiniCPM-o-5_5.
     ggml_cgraph * build_minicpm_o_5() {
         GGML_ASSERT(n_patches_x % 4 == 0 && n_patches_y % 4 == 0);
         const int insert_lid = hparams.insert_layer_id;
@@ -1248,8 +1248,9 @@ struct vision_model_loader {
             vtrace("[t3] find proj_type key\n");
             get_string(KEY_PROJ_TYPE, proj_type, false);
             vtrace("[t4] proj_type='%s'\n", proj_type.c_str());
-            // MiniCPM-o 5 reuses the MiniCPM-V 4.6 vision tower.
+            // MiniCPM-o-5_5 reuses the MiniCPM-V 4.6 vision tower.
             if (proj_type == "minicpmo5" || proj_type == "minicpm_o_5" || model_type == "MiniCPM-o-5" ||
+                model_type == "MiniCPM-o-5_5" ||
                 model_type == "minicpmo5" || proj_type == "minicpmv4_6" || model_type == "MiniCPM-V-4_6" ||
                 model_type == "minicpmv4_6" || model_type == "MiniCPM-o-4_6") {
                 model.model_type = MiniCPM_o_5;

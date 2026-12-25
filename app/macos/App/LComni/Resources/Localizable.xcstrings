@@ -480,18 +480,18 @@
         }
       }
     },
-    "LES 模型使用 256 槽按需加载专家权重，支持 5-step / 10-step Token2Wav 声码器；修改后需重新加载 O5 生效。": {
+    "LES 模型使用 256 槽按需加载专家权重，支持 5-step / 10-step Token2Wav 声码器；修改后需重新加载 MiniCPM-o-5_5 生效。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "LES models stream expert weights on demand with a 256-slot bank and support 5-step or 10-step Token2Wav vocoding. Reload O5 for changes to take effect."
+            "value": "LES models stream expert weights on demand with a 256-slot bank and support 5-step or 10-step Token2Wav vocoding. Reload MiniCPM-o-5_5 for changes to take effect."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "LES 模型使用 256 槽按需加载专家权重，支持 5-step / 10-step Token2Wav 声码器；修改后需重新加载 O5 生效。"
+            "value": "LES 模型使用 256 槽按需加载专家权重，支持 5-step / 10-step Token2Wav 声码器；修改后需重新加载 MiniCPM-o-5_5 生效。"
           }
         }
       }
@@ -512,50 +512,50 @@
         }
       }
     },
-    "MiniCPM-Omni-5 使用内置参考音色与默认 4K 实时上下文窗口；若目录包含视觉组件，将随模型一并载入。": {
+    "MiniCPM-o-5_5 使用内置参考音色与默认 4K 实时上下文窗口；若目录包含视觉组件，将随模型一并载入。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "MiniCPM-Omni-5 uses the built-in reference voice and default 4K live context window. When vision weights are present, the vision module loads with the model."
+            "value": "MiniCPM-o-5_5 uses the built-in reference voice and default 4K live context window. When vision weights are present, the vision module loads with the model."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "MiniCPM-Omni-5 使用内置参考音色与默认 4K 实时上下文窗口；若目录包含视觉组件，将随模型一并载入。"
+            "value": "MiniCPM-o-5_5 使用内置参考音色与默认 4K 实时上下文窗口；若目录包含视觉组件，将随模型一并载入。"
           }
         }
       }
     },
-    "MiniCPM-Omni-5 载入失败：%@": {
+    "MiniCPM-o-5_5 载入失败：%@": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Failed to load MiniCPM-Omni-5: %@"
+            "value": "Failed to load MiniCPM-o-5_5: %@"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "MiniCPM-Omni-5 载入失败：%@"
+            "value": "MiniCPM-o-5_5 载入失败：%@"
           }
         }
       }
     },
-    "O5 模型加载": {
+    "MiniCPM-o-5_5 模型加载": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "O5 Model Loading"
+            "value": "MiniCPM-o-5_5 Model Loading"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "O5 模型加载"
+            "value": "MiniCPM-o-5_5 模型加载"
           }
         }
       }
@@ -1033,18 +1033,18 @@
         }
       }
     },
-    "使用 mmap 加载 O5 专家权重": {
+    "使用 mmap 加载 MiniCPM-o-5_5 专家权重": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Load O5 expert weights with mmap"
+            "value": "Load MiniCPM-o-5_5 expert weights with mmap"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "使用 mmap 加载 O5 专家权重"
+            "value": "使用 mmap 加载 MiniCPM-o-5_5 专家权重"
           }
         }
       }
@@ -1785,18 +1785,18 @@
         }
       }
     },
-    "可选择 MiniCPM-Omni-5 完整目录或其中的主模型文件，也可导入 MiniCPM5、MiniCPM-V 4.7 或 MiniCPM-OCR 1.0 专才模型。": {
+    "可选择 MiniCPM-o-5_5 完整目录或其中的主模型文件，也可导入 MiniCPM5、MiniCPM-V 4.7 或 MiniCPM-OCR 1.0 专才模型。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Choose the complete MiniCPM-Omni-5 folder or its main model file. You can also import MiniCPM5, MiniCPM-V 4.7, or MiniCPM-OCR 1.0 specialist models."
+            "value": "Choose the complete MiniCPM-o-5_5 folder or its main model file. You can also import MiniCPM5, MiniCPM-V 4.7, or MiniCPM-OCR 1.0 specialist models."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "可选择 MiniCPM-Omni-5 完整目录或其中的主模型文件，也可导入 MiniCPM5、MiniCPM-V 4.7 或 MiniCPM-OCR 1.0 专才模型。"
+            "value": "可选择 MiniCPM-o-5_5 完整目录或其中的主模型文件，也可导入 MiniCPM5、MiniCPM-V 4.7 或 MiniCPM-OCR 1.0 专才模型。"
           }
         }
       }
@@ -2313,18 +2313,18 @@
         }
       }
     },
-    "实时交互调参（O5）": {
+    "实时交互调参（MiniCPM-o-5_5）": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Live Interaction Tuning (O5)"
+            "value": "Live Interaction Tuning (MiniCPM-o-5_5)"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "实时交互调参（O5）"
+            "value": "实时交互调参（MiniCPM-o-5_5）"
           }
         }
       }
@@ -3529,18 +3529,18 @@
         }
       }
     },
-    "当前正在进行或暂停保留 MiniCPM-Omni-5 通话上下文，请先结束通话后再切换至需要卸载 O5 的模型。": {
+    "当前正在进行或暂停保留 MiniCPM-o-5_5 通话上下文，请先结束通话后再切换至需要卸载 MiniCPM-o-5_5 的模型。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "A MiniCPM-Omni-5 live call is active or paused. End the call before switching to a model that requires unloading O5."
+            "value": "A MiniCPM-o-5_5 live call is active or paused. End the call before switching to a model that requires unloading MiniCPM-o-5_5."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "当前正在进行或暂停保留 MiniCPM-Omni-5 通话上下文，请先结束通话后再切换至需要卸载 O5 的模型。"
+            "value": "当前正在进行或暂停保留 MiniCPM-o-5_5 通话上下文，请先结束通话后再切换至需要卸载 MiniCPM-o-5_5 的模型。"
           }
         }
       }
@@ -3657,18 +3657,18 @@
         }
       }
     },
-    "当前设备可用内存不足以在保留 MiniCPM-Omni-5 的同时共驻 %@，请通过模型切换器显式切换模型。": {
+    "当前设备可用内存不足以在保留 MiniCPM-o-5_5 的同时共驻 %@，请通过模型切换器显式切换模型。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Available memory is insufficient to keep MiniCPM-Omni-5 co-resident with %@. Use the model switcher to switch models explicitly."
+            "value": "Available memory is insufficient to keep MiniCPM-o-5_5 co-resident with %@. Use the model switcher to switch models explicitly."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "当前设备可用内存不足以在保留 MiniCPM-Omni-5 的同时共驻 %@，请通过模型切换器显式切换模型。"
+            "value": "当前设备可用内存不足以在保留 MiniCPM-o-5_5 的同时共驻 %@，请通过模型切换器显式切换模型。"
           }
         }
       }
@@ -5198,7 +5198,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "If the model folder lacks a 5-step cache, O5 uses 10-step automatically."
+            "value": "If the model folder lacks a 5-step cache, MiniCPM-o-5_5 uses 10-step automatically."
           }
         },
         "zh-Hans": {
@@ -6777,34 +6777,34 @@
         }
       }
     },
-    "请先导入完整的 MiniCPM-Omni-5 模型目录。": {
+    "请先导入完整的 MiniCPM-o-5_5 模型目录。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Import a complete MiniCPM-Omni-5 model folder first."
+            "value": "Import a complete MiniCPM-o-5_5 model folder first."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请先导入完整的 MiniCPM-Omni-5 模型目录。"
+            "value": "请先导入完整的 MiniCPM-o-5_5 模型目录。"
           }
         }
       }
     },
-    "请先结束当前实时会话再重新加载 O5": {
+    "请先结束当前实时会话再重新加载 MiniCPM-o-5_5": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "End the current live session before reloading O5."
+            "value": "End the current live session before reloading MiniCPM-o-5_5."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请先结束当前实时会话再重新加载 O5"
+            "value": "请先结束当前实时会话再重新加载 MiniCPM-o-5_5"
           }
         }
       }
@@ -7241,50 +7241,50 @@
         }
       }
     },
-    "重新加载 O5": {
+    "重新加载 MiniCPM-o-5_5": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Reload O5"
+            "value": "Reload MiniCPM-o-5_5"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "重新加载 O5"
+            "value": "重新加载 MiniCPM-o-5_5"
           }
         }
       }
     },
-    "重新加载 O5 以应用模型设置": {
+    "重新加载 MiniCPM-o-5_5 以应用模型设置": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Reload O5 to apply model settings."
+            "value": "Reload MiniCPM-o-5_5 to apply model settings."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "重新加载 O5 以应用模型设置"
+            "value": "重新加载 MiniCPM-o-5_5 以应用模型设置"
           }
         }
       }
     },
-    "重新加载 O5 后生效": {
+    "重新加载 MiniCPM-o-5_5 后生效": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Reload O5 to take effect"
+            "value": "Reload MiniCPM-o-5_5 to take effect"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "重新加载 O5 后生效"
+            "value": "重新加载 MiniCPM-o-5_5 后生效"
           }
         }
       }

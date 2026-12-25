@@ -27,7 +27,7 @@ final class OmniDuplexAdapter: AssistantRuntime {
             case .missingReferenceAudio: AppLS("应用缺少默认参考音色文件，请重新安装完整应用。")
             case .busy: AppLS("模型正在载入或释放，请稍后重试。")
             case .invalidModelDirectory(let reason): AppLS("无法导入模型目录：\(reason)")
-            case .initialization(let reason): AppLS("MiniCPM-Omni-5 载入失败：\(reason)")
+            case .initialization(let reason): AppLS("MiniCPM-o-5_5 载入失败：\(reason)")
             case .invalidInput(let reason): reason
             case .computation: AppLS("本机推理中断，请重新载入模型。")
             case .unsupported: StoreActionRejection.capabilityUnavailable(.duplexTextInject).errorDescription

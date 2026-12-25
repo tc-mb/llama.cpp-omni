@@ -61,9 +61,9 @@ struct DeveloperSettingsPage: View {
                     onReload: reloadO5
                 )
             } header: {
-                Text("O5 模型加载")
+                Text("MiniCPM-o-5_5 模型加载")
             } footer: {
-                Text("LES 模型使用 256 槽按需加载专家权重，支持 5-step / 10-step Token2Wav 声码器；修改后需重新加载 O5 生效。")
+                Text("LES 模型使用 256 槽按需加载专家权重，支持 5-step / 10-step Token2Wav 声码器；修改后需重新加载 MiniCPM-o-5_5 生效。")
             }
 
             Section {
@@ -84,7 +84,7 @@ struct DeveloperSettingsPage: View {
                     }
                 }
             } header: {
-                Text("实时交互调参（O5）")
+                Text("实时交互调参（MiniCPM-o-5_5）")
             }
 
             Section {
@@ -189,7 +189,7 @@ private struct O5LoadControlsLeaf: View {
             || active?.expertSlots.map { $0 != target.expertSlots } == true
         let cannotReload = store.isLiveNonEnded || store.isGeneratingTurn || isReloadingO5
 
-        Toggle("使用 mmap 加载 O5 专家权重", isOn: Binding(
+        Toggle("使用 mmap 加载 MiniCPM-o-5_5 专家权重", isOn: Binding(
             get: { policy.allowsMmapToggle ? prefs.o5UseMmap : false },
             set: { next in
                 guard policy.allowsMmapToggle else { return }
@@ -229,15 +229,15 @@ private struct O5LoadControlsLeaf: View {
                     if isReloadingO5 {
                         ProgressView().controlSize(.mini)
                     } else {
-                        Text("重新加载 O5")
+                        Text("重新加载 MiniCPM-o-5_5")
                     }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(cannotReload)
-                .help(store.isLiveNonEnded ? AppLS("请先结束当前实时会话再重新加载 O5") : AppLS("重新加载 O5 以应用模型设置"))
+                .help(store.isLiveNonEnded ? AppLS("请先结束当前实时会话再重新加载 MiniCPM-o-5_5") : AppLS("重新加载 MiniCPM-o-5_5 以应用模型设置"))
             } label: {
-                Text("重新加载 O5 后生效")
+                Text("重新加载 MiniCPM-o-5_5 后生效")
                     .font(.caption)
                     .foregroundStyle(theme.amber)
             }

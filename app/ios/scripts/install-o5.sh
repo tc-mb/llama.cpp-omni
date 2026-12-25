@@ -111,7 +111,7 @@ cp -R "${SRC_DIT}" "${STAGE}/ane_o5_t2w_dit_f16_chunk56_cache396.mlmodelc"
 cat > "${STAGE}/info.json" <<JSON
 {
   "id": "${MODEL_ID}",
-  "name": "MiniCPM-o 5",
+  "name": "MiniCPM-o-5_5",
   "spec": "${MODEL}",
   "quantization": "${QUANT}"
 }

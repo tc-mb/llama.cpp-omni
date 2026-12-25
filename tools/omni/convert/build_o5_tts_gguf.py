@@ -1,4 +1,4 @@
-"""Build the MiniCPM-o 5 TTS GGUF in the llama-arch layout the runtime loads.
+"""Build the MiniCPM-o-5_5 TTS GGUF in the llama-arch layout the runtime loads.
 
 The O45 deployment pipeline produced the TTS GGUF through surgery +
 convert_hf_to_gguf.py. The O5 checkpoint ships as a split tts .pt

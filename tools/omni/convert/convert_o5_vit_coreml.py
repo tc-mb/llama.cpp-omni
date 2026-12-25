@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export the MiniCPM-o 5 vision tower (SigLIP ViT + merger) to CoreML for the ANE.
+"""Export the MiniCPM-o-5_5 vision tower (SigLIP ViT + merger) to CoreML for the ANE.
 
 Usage:
     python convert_o5_vit_coreml.py --gguf <vision.gguf> --out <dir> [--name <model>]

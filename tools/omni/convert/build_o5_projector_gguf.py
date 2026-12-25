@@ -1,4 +1,4 @@
-"""Build the MiniCPM-o 5 TTS projector GGUF (projector_semantic only).
+"""Build the MiniCPM-o-5_5 TTS projector GGUF (projector_semantic only).
 
 omni.cpp loads a small standalone projector file next to the TTS model
 (tts_bin_dir). For O45 it ships with the model; for O5 it is assembled from the

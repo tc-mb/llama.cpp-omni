@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Split a MiniCPM-o 5 merged checkpoint into the per-component files that
+"""Split a MiniCPM-o-5_5 merged checkpoint into the per-component files that
 tools/omni/convert/*.py expect.
 
 The delivered checkpoint is a single torch.save() blob (73 GB). This script
