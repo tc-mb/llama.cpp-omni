@@ -9,7 +9,7 @@ nonisolated struct O5Token2WavAvailability: Sendable, Equatable {
     let directPromptCacheSteps: Int?
 }
 
-/// Discovered asset paths inside an imported MiniCPM-Omni-5 model directory (no hardcoded single filename).
+/// Discovered asset paths inside an imported MiniCPM-o-5_5 model directory (no hardcoded single filename).
 nonisolated struct O5BundleAssets: Sendable, Equatable {
     let directoryURL: URL
     let mainURL: URL
@@ -111,7 +111,7 @@ actor OmniLiveEngine {
 
         let omniMains = rootEntries.filter(isOmniMainFilename).sorted()
         guard omniMains.count == 1, let mainName = omniMains.first, isO5MainFilename(mainName) else {
-            throw EngineError.initialization("请选用仅含一份 MiniCPM-Omni-5 主模型的目录，不支持 MiniCPM-o 4.5。")
+            throw EngineError.initialization("请选用仅含一份 MiniCPM-o-5_5 主模型的目录，不支持 MiniCPM-o 4.5。")
         }
         let mainURL = dir.appendingPathComponent(mainName)
         guard isReadableRegularFile(mainURL) else {
@@ -408,7 +408,7 @@ actor OmniLiveEngine {
 
     func begin(reference: URL, prompt: String) async throws -> LiveKvTelemetry? {
         try await coordinator.withSerializedOperation(kind: .o5Lifecycle) {
-            guard let handle else { throw EngineError.fatal("O5 handle not loaded") }
+            guard let handle else { throw EngineError.fatal("MiniCPM-o-5_5 handle not loaded") }
             guard !prompt.utf8.contains(0) else {
                 throw EngineError.invalidInput("系统提示包含非法 NUL 字符。")
             }
@@ -498,7 +498,7 @@ actor OmniLiveEngine {
         skipStartup: Bool,
         previousUnplayed: Bool
     ) throws -> Unit {
-        guard let handle else { throw EngineError.fatal("O5 handle not loaded") }
+        guard let handle else { throw EngineError.fatal("MiniCPM-o-5_5 handle not loaded") }
         guard pcm.count == Int(omni_ios_sample_rate()) * 2 else {
             throw EngineError.invalidInput("音频帧长度不符合 16 kHz / 1 秒要求。")
         }

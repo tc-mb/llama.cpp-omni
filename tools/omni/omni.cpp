@@ -6244,7 +6244,7 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
 
     // FC is an O5 duplex-only capability and must be requested at init time.
     if (fc_mode && (!duplex_mode || ctx_omni->version != omni::OmniVersion::O5)) {
-        LOG_ERR("omni_init: fc_mode requires duplex_mode=true and MiniCPM-o 5 "
+        LOG_ERR("omni_init: fc_mode requires duplex_mode=true and MiniCPM-o-5_5 "
                 "(version=%s, duplex=%d)\n",
                 omni::omni_version_name(ctx_omni->version), (int) duplex_mode);
         omni_free(ctx_omni);

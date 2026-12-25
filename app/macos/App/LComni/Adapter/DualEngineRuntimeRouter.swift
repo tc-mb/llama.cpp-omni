@@ -117,11 +117,11 @@ public final class DualEngineRuntimeRouter: ModelImportRuntime {
         public var errorDescription: String? {
             switch self {
             case .cannotEvictActiveOmniCall:
-                AppLS("当前正在进行或暂停保留 MiniCPM-Omni-5 通话上下文，请先结束通话后再切换至需要卸载 O5 的模型。")
+                AppLS("当前正在进行或暂停保留 MiniCPM-o-5_5 通话上下文，请先结束通话后再切换至需要卸载 MiniCPM-o-5_5 的模型。")
             case .specialistBlockedDuringActiveCall:
                 AppLS("通话进行期间不支持并发运行专才模型，请先结束通话后再使用专才。")
             case .coResidencyBudgetExceeded(let specialist):
-                AppLS("当前设备可用内存不足以在保留 MiniCPM-Omni-5 的同时共驻 \(specialist)，请通过模型切换器显式切换模型。")
+                AppLS("当前设备可用内存不足以在保留 MiniCPM-o-5_5 的同时共驻 \(specialist)，请通过模型切换器显式切换模型。")
             }
         }
     }
@@ -623,7 +623,7 @@ public final class DualEngineRuntimeRouter: ModelImportRuntime {
                 request = resolved
             } else {
                 throw OmniDuplexAdapter.AdapterError.invalidModelDirectory(
-                    AppLS("请先导入完整的 MiniCPM-Omni-5 模型目录。")
+                    AppLS("请先导入完整的 MiniCPM-o-5_5 模型目录。")
                 )
             }
 

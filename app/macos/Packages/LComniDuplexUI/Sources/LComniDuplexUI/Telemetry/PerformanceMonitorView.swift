@@ -813,7 +813,7 @@ private struct PerformanceMemoryMapSection: View {
         let appLabel: String = {
             if !store.usesSeparateSpecialistProcess {
                 var activeNames: [String] = []
-                if omniInProcess { activeNames.append("O5") }
+                if omniInProcess { activeNames.append("MiniCPM-o-5_5") }
                 if let spec = store.engineRuntime.specialist {
                     activeNames.append(spec.modelName)
                 } else if store.isModelLoaded, !omniInProcess, store.selectedModel.family != .omniDuplex {
@@ -821,7 +821,7 @@ private struct PerformanceMemoryMapSection: View {
                 }
                 if !activeNames.isEmpty {
                     if omniInProcess && activeNames.count == 1 {
-                        return tech ? LS("LComni.app (O5 进程内)") : LS("LComni（含语音模型）")
+                        return tech ? LS("LComni.app (MiniCPM-o-5_5 进程内)") : LS("LComni（含语音模型）")
                     }
                     return tech
                         ? LS("LComni.app (\(activeNames.joined(separator: " + ")) 进程内)")
@@ -829,7 +829,7 @@ private struct PerformanceMemoryMapSection: View {
                 }
             }
             return omniInProcess
-                ? (tech ? LS("LComni.app (O5 进程内)") : LS("LComni（含语音模型）"))
+                ? (tech ? LS("LComni.app (MiniCPM-o-5_5 进程内)") : LS("LComni（含语音模型）"))
                 : "LComni.app"
         }()
         let segments = [

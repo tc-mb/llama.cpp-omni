@@ -483,7 +483,7 @@ public final class PreviewDownloadTransport: ModelDownloadTransport, @unchecked 
 }
 
 extension ModelSwitcherDirectoryAccess {
-    /// Preview inventory: MiniCPM-Omni-5 and MiniCPM-V 4.7 35B on disk; the rest download.
+    /// Preview inventory: MiniCPM-o-5_5 and MiniCPM-V 4.7 35B on disk; the rest download.
     @MainActor public static var preview: ModelSwitcherDirectoryAccess { ModelSwitcherDirectoryAccess(readFiles: {
         [ModelCatalog.omni5.id: .downloaded, ModelCatalog.vision35B.id: .downloaded]
     }) }

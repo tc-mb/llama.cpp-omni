@@ -169,7 +169,7 @@ struct ModelSettingsPage: View {
                 }
             }
             if canImportDirectories && !hasAssociations {
-                Text("可选择 MiniCPM-Omni-5 完整目录或其中的主模型文件，也可导入 MiniCPM5、MiniCPM-V 4.7 或 MiniCPM-OCR 1.0 专才模型。")
+                Text("可选择 MiniCPM-o-5_5 完整目录或其中的主模型文件，也可导入 MiniCPM5、MiniCPM-V 4.7 或 MiniCPM-OCR 1.0 专才模型。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -187,7 +187,7 @@ struct ModelSettingsPage: View {
     private var parametersSection: some View {
         if store.selectedModel.id == ModelCatalog.omni5.id {
             Section("模型参数") {
-                Text("MiniCPM-Omni-5 使用内置参考音色与默认 4K 实时上下文窗口；若目录包含视觉组件，将随模型一并载入。")
+                Text("MiniCPM-o-5_5 使用内置参考音色与默认 4K 实时上下文窗口；若目录包含视觉组件，将随模型一并载入。")
                     .foregroundStyle(.secondary)
                 if store.isDeveloperMode {
                     Text("专家加载方式、Token2Wav 步数与开口倾向位于「开发者」页。")

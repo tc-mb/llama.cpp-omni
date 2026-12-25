@@ -26,7 +26,7 @@ enum DuplexAssets {
             case .audio(let dir): "缺 \(dir)/audio.gguf：双工需要音频编码器"
             case .noDuplexModel(let installed):
                 if installed.isEmpty {
-                    "没有找到已安装的模型（全双工需要带 audio.gguf 的 O5 模型）"
+                    "没有找到已安装的模型（全双工需要带 audio.gguf 的 MiniCPM-o-5_5 模型）"
                 } else {
                     "已安装的模型都不支持全双工（需要 audio.gguf）：\(installed.joined(separator: ", "))"
                 }

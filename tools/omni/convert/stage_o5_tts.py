@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage the split MiniCPM-o 5 TTS weights into the layout convert_tts.py expects.
+"""Stage the split MiniCPM-o-5_5 TTS weights into the layout convert_tts.py expects.
 
 convert_tts.py reads `<dir>/model.safetensors` plus `<dir>/config.json`, where the
 config is the TTS sub-config (not the whole MiniCPM-o config).

@@ -1457,18 +1457,18 @@
         }
       }
     },
-    "LComni.app (O5 进程内)": {
+    "LComni.app (MiniCPM-o-5_5 进程内)": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "LComni.app (O5 In-Process)"
+            "value": "LComni.app (MiniCPM-o-5_5 In-Process)"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "LComni.app (O5 进程内)"
+            "value": "LComni.app (MiniCPM-o-5_5 进程内)"
           }
         }
       }

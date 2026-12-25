@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage the MiniCPM-o 5 LLM weights and a llama.cpp-compatible config.
+"""Stage the MiniCPM-o-5_5 LLM weights and a llama.cpp-compatible config.
 
 The merged checkpoint stores the text tower under `llm.` with the HF MiniCPM-o
 naming (`llm.model.layers.*`, `llm.lm_head.*`). convert_hf_to_gguf.py expects a

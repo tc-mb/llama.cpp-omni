@@ -36,7 +36,7 @@ public struct O5LoadOptions: Sendable, Equatable {
     }
 }
 
-/// Engine-and-GGUF-derived loading policy for MiniCPM-Omni-5.
+/// Engine-and-GGUF-derived loading policy for MiniCPM-o-5_5.
 /// Separates user preferences (`O5LoadOptions`) from what the active engine + weights actually allow.
 public enum O5LoadingPolicy: Codable, Sendable, Equatable {
     /// Engine supports toggling between LES expert streaming (256 slots) and full OS `mmap` (0 slots).
@@ -283,7 +283,7 @@ public protocol AssistantRuntime: AnyObject {
     var supportsReminders: Bool { get }
     /// Whether document attachments (e.g. PDF) are accepted by this runtime. Defaults to `false`.
     var supportsDocumentAttachments: Bool { get }
-    /// Engine-and-GGUF loading policy for MiniCPM-Omni-5. Defaults to `.optionalMmap`.
+    /// Engine-and-GGUF loading policy for MiniCPM-o-5_5. Defaults to `.optionalMmap`.
     var o5LoadingPolicy: O5LoadingPolicy { get }
     /// Non-destructively dispatches a turn-based subtask to a specialist profile without unloading
     /// a co-resident Omni bundle when `supportsCoResidentSpecialists` is `true`.

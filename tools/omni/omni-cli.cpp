@@ -70,7 +70,7 @@ static void show_usage(const char * prog_name) {
         "                      that layer's window (needs --moe-decode-window)\n"
         "  --no-tts            Disable TTS output\n"
         "  --omni              Enable omni mode (audio + vision, media_type=2)\n"
-        "  --o5                Force the MiniCPM-o 5 pipeline (auto-detected by default)\n"
+        "  --o5                Force the MiniCPM-o-5_5 pipeline (auto-detected by default)\n"
         "  --vision-backend <mode>  Vision compute backend: 'metal' (default), 'coreml' (ANE) or 'trt' (TensorRT)\n"
         "  --vision-coreml <path>   Path to CoreML model (.mlmodelc), required when backend=coreml\n"
         "  --vision-trt <path>      Path to TensorRT vision engine (.plan). Use 'auto' or leave empty with\n"

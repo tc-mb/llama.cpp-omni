@@ -494,7 +494,7 @@ ap.add_argument("--clip-model-is-openclip", action="store_true", required=False,
                 help="The clip model is from openclip (for ViT-SO400M type))")
 ap.add_argument("--minicpmv-projector", help="Path to minicpmv.projector file. If specified, save an image encoder for MiniCPM-V models.")
 ap.add_argument("--vit-merger-layer", type=int, default=6,
-                help="MiniCPM-o 5 ViT merger insertion layer (clip.vision.wa_layer_indexes)")
+                help="MiniCPM-o-5_5 ViT merger insertion layer (clip.vision.wa_layer_indexes)")
 ap.add_argument("--projector-type", help="Type of projector. Possible values: mlp, ldp, ldpv2", choices=["mlp", "ldp", "ldpv2"], default="mlp")
 ap.add_argument("-o", "--output-dir", help="Directory to save GGUF files. Default is the original model directory", default=None)
 # Example --image_mean 0.48145466 0.4578275 0.40821073 --image_std 0.26862954 0.26130258 0.27577711

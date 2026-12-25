@@ -83,9 +83,9 @@ private final class ScriptedTransport: ModelDownloadTransport, @unchecked Sendab
 @Suite("Managed model downloads (I3 / I7, kept partials, two-strike verification)", .timeLimit(.minutes(1)))
 struct ModelDownloadTests {
     private let manifest = ModelDownloadManifest(
-        profileID: "minicpm-omni-5",
+        profileID: "minicpm-o-5_5",
         files: [ModelDownloadFile(path: "model.gguf", bytes: 1_000)],
-        sources: [URL(string: "https://mirror.example/minicpm-omni-5")!]
+        sources: [URL(string: "https://mirror.example/minicpm-o-5_5")!]
     )
 
     private func makeCenter(_ transport: ScriptedTransport, offline: Bool = false) -> ModelDownloadCenter {
