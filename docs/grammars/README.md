@@ -12,7 +12,7 @@ In GBNF, we define *production rules* that specify how a *non-terminal* (rule na
 
 ## Example
 
-Before going deeper, let's look at some of the features demonstrated in `grammars/chess.gbnf`, a small chess notation grammar:
+Before going deeper, let's look at some of the features demonstrated in `docs/grammars/chess.gbnf`, a small chess notation grammar:
 ```
 # `root` specifies the pattern for the overall output
 root ::= (
@@ -113,9 +113,9 @@ item ::= [^\n]+ "\n"
 
 ## Next steps
 
-This guide provides a brief overview. Check out the GBNF files in this directory (`grammars/`) for examples of full grammars. You can try them out with:
+This guide provides a brief overview. Check out the GBNF files in this directory (`docs/grammars/`) for examples of full grammars. You can try them out with:
 ```
-./llama-cli -m <model> --grammar-file grammars/some-grammar.gbnf -p 'Some prompt'
+./llama-cli -m <model> --grammar-file docs/grammars/some-grammar.gbnf -p 'Some prompt'
 ```
 
 `llama.cpp` can also convert JSON schemas to grammars either ahead of time or at each request, see below.

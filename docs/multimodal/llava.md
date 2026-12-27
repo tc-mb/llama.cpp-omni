@@ -122,7 +122,7 @@ tokenizer.save_pretrained(llm_export_path)
 model.language_model.save_pretrained(llm_export_path)
 ```
 
-Then, you can convert the LLM using the `convert_hf_to_gguf.py` script, which handles more LLM architectures.
+Then, you can convert the LLM using the `scripts/convert_hf_to_gguf.py` script, which handles more LLM architectures.
 
 ## Chat template
 

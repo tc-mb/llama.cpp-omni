@@ -4,11 +4,11 @@ on:
     push:
         paths:
             - 'conversion/base.py'
-            - 'convert_hf_to_gguf_update.py'
+            - 'scripts/convert_hf_to_gguf_update.py'
     pull_request:
         paths:
             - 'conversion/base.py'
-            - 'convert_hf_to_gguf_update.py'
+            - 'scripts/convert_hf_to_gguf_update.py'
 
 jobs:
     pre-tokenizer-hashes:
@@ -31,13 +31,13 @@ jobs:
         - name: Update pre-tokenizer hashes
           run: |
               cp conversion/base.py /tmp
-              .venv/bin/python convert_hf_to_gguf_update.py --check-missing
+              .venv/bin/python scripts/convert_hf_to_gguf_update.py --check-missing
 
         - name: Check if committed pre-tokenizer hashes matches generated version
           run: |
               if ! diff -q conversion/base.py /tmp/base.py; then
                   echo "Model pre-tokenizer hashes (in conversion/base.py) do not match generated hashes (from convert_hf_to_gguf_update.py)."
-                  echo "To fix: run ./convert_hf_to_gguf_update.py and commit the updated conversion/base.py along with your changes"
+                  echo "To fix: run ./scripts/convert_hf_to_gguf_update.py and commit the updated conversion/base.py along with your changes"
                   echo "Differences found:"
                   diff conversion/base.py /tmp/base.py || true
                   exit 1

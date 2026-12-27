@@ -1871,7 +1871,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_sampling());
     add_opt(common_arg(
         {"--grammar"}, "GRAMMAR",
-        "BNF-like grammar to constrain generations (see samples in grammars/ dir)",
+        "BNF-like grammar to constrain generations (see samples in docs/grammars/ dir)",
         [](common_params & params, const std::string & value) {
             params.sampling.grammar = {COMMON_GRAMMAR_TYPE_USER, value};
         }
