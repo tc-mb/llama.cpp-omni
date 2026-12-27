@@ -108,7 +108,7 @@ All models need to be converted to Big-Endian. You can achieve this in three cas
     Convert the `safetensors` model to `GGUF`
 
     ```bash
-    python3 convert_hf_to_gguf.py \
+    python3 scripts/convert_hf_to_gguf.py \
         --outfile model-name-be.f16.gguf \
         --outtype f16 \
         --bigendian \
@@ -118,7 +118,7 @@ All models need to be converted to Big-Endian. You can achieve this in three cas
     For example,
 
     ```bash
-    python3 convert_hf_to_gguf.py \
+    python3 scripts/convert_hf_to_gguf.py \
         --outfile granite-3.3-2b-instruct-be.f16.gguf \
         --outtype f16 \
         --bigendian \

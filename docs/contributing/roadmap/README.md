@@ -261,7 +261,7 @@ python3 scripts/roadmap/render.py --lang zh --out /tmp/zh.md
 | `conversion` | `conversion/`、`tools/omni/convert/`、`tools/omni/pyt2w/`、`gguf-py/` | `conversion` |
 | `python` | `**/*.py`、`requirements/` | `python` |
 | `build` | `cmake/`、`CMakeLists.txt`、`CMakePresets.json` | `build` |
-| `docs` | `docs/**`、`media/**` | `documentation` |
+| `docs` | `docs/**`、`docs/media/**` | `documentation` |
 | `devops` | `.github/`、`ci/` | `devops` |
 | `demo` | 跨仓库：`OpenBMB/MiniCPM-o-Demo` | `demo` |
 | `app` | 跨仓库：`OpenBMB/MiniCPM-V-Apps` | `app` |
