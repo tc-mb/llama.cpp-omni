@@ -400,6 +400,35 @@ Controls automatic cleanup of the memory pool. This option is only effective whe
 
 Converting the matmul weight format from ND to NZ to improve performance. Enabled by default.
 
+### GGML_CANN_KQUANT_CACHE_MIB
+
+Optional F32 weight cache for `GGML_CANN_KQUANTS=ON` in eager mode. Set this
+before starting the process, e.g. `GGML_CANN_KQUANT_CACHE_MIB=4096` for up to
+4 GiB per logical device. The limit is shared by all models and contexts on
+that device in the process. The default is `0` (disabled). Invalid or overflowing
+unsigned decimal MiB values disable the cache with a warning.
+
+Only contiguous, non-view, read-only 2-D K-quant weights used by `MUL_MAT`
+are eligible. The first use unpacks the whole matrix in the usual chunks;
+later uses share it across contexts. This trades extra memory and first-use
+latency for less repeated unpacking. The original GGUF weights remain resident.
+`GET_ROWS` and routed `MUL_MAT_ID` do not use this cache.
+
+Size the limit to leave room for KV, workspace and other models. Each allocation
+also checks for at least 2 GiB of remaining free HBM at that instant. If a matrix
+does not fit or device allocation runs out of memory, it uses the original
+chunked unpack path on the device. There is no eviction.
+
+Use synchronous uploads for weights. Asynchronous writes or graph outputs
+disqualify their buffer. A write through GGML after a fill drains readers,
+releases the entire buffer's cache and disables it until the buffer is recreated.
+Do not mutate cached weights through raw device pointers. The first reader on
+another stream may wait for the fill; ordinary hits do not synchronize the device.
+
+With tests enabled and `GGML_BACKEND_DL=OFF`, build `test-cann-kquant-cache`
+and run `ctest --test-dir <build> -R '^test-cann-kquant-cache-' --output-on-failure`
+on an idle device. The test uses two backends on device 0 and synthetic weights.
+
 ### GGML_CANN_ACL_GRAPH
 
 Operators are executed using ACL graph execution, rather than in op-by-op (eager) mode. Enabled by default. This option is only effective if `USE_ACL_GRAPH` was enabled at compilation time. To enable it, recompile using:

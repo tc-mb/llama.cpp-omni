@@ -25,6 +25,9 @@
 #include "ggml-backend-impl.h"
 #include "ggml-cann/aclnn_ops.h"
 #include "ggml-cann/common.h"
+#ifdef GGML_CANN_KQUANTS
+#include "kquant-cache.h"
+#endif
 #include "ggml-impl.h"
 #include "ggml.h"
 
@@ -798,6 +801,9 @@ struct ggml_backend_cann_buffer_context {
     int32_t device;             ///< The device ID associated with this buffer context.
     void *  dev_ptr = nullptr;  ///< Pointer to the device memory allocated for the buffer.
 
+#ifdef GGML_CANN_KQUANTS
+    std::unique_ptr<cann_kquant::weight_cache> cache;
+#endif
     std::mutex tracker_mutex;   ///< Protects the trackers map
     std::unordered_map<void *, std::unique_ptr<TensorSetTracker>> trackers;
 
@@ -807,12 +813,24 @@ struct ggml_backend_cann_buffer_context {
      * @param device The device ID associated with this buffer context.
      * @param dev_ptr Pointer to the device memory allocated for the buffer.
      */
-    ggml_backend_cann_buffer_context(int32_t device, void * dev_ptr) : device(device), dev_ptr(dev_ptr) {}
+    ggml_backend_cann_buffer_context(int32_t device, void * dev_ptr) : device(device), dev_ptr(dev_ptr) {
+#ifdef GGML_CANN_KQUANTS
+        if (cann_kquant::cache_limit()) {
+            static cann_kquant::cache_budget budgets[GGML_CANN_MAX_DEVICES];
+            cache = std::make_unique<cann_kquant::weight_cache>(device, budgets[device]);
+        }
+#endif
+    }
 
     /**
      * @brief Destructor to free the device memory allocated for the buffer.
      */
-    ~ggml_backend_cann_buffer_context() { ACL_CHECK(aclrtFree(dev_ptr)); }
+    ~ggml_backend_cann_buffer_context() {
+#ifdef GGML_CANN_KQUANTS
+        cache.reset(); // Drain cached reads before freeing the original weights.
+#endif
+        ACL_CHECK(aclrtFree(dev_ptr));
+    }
 
     /**
      * @brief Get or create a tracker for the given tensor.
@@ -879,6 +897,21 @@ static const char * ggml_backend_cann_buffer_type_name(ggml_backend_buffer_type_
 static bool ggml_backend_buft_is_cann(ggml_backend_buffer_type_t buft) {
     return buft->iface.get_name == ggml_backend_cann_buffer_type_name;
 }
+
+#ifdef GGML_CANN_KQUANTS
+cann_kquant::weight_cache * cann_kquant::buffer_cache(ggml_backend_buffer_t buffer) {
+    // Zero-byte allocations have the device buffer type but no context.
+    if (!buffer || !buffer->context || !ggml_backend_buft_is_cann(buffer->buft)) {
+        return nullptr;
+    }
+    return static_cast<ggml_backend_cann_buffer_context *>(buffer->context)->cache.get();
+}
+
+static std::unique_lock<std::mutex> cann_weight_write(ggml_backend_buffer_t buffer, bool async = false) {
+    auto * cache = cann_kquant::buffer_cache(buffer);
+    return cache ? cache->write(async) : std::unique_lock<std::mutex>();
+}
+#endif
 
 /**
  * @brief Free resources associated with a CANN buffer.
@@ -1155,6 +1188,9 @@ static enum ggml_status ggml_backend_cann_buffer_init_tensor(ggml_backend_buffer
         size_t padded_size   = ggml_backend_buft_get_alloc_size(buffer->buft, tensor);
 
         if (padded_size > original_size && tensor->view_src == nullptr) {
+#ifdef GGML_CANN_KQUANTS
+            auto write = cann_weight_write(buffer);
+#endif
             size_t memset_size = padded_size - original_size;
             ACL_CHECK(aclrtMemset((char *) tensor->data + original_size, memset_size, 0, memset_size));
         }
@@ -1282,6 +1318,9 @@ static void ggml_backend_cann_buffer_set_tensor(ggml_backend_buffer_t buffer,
 
     ggml_cann_set_device(ctx->device);
 
+#ifdef GGML_CANN_KQUANTS
+    auto write = cann_weight_write(buffer);
+#endif
     // Only check env once.
     static bool weight_to_nz = parse_bool(get_env_as_lowercase("GGML_CANN_WEIGHT_NZ").value_or("on"));
 
@@ -1402,6 +1441,9 @@ static bool ggml_backend_cann_buffer_cpy_tensor(ggml_backend_buffer_t buffer,
         ggml_backend_cann_buffer_context * src_ctx = (ggml_backend_cann_buffer_context *) src->buffer->context;
         ggml_backend_cann_buffer_context * dst_ctx = (ggml_backend_cann_buffer_context *) buffer->context;
 
+#ifdef GGML_CANN_KQUANTS
+        auto write = cann_weight_write(buffer);
+#endif
         size_t memcpy_size = ggml_nbytes(src);
         // Same device.
         if (src_ctx->device == dst_ctx->device) {
@@ -1441,6 +1483,9 @@ static void ggml_backend_cann_buffer_memset_tensor(ggml_backend_buffer_t buffer,
     ggml_backend_cann_buffer_context * ctx = (ggml_backend_cann_buffer_context *) buffer->context;
 
     ggml_cann_set_device(ctx->device);
+#ifdef GGML_CANN_KQUANTS
+    auto write = cann_weight_write(buffer);
+#endif
     ACL_CHECK(aclrtMemset((char *) tensor->data + offset, size, value, size));
 }
 
@@ -1457,6 +1502,9 @@ static void ggml_backend_cann_buffer_clear(ggml_backend_buffer_t buffer, uint8_t
     ggml_backend_cann_buffer_context * ctx = (ggml_backend_cann_buffer_context *) buffer->context;
 
     ggml_cann_set_device(ctx->device);
+#ifdef GGML_CANN_KQUANTS
+    auto write = cann_weight_write(buffer);
+#endif
     ACL_CHECK(aclrtMemset(ctx->dev_ptr, buffer->size, value, buffer->size));
 }
 
@@ -2090,6 +2138,9 @@ static void ggml_backend_cann_set_tensor_async(ggml_backend_t backend,
     GGML_ASSERT(buf->buft == ggml_backend_cann_buffer_type(cann_ctx->device) && "unsupported buffer type");
     GGML_ASSERT(!need_transform(tensor->type));
 
+#ifdef GGML_CANN_KQUANTS
+    auto write = cann_weight_write(buf, true);
+#endif
     ACL_CHECK(aclrtMemcpyAsync((char *) tensor->data + offset, size, data, size, ACL_MEMCPY_HOST_TO_DEVICE,
                                cann_ctx->stream()));
 }
@@ -2139,7 +2190,9 @@ static bool ggml_backend_cann_cpy_tensor_async(ggml_backend_t      backend_src,
                                                ggml_tensor *       dst) {
     GGML_ASSERT(ggml_backend_is_cann(backend_src) || ggml_backend_is_cann(backend_dst));
 
-    GGML_ASSERT(!is_matmul_weight((const ggml_tensor *) src));
+    // A K-quant projection such as output.weight is stored as raw GGUF bytes,
+    // not as an NZ matrix. Its name must not prevent a device-to-device copy.
+    GGML_ASSERT((ggml_is_quantized(src->type) && !need_transform(src->type)) || !is_matmul_weight(src));
 
     if (!ggml_backend_buft_is_cann(src->buffer->buft) || !ggml_backend_buft_is_cann(dst->buffer->buft)) {
         return false;
@@ -2155,6 +2208,9 @@ static bool ggml_backend_cann_cpy_tensor_async(ggml_backend_t      backend_src,
     if (copy_size == 0) {
         return true;
     }
+#ifdef GGML_CANN_KQUANTS
+    auto write = cann_weight_write(buf_dst, true);
+#endif
     if (backend_src != backend_dst) {
 #ifdef ASCEND_310P
         // TODO: Support 310p P2P copy
@@ -2332,7 +2388,24 @@ static void evaluate_and_capture_cann_graph(ggml_backend_cann_context * cann_ctx
 static enum ggml_status ggml_backend_cann_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
     ggml_backend_cann_context * cann_ctx = (ggml_backend_cann_context *) backend->context;
     ggml_cann_set_device(cann_ctx->device);
-    g_nz_workspaces[cann_ctx->device].clear();
+    {
+        auto & workspace = g_nz_workspaces[cann_ctx->device];
+        std::lock_guard<std::mutex> lock(workspace.mtx);
+        workspace.clear();
+    }
+
+#ifdef GGML_CANN_KQUANTS
+    // Graph stores (including writes through views) bypass the buffer API.
+    // Exclude their entire allocation before any fused or standalone op runs.
+    if (cann_kquant::cache_limit()) {
+        for (int i = 0; i < cgraph->n_nodes; ++i) {
+            const auto * node = cgraph->nodes[i];
+            if (!ggml_op_is_empty(node->op) && !ggml_is_empty(node) && (node->flags & GGML_TENSOR_FLAG_COMPUTE)) {
+                cann_weight_write(node->view_src ? node->view_src->buffer : node->buffer, true);
+            }
+        }
+    }
+#endif
 
     // calculate rope cache for fist layer in current device.
     cann_ctx->rope_cache.cached = false;
