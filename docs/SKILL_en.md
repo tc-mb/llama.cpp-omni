@@ -1,0 +1,164 @@
+---
+name: llama-cpp-omni-o5-deploy
+description: Deploy the public llama.cpp-omni inference engine on Apple Silicon Macs and run the full MiniCPM-o 5.5 (o5.5) stack — download and verify GGUF weights, build the engine, start the engine/gateway/frontend layers, choose the FC mode, run health checks and troubleshoot common issues.
+---
+
+# llama.cpp-omni public deployment — running MiniCPM-o 5.5
+
+[中文](./SKILL.md) · [Back to README](../README.md)
+
+The inference path has three layers, **deployed in order**:
+
+```
+Browser → o5.5 frontend (page + proxy) → gateway/worker (scheduling) → llama-omni-server (engine)
+```
+
+| Layer | Source | Default port |
+|---|---|---|
+| Engine | This repository, built into `llama-omni-server` | 19095 |
+| Gateway + worker | ModelScope web `o5-web-stack` (gateway.py + worker.py) | 8066/8067, 22465 |
+| Frontend | `OpenBMB/MiniCPM-o-Demo`, `o5.5` branch, `app/start.sh` | 9529 (configurable) |
+
+Convention: examples use `<work>` as the deployment working directory, with this repository at its root. Ports can be changed, but keep the three layers consistent.
+
+## 1. Prerequisites
+
+- Apple Silicon Mac (tested on M5 32GB; the model is ~17GB, ≥32GB RAM recommended, **one engine instance at a time**).
+- Xcode Command Line Tools, CMake + Ninja, Node.js ≥24.
+- ≥25GB disk (20.5GB weights + build).
+- A Python 3.12 venv (shared by gateway/worker and the frontend scene service).
+
+Version alignment (verify before deploying; the repository's own declarations take precedence):
+
+| Component | Current source / version |
+|---|---|
+| Engine | This repository, master `f957d2f` (includes LES cross-frame expert-cache reuse and duplex speech-priority patches) |
+| Frontend | `MiniCPM-o-Demo` `o5.5` branch `37bbb9c` (includes the `--disable-fc` startup option) |
+| Weights | ModelScope `zerg13/temp`, layout in section 2 |
+
+## 2. Weights: download, verify and layout
+
+Download from ModelScope `zerg13/temp` (read token required; anonymous access returns 404) into `<work>/models/` with the layout below. **The directory must be named `token2wav-gguf/`**; `prompt_cache.gguf` must be the 5-step version from `mac-m5/` (the file of the same name under `o5/` is 10-step and fails with `incompatible prompt cache for 5 DiT steps`):
+
+```
+<work>/models/
+├── MiniCPM-o-5-Q3mix-p45-LES.gguf      # single-file LES (embedded experts), ~17GB
+├── audio/MiniCPM-o-5-audio-F16.gguf
+├── vision/MiniCPM-o-5-vision-F16.gguf
+├── tts/MiniCPM-o-5-tts-F16.gguf
+├── tts/MiniCPM-o-5-projector-F16.gguf
+└── token2wav-gguf/
+    ├── encoder.gguf
+    ├── flow_matching.gguf
+    ├── flow_extra.gguf
+    ├── causal_hift.gguf
+    └── prompt_cache.gguf               # 5-step defvoice voice cache
+```
+
+Use GGUF + Metal for vision. The CoreML/ANE packages on ModelScope measured slower on this machine and ANE compilation fails — not needed.
+
+Key checksums (identical to ModelScope): the 5-step `prompt_cache.gguf` has SHA-256 prefix `419aeed1` (211,612,928 bytes); a `3f45ea08` prefix (207,434,976 bytes) is an older 5-step file — runs, different voice; the 10-step version under `o5/` (~1088MiB) fails outright.
+
+## 3. Build the engine
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build          # artifacts: build/bin/llama-omni-server, libomni.dylib, ...
+```
+
+## 4. Start the engine (19095)
+
+```bash
+./build/bin/llama-omni-server -m <work>/models/MiniCPM-o-5-Q3mix-p45-LES.gguf \
+  --moe-slot-bank 256 --moe-decode-window 48 -ngl 99 -c 16384 -b 2048 -ub 512 \
+  -t 4 --seed 123 --host 127.0.0.1 --port 19095
+```
+
+Key environment variables (measured tuning; missing any of them hurts fluency):
+
+| Variable | Value | Purpose |
+|---|---|---|
+| `OMNI_TTS_RETRY_FIRST` | 1 | First-voice optimization: flush a short first window at the second unit boundary; first voice 2.1s→0.9s, **do not disable** |
+| `LLAMA_MOE_KEEP_DECODE` | 1 | LES decode-expert cross-frame cache reuse (hit rate 77%→93%) |
+| `LLAMA_MOE_LOOKAHEAD_PREFETCH` / `_DEPTH` | 1 / 8 | Cross-layer expert prediction and prefetch |
+| `LLAMA_MOE_IO_THREADS` | 8 | Expert read threads |
+| `LLAMA_MOE_F_NOCACHE` | 0 | Pairs with the cache reuse above |
+| `OMNI_O5_WINDOW_MODE` | capacity | Sliding-window mode (kv_surgery has cross-session residue) |
+| `OMNI_O5_EAGER_PCM` | 1 | Send full-second PCM early |
+| `OMNI_O5_AUDIO_GRACE_MS` | 120 | Audio grace period |
+| `OMNI_O5_REQUIRE_PROMPT_CACHE` | 1 | Require the 5-step voice cache |
+
+Once the server is up you **must POST omni_init once** — the engine does not create its inference context otherwise (model loading takes 1-2 minutes; the call returns `"success": true`):
+
+```bash
+curl -fsS --max-time 300 -H 'Content-Type: application/json' \
+  -d '{"media_type":2,"duplex_mode":true,"use_tts":true,"fc_mode":false,"vision_backend":"metal","vision_coreml_model_path":"","output_dir":"<work>/output"}' \
+  http://127.0.0.1:19095/v1/stream/omni_init
+# success marker: "=== omni_init success" in the log
+```
+
+## 5. Start the gateway/worker (8066/8067 + 22465)
+
+Use the ModelScope web `o5-web-stack` (Python 3.12 venv):
+
+```bash
+export O5_DEMO_CONFIG_PATH=<o5-web-stack>/config.json
+python gateway.py --host 127.0.0.1 --port 8066 --internal-host 127.0.0.1 --internal-port 8067 --http &
+python worker.py  --host 127.0.0.1 --port 22465 --backend-server-url http://127.0.0.1:19095 &
+```
+
+Then register the worker with the gateway's internal port. Registration essentials:
+
+- **Use `MiniCPM-o-5.5` as the `model_id`** — the frontend hard-codes this model name; the gateway catalog must match or the WS is rejected.
+- **Declare `capabilities` explicitly** (no `omni_fc` on machines that cannot run FC); the frontend hides tool scenes accordingly. FC-capable deployments just add `omni_fc` — no frontend change needed.
+
+```bash
+# registration example (worker on 127.0.0.1:22465, engine on 19095)
+curl -fsS -X PUT -H 'Content-Type: application/json' -d '{
+  "endpoint":"127.0.0.1:22465","gpu_group":"m5-metal",
+  "labels":{"model":"MiniCPM-o-5.5","runtime":"cpp"},
+  "model_id":"MiniCPM-o-5.5",
+  "model_info":{"model_id":"MiniCPM-o-5.5","runtime":"cpp","precision":"q3mix-p45"},
+  "capabilities":["chat","streaming","half_duplex_audio","audio_duplex","omni_duplex"]
+}' http://127.0.0.1:8067/internal/workers/<worker-name>
+```
+
+The worker is single-session: it serves one call at a time; an open browser tab keeps it occupied.
+
+## 6. Start the frontend (o5.5; the FC choice lives here)
+
+```bash
+git clone -b o5.5 https://github.com/OpenBMB/MiniCPM-o-Demo.git
+cd MiniCPM-o-Demo/app
+bash scripts/prepare-gallery.sh        # scene-service deps (creates .venv)
+cd playground && npm ci && cd ..
+./start.sh local 9529 ws://127.0.0.1:8066/v1/realtime              # full mode
+./start.sh local 9529 ws://127.0.0.1:8066/v1/realtime --disable-fc  # no-FC mode
+```
+
+- `--disable-fc` is a **command-line option** (injected at build time as `VITE_PLAYGROUND_ALLOW_FC=0`): the tools toggle and the FC gallery scenes are hidden; only natural conversation / video duplex remain.
+- **On this Mac you must use `--disable-fc`**: an FC session needs ~1.25s of compute per second — 25% over the realtime budget, speech stutters; the plain duplex path costs ~0.8s/s and stays smooth.
+- Without a gateway URL, fill it in the page's connection settings; with one, the page proxies to that gateway (the page can be https even if the gateway is ws).
+- The launcher handles: port selection (increments when busy), the scene service (default 10032), `vite build`, `vite preview`.
+
+## 7. Verification
+
+```bash
+curl -s http://127.0.0.1:19095/health    # {"engine":"comni","status":"ok"}
+curl -s http://127.0.0.1:22465/health   # "worker_status":"idle"
+curl -s http://127.0.0.1:8066/v1/models # id=MiniCPM-o-5.5, capabilities.request_types
+curl -s http://127.0.0.1:9529/          # page loads
+```
+
+After starting a conversation in the browser, the engine log should show `create_session_octx: ... duplex=1, fc=0`; model replies carry audio (`response.output.delta` kind=audio).
+
+## 8. Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `incompatible prompt cache for 5 DiT steps` | 10-step cache from `o5/`; use the 5-step version from `mac-m5/` |
+| Frontend: "当前只支持 MiniCPM-o-5.5" (only MiniCPM-o-5.5 supported) | The gateway's registered `model_id` is not `MiniCPM-o-5.5`; fix the registration (section 5) |
+| Speech stutters | ① Is the session on FC? (engine log `fc=1` → use the `--disable-fc` frontend) ② Missing engine env vars (section 4) ③ Is the prompt cache 5-step? |
+| New sessions queue forever | Worker occupied: `curl :22465/health` shows `duplex_active`; have the occupant close the tab, or restart the gateway stack |
+| Engine env vars invisible in `ps eww` | macOS truncates the display; trust the launch script/plist |
+| Not enough memory for a second engine | A 32GB machine runs one engine instance |
