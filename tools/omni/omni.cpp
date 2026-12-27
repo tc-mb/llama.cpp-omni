@@ -1266,15 +1266,35 @@ bool omni_o5_window_configure(struct omni_context * c, const O5WindowConfig & cf
             use.mode = O5WindowMode::CAPACITY;
         }
     }
-    c->o5_window.cfg = use;
-    char detail[160] = "";
+    char detail[224] = "";
     switch (use.mode) {
         case O5WindowMode::BASIC:
             snprintf(detail, sizeof(detail), " high=%d low=%d", use.basic_window_high_tokens, use.basic_window_low_tokens);
             break;
         case O5WindowMode::KV_SURGERY:
-            snprintf(detail, sizeof(detail), " max_units=%d sink=%d window=%d batch=%d", use.context_max_units,
-                     use.text_sink, use.text_sliding_window, use.kv_surgery_batch_units);
+            if (use.context_max_tokens < 0) {
+                LOG_WRN("o5 window: invalid context_max_tokens=%d, using unit thresholds\n", use.context_max_tokens);
+                use.context_max_tokens = 0;
+            }
+            if (use.context_low_tokens < 0 ||
+                (use.context_low_tokens > 0 && use.context_low_tokens >= use.context_max_tokens)) {
+                LOG_WRN("o5 window: ignoring context_low_tokens=%d with context_max_tokens=%d\n",
+                        use.context_low_tokens, use.context_max_tokens);
+                use.context_low_tokens = 0;
+            }
+            if (use.context_max_tokens > 0) {
+                if (use.context_low_tokens == 0) use.context_low_tokens = use.context_max_tokens;
+                if (use.context_max_tokens >= c->n_ctx_llm - 2048) {
+                    LOG_WRN("o5 window: context_max_tokens=%d leaves too little room in n_ctx=%d, capacity sliding "
+                            "may run first. Reserve 2048 cells plus the largest unit\n",
+                            use.context_max_tokens, c->n_ctx_llm);
+                }
+                snprintf(detail, sizeof(detail), " max_tokens=%d low_tokens=%d sink=%d window=%d (max_units and batch ignored)",
+                         use.context_max_tokens, use.context_low_tokens, use.text_sink, use.text_sliding_window);
+            } else {
+                snprintf(detail, sizeof(detail), " max_units=%d sink=%d window=%d batch=%d", use.context_max_units,
+                         use.text_sink, use.text_sliding_window, use.kv_surgery_batch_units);
+            }
             break;
         case O5WindowMode::CONTEXT:
             snprintf(detail, sizeof(detail), " max_units=%d previous_max=%d", use.context_max_units,
@@ -1283,6 +1303,7 @@ bool omni_o5_window_configure(struct omni_context * c, const O5WindowConfig & cf
         default:
             break;
     }
+    c->o5_window.cfg = use;
     print_with_timestamp("[o5-window] mode=%s%s\n", o5_window_mode_name(use.mode), detail);
     return use.mode == cfg.mode;
 }
@@ -1498,18 +1519,30 @@ static void o5_window_kv_surgery(omni_context * c) {
     auto & w = c->o5_window;
     const int max_units = std::max(0, w.cfg.context_max_units);
     const int batch     = std::max(1, w.cfg.kv_surgery_batch_units);
-    if ((int) w.units.size() < max_units + batch) return;
+    const int max_tokens = w.cfg.context_max_tokens;
+    const int low_tokens = w.cfg.context_low_tokens;
+    const bool by_tokens = max_tokens > 0;
+    if (!by_tokens && (int) w.units.size() < max_units + batch) return;
     if (!o5_window_layout_ready(c)) return;
     const auto t0 = std::chrono::steady_clock::now();
     const int cells0 = o5_window_live_cells(c);
+    if (by_tokens && cells0 <= max_tokens) return;
     const size_t units0 = w.units.size();
     const int n_past0 = c->n_past;
     std::vector<O5Piece> prev;
     if (w.prev_len > 0) prev.push_back({ w.prefix_end, w.prefix_end + w.prev_len });
     const O5Piece suffix = { w.prefix_end + w.prev_len, w.prefix_end + w.prev_len + w.suffix_len };
     int dropped = 0, reused = 0, reused_tokens = 0;
-    while ((int) w.units.size() > max_units && w.units.size() > 1) {
+    int cells = cells0;
+    auto piece_cells = [&](const O5Piece & s) { return o5_window_cells(c, s.p0, s.p1); };
+    auto prev_cells_of = [&](const std::vector<O5Piece> & p) {
+        int total = 0;
+        for (const auto & s : p) total += piece_cells(s);
+        return total;
+    };
+    while (w.units.size() > 1 && (by_tokens ? cells > low_tokens : (int) w.units.size() > max_units)) {
         O5WindowUnit & u = w.units.front();
+        cells -= u.cells;
         const int gen_len   = (int) u.gen_tokens.size();
         const int gen_start = u.gen_p0;
         if (gen_len > 0 && u.gen_p0 < 0) {
@@ -1522,7 +1555,11 @@ static void o5_window_kv_surgery(omni_context * c) {
         const bool resort = !u.is_listen && gen_len > 0 && u.gen_p0 >= 0 &&
                             u.gen_p1 >= 0 && u.p1 - u.gen_p1 > 0 && u.gen_p0 > u.p0 && u.gen_p1 > u.gen_p0;
         if (resort) {
-            prev.push_back({ gen_start, u.gen_p1 });
+            // The generated span is moved into `previous` and stays live in the KV,
+            // so it must not count as freed cells.
+            const O5Piece gen_piece = { gen_start, u.gen_p1 };
+            cells += piece_cells(gen_piece);
+            prev.push_back(gen_piece);
             const auto text = o5_window_text_tokens(c, u.gen_tokens);
             w.prev_tokens.insert(w.prev_tokens.end(), text.begin(), text.end());
             w.has_previous = true;
@@ -1551,6 +1588,8 @@ static void o5_window_kv_surgery(omni_context * c) {
                 need -= take;
             }
             cut.insert(cut.end(), tail.rbegin(), tail.rend());
+            // Cells of the trimmed-away `previous` pieces are freed as well.
+            cells -= prev_cells_of(prev) - prev_cells_of(cut);
             prev = cut;
             if ((int) w.prev_tokens.size() > sink + window) {
                 std::vector<llama_token> t(w.prev_tokens.begin(), w.prev_tokens.begin() + sink);
@@ -1565,9 +1604,17 @@ static void o5_window_kv_surgery(omni_context * c) {
     pieces.push_back({ w.units.front().p0, c->n_past });
     int prev_len = 0;
     for (const auto & s : prev) prev_len += s.p1 - s.p0;
-    print_with_timestamp("[o5-window] kv_surgery TRIGGERED: units %zu > max %d (batch %d), drop %d units "
-                         "(%d generations / %d tokens into previous), previous %d -> %d positions in %zu pieces\n",
-                         units0, max_units, batch, dropped, reused, reused_tokens, w.prev_len, prev_len, prev.size());
+    if (by_tokens) {
+        print_with_timestamp("[o5-window] kv_surgery TRIGGERED: cells %d > max_tokens %d (low %d), drop %d units "
+                             "(%d generations / %d tokens into previous), previous %d -> %d positions in %zu pieces\n",
+                             cells0, max_tokens, low_tokens, dropped, reused, reused_tokens, w.prev_len, prev_len,
+                             prev.size());
+    } else {
+        print_with_timestamp("[o5-window] kv_surgery TRIGGERED: units %zu > max %d (batch %d), drop %d units "
+                             "(%d generations / %d tokens into previous), previous %d -> %d positions in %zu pieces\n",
+                             units0, max_units, batch, dropped, reused, reused_tokens, w.prev_len, prev_len,
+                             prev.size());
+    }
     o5_window_relayout(c, w.prefix_end, pieces, w.prefix_end, /*compact*/ false);
     w.prev_len = prev_len;
     c->n_keep  = w.prefix_end + w.prev_len + w.suffix_len;
@@ -4258,6 +4305,10 @@ void sliding_window_reset(struct omni_context * ctx_omni) {
     ctx_omni->o5_window.prev_tokens.clear();
     ctx_omni->o5_window.has_previous = false;
     ctx_omni->o5_window.suffix_len = 0;
+    ctx_omni->o5_window.prefix_end = -1;
+    ctx_omni->o5_window.suffix_text.clear();
+    ctx_omni->o5_window.events = 0;
+    ctx_omni->o5_window.dropped_units = 0;
 
     ctx_omni->sliding_event_count = 0;
     ctx_omni->total_dropped_tokens = 0;
@@ -8225,7 +8276,8 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
             out->unit_index   = unit_idx;
             ctx_omni->t2w_thread_info->queue.push(out);
         }
-        ctx_omni->t2w_thread_info->cv.notify_one();
+        // Video admission may also be waiting on this condition.
+        ctx_omni->t2w_thread_info->cv.notify_all();
     };
     auto done = [&]() {
         ctx_omni->speek_done  = true;
@@ -8372,7 +8424,8 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
                 // Only the first unit may force a short window. Continuing units
                 // can start a full window while the Talker samples the suffix.
                 if (!turn_start && packet.size() == omni::flow::Token2Mel::kPreLookahead) {
-                    push_t2w(std::move(packet), false, false, 0, item->round_idx);
+                    // Keep final chunks and their tails in the same callback.
+                    push_t2w(std::move(packet), false, false, end_of_turn ? 0 : 2, item->round_idx);
                     packet.clear();
                 }
                 std::vector<float> emb(ctx_omni->emb_code_weight + (size_t) idx * ctx_omni->emb_code_hidden_size,
@@ -10906,6 +10959,7 @@ static void t2w_thread_func_o5(omni_context * ctx) {
     int round = -1;
     bool new_turn = false;
     std::vector<float> unit_pcm;
+    bool pcm_sent = false;
     int wav_index = 0;
     while (t2w_thread_running) {
         std::unique_ptr<T2WOut> event;
@@ -10928,6 +10982,7 @@ static void t2w_thread_func_o5(omni_context * ctx) {
                     break;
                 }
                 unit_pcm.clear();
+                pcm_sent = false;
                 new_turn = false;
                 lock.lock();
                 ctx->break_event.store(false);
@@ -10947,6 +11002,7 @@ static void t2w_thread_func_o5(omni_context * ctx) {
                 break;
             }
             unit_pcm.clear();
+            pcm_sent = false;
             new_turn = false;
         }
         if (!ctx->duplex_mode && event->round_idx != round) {
@@ -10973,16 +11029,32 @@ static void t2w_thread_func_o5(omni_context * ctx) {
             if (ctx->duplex_unit_cb) ctx->duplex_unit_cb(-1, {}, false);
             session.abort_turn();
             unit_pcm.clear();
+            pcm_sent = false;
         } else if (!ctx->break_event.load()) {
             unit_pcm.insert(unit_pcm.end(), pcm.begin(), pcm.end());
             bool boundary = !ctx->duplex_mode || event->is_chunk_end || event->is_final;
+            // A full second of PCM may be ready after just three lookahead
+            // tokens. Send it now instead of blocking on the Talker's suffix.
+            // Skip short chunks (left padding), FC and unit-based consumers.
+            static const bool eager_pcm = [] {
+                const char * s = std::getenv("OMNI_O5_EAGER_PCM");
+                return s && std::strcmp(s, "1") == 0;
+            }();
+            if (!boundary && !pcm_sent && event->flush_mode == 2 && eager_pcm &&
+                !ctx->fc_mode && !ctx->duplex_unit_cb &&
+                ctx->audio_output_cb && unit_pcm.size() == 24000) {
+                ctx->audio_output_unit_index.store(event->unit_index);
+                ctx->audio_output_cb(unit_pcm.data(), unit_pcm.size(), 24000, false);
+                pcm_sent = true; // retain PCM for the ordinary per-unit WAV
+                print_with_timestamp("[speech] early PCM unit=%d\n", event->unit_index);
+            }
             if (boundary) {
                 if (ctx->duplex_mode && !ctx->fc_mode && !event->is_final && !unit_pcm.empty() && unit_pcm.size() < 24000) {
                     unit_pcm.insert(unit_pcm.begin(), 24000 - unit_pcm.size(), 0.0f);
                 }
                 if (ctx->duplex_unit_cb) {
                     ctx->duplex_unit_cb(event->round_idx, unit_pcm, event->is_final);
-                } else if (ctx->audio_output_cb && (!unit_pcm.empty() || event->is_final) && !ctx->break_event.load()) {
+                } else if (!pcm_sent && ctx->audio_output_cb && (!unit_pcm.empty() || event->is_final) && !ctx->break_event.load()) {
                     if (std::getenv("OMNI_SPEECH_BENCH")) {
                         uint64_t h = 14695981039346656037ULL;
                         size_t first = 0;
@@ -11016,6 +11088,7 @@ static void t2w_thread_func_o5(omni_context * ctx) {
                     }
                 }
                 unit_pcm.clear();
+                pcm_sent = false;
                 if (!ctx->duplex_mode && event->is_final && cross_platform_mkdir_p(dir)) {
                     write_generation_done_flag(dir, wav_index > 0 ? std::max(0, round) * 1000 + wav_index - 1 : 0);
                 }
@@ -11463,6 +11536,34 @@ static void duplex_encoder_thread_func(omni_context * ctx_omni, common_params * 
         const bool has_img = (req->decoded_image || req->image_bytes || !req->img_fname.empty()) && ctx_omni->ctx_vision != nullptr;
         const bool has_aud = !req->aud_fname.empty() || (req->pcm && !req->pcm->empty());
 
+        // Admit the next video unit after outstanding speech GPU work. Use one
+        // shared deadline: a stalled voice queue must never block capture.
+        static const int grace_ms = [] {
+            const char * value = std::getenv("OMNI_O5_AUDIO_GRACE_MS");
+            return value ? std::clamp(std::atoi(value), 0, 200) : 0;
+        }();
+        if (grace_ms && has_img && ctx_omni->version == omni::OmniVersion::O5 &&
+            ctx_omni->use_tts && !ctx_omni->fc_mode && !ctx_omni->duplex_unit_cb &&
+            ctx_omni->tts_thread_info && ctx_omni->t2w_thread_info) {
+            using clock = std::chrono::steady_clock;
+            const auto start = clock::now();
+            const auto deadline = start + std::chrono::milliseconds(grace_ms);
+            const auto aborted = [&] { return !dup->running.load() || ctx_omni->break_event.load(); };
+            auto & talk = *ctx_omni->tts_thread_info;
+            auto & wave = *ctx_omni->t2w_thread_info;
+            {
+                std::unique_lock<std::mutex> lock(talk.mtx);
+                talk.cv.wait_until(lock, deadline, [&] { return talk.queue.empty() || aborted(); });
+            }
+            {
+                std::unique_lock<std::mutex> lock(wave.mtx);
+                wave.cv.wait_until(lock, deadline, [&] {
+                    return (wave.queue.empty() && !wave.processing.load()) || aborted();
+                });
+            }
+            const double waited = std::chrono::duration<double, std::milli>(clock::now()-start).count();
+            if (waited > 1) print_with_timestamp("[speech] video index=%d grace_ms=%.1f\n", req->index, waited);
+        }
         auto t_enc_begin = std::chrono::high_resolution_clock::now();
 
         static const int slice_cap = std::getenv("OMNI_SLICE_CAP") ? std::atoi(std::getenv("OMNI_SLICE_CAP")) : 1;
@@ -13346,20 +13447,6 @@ static bool duplex_do_decode(omni_context * ctx_omni, common_params * params,
 
             OmniTokenType token_type = get_token_type(ctx_omni, sampled_token);
 
-            if (ctx_omni->voice_reanchor_n > 0
-                && ctx_omni->slide_last_was_listen.load()
-                && is_valid_tts_token(ctx_omni, sampled_token)) {
-                print_with_timestamp("voice reanchor: re-prefill ref audio (%d embeds) at n_past=%d\n",
-                                     ctx_omni->voice_reanchor_n, ctx_omni->n_past);
-                eval_string(ctx_omni, params, "<|audio_start|>", ctx_omni->params->n_batch,
-                            &ctx_omni->n_past, false);
-                prefill_with_emb(ctx_omni, params, ctx_omni->voice_reanchor_embed.data(),
-                                 ctx_omni->voice_reanchor_n, ctx_omni->params->n_batch,
-                                 &ctx_omni->n_past);
-                eval_string(ctx_omni, params, "<|audio_end|>", ctx_omni->params->n_batch,
-                            &ctx_omni->n_past, false);
-            }
-
             if (token_type == OmniTokenType::TURN_EOS
                 || token_type == OmniTokenType::TTS_EOS
                 || token_type == OmniTokenType::EOS) {
@@ -14019,15 +14106,6 @@ bool stream_prefill(struct omni_context * ctx_omni, std::string aud_fname, std::
                 duplex_trace_tensor("ref_audio_embed.bin", ref_embed.data(), ref_embed.size());
                 duplex_trace_line("{\"event\":\"ref_audio\",\"n_past0\":" + std::to_string(ctx_omni->n_past) +
                                   ",\"n_tokens\":" + std::to_string(n_ref) + "}");
-                {
-                    const char * reanchor_env = getenv("OMNI_VOICE_REANCHOR");
-                    if (reanchor_env && reanchor_env[0] != '\0' && reanchor_env[0] != '0') {
-                        ctx_omni->voice_reanchor_embed = ref_embed;
-                        ctx_omni->voice_reanchor_n     = n_ref;
-                        print_with_timestamp("voice reanchor: ref audio cached (n=%d) for per-turn re-injection\n",
-                                             ctx_omni->voice_reanchor_n);
-                    }
-                }
                 prefill_with_emb(ctx_omni, ctx_omni->params, ref_embed.data(), n_ref,
                                  ctx_omni->params->n_batch, &ctx_omni->n_past);
             } else {
@@ -14144,6 +14222,8 @@ bool stream_prefill(struct omni_context * ctx_omni, std::string aud_fname, std::
             wc.text_sink                   = env_int("OMNI_O5_TEXT_SINK", wc.text_sink);
             wc.text_sliding_window         = env_int("OMNI_O5_TEXT_WINDOW", wc.text_sliding_window);
             wc.kv_surgery_batch_units      = env_int("OMNI_O5_BATCH_UNITS", wc.kv_surgery_batch_units);
+            wc.context_max_tokens          = env_int("OMNI_O5_CONTEXT_MAX_TOKENS", wc.context_max_tokens);
+            wc.context_low_tokens          = env_int("OMNI_O5_CONTEXT_LOW_TOKENS", wc.context_low_tokens);
             omni_o5_window_configure(ctx_omni, wc);
         }
 
