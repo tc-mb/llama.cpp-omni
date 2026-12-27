@@ -592,6 +592,11 @@ struct ggml_backend_cann_context {
 #ifdef GGML_CANN_KQUANTS
     ggml_cann_tensor_cache kquant_plans[3];
     uint32_t kquant_cores = 0;
+#ifdef ASCEND_950PR
+    // Private to this context's compute stream, never shared with a weight buffer.
+    bool                   kquant_few_row = false;
+    ggml_cann_tensor_cache kquant_few_row_scratch;
+#endif
 #endif
 
     aclrtStream streams[GGML_CANN_MAX_STREAMS] = { nullptr }; /**< Array of streams for the device. */
@@ -614,6 +619,10 @@ struct ggml_backend_cann_context {
 #endif
             GGML_ASSERT(cores > 0 && cores <= UINT32_MAX);
             kquant_cores = static_cast<uint32_t>(cores);
+#ifdef ASCEND_950PR
+            kquant_few_row = description == "Ascend950PR_9579" &&
+                             parse_bool(get_env_as_lowercase("GGML_CANN_KQUANT_FEW_ROW").value_or("off"));
+#endif
         }
 #endif
 

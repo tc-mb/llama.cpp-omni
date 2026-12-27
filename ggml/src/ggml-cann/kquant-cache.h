@@ -34,6 +34,28 @@ struct cache_budget {
     size_t used = 0;
 };
 
+inline bool out_of_resources(aclError rc) {
+    return rc == ACL_ERROR_BAD_ALLOC || rc == ACL_ERROR_RT_MEMORY_ALLOCATION || rc == ACL_ERROR_RT_RESOURCE_ALLOC_FAIL;
+}
+
+// Optional allocations must not displace the baseline path. This is a check
+// at allocation time, not a reservation for KV or other contexts.
+inline void * try_alloc_optional(size_t size) {
+    constexpr size_t margin = size_t(2) << 30;
+    size_t free = 0, total = 0;
+    ACL_CHECK(aclrtGetMemInfo(ACL_HBM_MEM, &free, &total));
+    if (size > free || free - size < margin) {
+        return nullptr;
+    }
+    void * ptr = nullptr;
+    const auto rc = aclrtMalloc(&ptr, size, ACL_MEM_MALLOC_HUGE_FIRST);
+    if (out_of_resources(rc)) {
+        return nullptr;
+    }
+    ACL_CHECK(rc);
+    return ptr;
+}
+
 class weight_cache {
     struct matrix {
         ggml_type   type;
@@ -52,30 +74,16 @@ class weight_cache {
     size_t hits = 0;
 
     // Called with the buffer locked. Never evict another buffer's matrices.
-    static bool out_of_resources(aclError rc) {
-        return rc == ACL_ERROR_BAD_ALLOC || rc == ACL_ERROR_RT_MEMORY_ALLOCATION || rc == ACL_ERROR_RT_RESOURCE_ALLOC_FAIL;
-    }
-
     float * allocate(size_t size, aclrtEvent & ready) {
         std::lock_guard<std::mutex> lock(budget.mutex);
         if (size > cache_limit() - budget.used) {
             return nullptr;
         }
-        // Leave a minimum margin for workspace and future allocations. The
-        // caller must still budget for KV, other models and larger graphs.
-        constexpr size_t margin = size_t(2) << 30;
-        size_t free = 0, total = 0;
-        ACL_CHECK(aclrtGetMemInfo(ACL_HBM_MEM, &free, &total));
-        if (size > free || free - size < margin) {
+        void * ptr = try_alloc_optional(size);
+        if (!ptr) {
             return nullptr;
         }
-        void * ptr = nullptr;
-        auto rc = aclrtMalloc(&ptr, size, ACL_MEM_MALLOC_HUGE_FIRST);
-        if (out_of_resources(rc)) {
-            return nullptr;
-        }
-        ACL_CHECK(rc);
-        rc = aclrtCreateEvent(&ready);
+        const auto rc = aclrtCreateEvent(&ready);
         if (out_of_resources(rc) || rc == ACL_ERROR_RT_NO_EVENT_RESOURCE) {
             ACL_CHECK(aclrtFree(ptr));
             return nullptr;

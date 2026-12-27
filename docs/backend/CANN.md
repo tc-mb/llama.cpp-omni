@@ -303,6 +303,8 @@ Check actual device placement and nonzero test counts; an unsupported test may b
 `-DSOC_TYPE=Ascend950PR_9579` (or your exact `Ascend950PR_95xx` variant) and a
 separate `build-950pr` directory. The three commands above should run 6, 5 and 2
 tests respectively on CANN0. This target does not enable K-quants on 950DT.
+For optional grouped MoE prefill on `Ascend950PR_9579`, see
+[`GGML_CANN_KQUANT_FEW_ROW`](#ggml_cann_kquant_few_row).
 Ascend 950 rejects the backend's `aclnnFusedInferAttentionScoreV2` interface,
 so CANN reports Flash Attention as unsupported even with K-quants disabled.
 Use `-fa off` for the unfused graph. Keep the same Flash Attention setting when
@@ -428,6 +430,36 @@ another stream may wait for the fill; ordinary hits do not synchronize the devic
 With tests enabled and `GGML_BACKEND_DL=OFF`, build `test-cann-kquant-cache`
 and run `ctest --test-dir <build> -R '^test-cann-kquant-cache-' --output-on-failure`
 on an idle device. The test uses two backends on device 0 and synthetic weights.
+
+### GGML_CANN_KQUANT_FEW_ROW
+
+Experimental, **off by default**. Set `GGML_CANN_KQUANT_FEW_ROW=on` before
+creating a backend to group routed `MUL_MAT_ID` projections on `Ascend950PR_9579`.
+Requires `GGML_CANN_KQUANTS=ON` in eager mode. This is independent of the
+F32 weight cache and does not change GGUF or quantize activations.
+
+The grouped path handles 8–32 tokens, 8 selections out of 256 experts, and
+F32 activations with broadcast 2048 → 512 or per-slot 512 → 2048 projections.
+The I32 routing table must be 32-byte aligned with a row stride of 8 or 256
+elements. Other supported layouts, including single-token decode and other
+Top-K values, keep the original per-token path. Changing the matmul shape
+can affect rounding, notably for Top-6 and Top-7.
+
+Each group reuses an unpacked expert for up to eight rows. The device skips
+unpacking empty groups, but batched matmul still computes padded rows. This
+can slow down workloads with little expert reuse. Each backend lazily allocates
+20 MiB plus a small routing table outside the weight cache budget, in addition
+to the normal temporary weights and ACLNN workspace. If this allocation would
+leave less than 2 GiB of free HBM or fails for lack of resources, that backend
+keeps the per-token path until recreated.
+
+With tests enabled and `GGML_BACKEND_DL=OFF`, compare both paths on an idle
+device 0 with at least 3 GiB free. Check that the test runs rather than skips:
+
+```sh
+cmake --build build-950pr --target test-cann-kquant-few-row
+ctest --test-dir build-950pr -R '^test-cann-kquant-few-row$' --output-on-failure
+```
 
 ### GGML_CANN_ACL_GRAPH
 
