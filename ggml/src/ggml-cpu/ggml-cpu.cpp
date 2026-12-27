@@ -648,7 +648,68 @@ static ggml_backend_feature * ggml_backend_cpu_get_features(ggml_backend_reg_t r
     GGML_UNUSED(reg);
 }
 
+// Alloc-only buffer type for the CPU backend.
+//
+// Same memory as the default CPU host buffer, but a distinct ggml_backend_buffer_type object:
+// llama_model::load_tensors only wraps the *default* buft's tensors into the model-file mmap
+// (`is_default_buft`), so tensors whose content is written at runtime (streamed MoE expert
+// slots) must be placed on a non-default host buffer type. Mirrors the Metal backend, which
+// exposes `ggml_backend_dev_buffer_type_alloc_only` for the same reason.
+static const char * ggml_backend_cpu_alloc_only_get_name(ggml_backend_buffer_type_t buft) {
+    return "CPU_ALLOC_ONLY";
+
+    GGML_UNUSED(buft);
+}
+
+static ggml_backend_buffer_t ggml_backend_cpu_alloc_only_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
+    ggml_backend_buffer_t buffer = ggml_backend_buft_alloc_buffer(ggml_backend_cpu_buffer_type(), size);
+    if (buffer == NULL) {
+        return NULL;
+    }
+    // The allocation itself is the CPU host buffer; only the buffer type identity differs.
+    buffer->buft = buft;
+    return buffer;
+}
+
+static size_t ggml_backend_cpu_alloc_only_get_alignment(ggml_backend_buffer_type_t buft) {
+    GGML_UNUSED(buft);
+    return ggml_backend_buft_get_alignment(ggml_backend_cpu_buffer_type());
+}
+
+static bool ggml_backend_cpu_alloc_only_is_host(ggml_backend_buffer_type_t buft) {
+    GGML_UNUSED(buft);
+    return true;
+}
+
+static ggml_backend_buffer_type_t ggml_backend_cpu_alloc_only_buffer_type(void) {
+    static struct ggml_backend_buffer_type buft = {
+        /* .iface   = */ {
+            /* .get_name            = */ ggml_backend_cpu_alloc_only_get_name,
+            /* .alloc_buffer        = */ ggml_backend_cpu_alloc_only_alloc_buffer,
+            /* .get_alignment       = */ ggml_backend_cpu_alloc_only_get_alignment,
+            /* .get_max_size        = */ NULL, // defaults to SIZE_MAX
+            /* .get_alloc_size      = */ NULL, // defaults to ggml_nbytes
+            /* .is_host             = */ ggml_backend_cpu_alloc_only_is_host,
+            /* .is_host_addressable = */ NULL, // falls back to is_host
+        },
+        /* .device  = */ NULL,
+        /* .context = */ NULL,
+    };
+
+    return &buft;
+}
+
+static ggml_backend_buffer_type_t ggml_backend_cpu_reg_buffer_type_alloc_only(size_t device) {
+    if (device != 0) {
+        return NULL;
+    }
+    return ggml_backend_cpu_alloc_only_buffer_type();
+}
+
 static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const char * name) {
+    if (strcmp(name, "ggml_backend_dev_buffer_type_alloc_only") == 0) {
+        return (void *)ggml_backend_cpu_reg_buffer_type_alloc_only;
+    }
     if (strcmp(name, "ggml_backend_set_n_threads") == 0) {
         ggml_backend_set_n_threads_t fct = ggml_backend_cpu_set_n_threads;
         return (void *)fct;
