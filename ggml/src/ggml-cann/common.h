@@ -41,6 +41,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -552,6 +553,11 @@ struct ggml_cann_tensor_cache {
     int64_t size  = 0;
 };
 
+// Use the runtime SoC: npu-smi can report a generic Ascend910 at build time.
+inline bool ggml_cann_is_dav_2201(std::string_view soc) {
+    return soc.rfind("Ascend910B", 0) == 0 || soc.rfind("Ascend910_93", 0) == 0;
+}
+
 /**
  * @brief Context for managing CANN backend operations.
  */
@@ -571,6 +577,10 @@ struct ggml_backend_cann_context {
     // Constant Pool
     ggml_cann_tensor_cache rms_norm_one_tensor_cache;
     ggml_cann_tensor_cache rms_norm_zero_tensor_cache;
+#ifdef GGML_CANN_KQUANTS
+    ggml_cann_tensor_cache kquant_plans[3];
+    uint32_t kquant_vector_cores = 0;
+#endif
 
     aclrtStream streams[GGML_CANN_MAX_STREAMS] = { nullptr }; /**< Array of streams for the device. */
 
@@ -581,6 +591,15 @@ struct ggml_backend_cann_context {
     explicit ggml_backend_cann_context(int device) : device(device), name("CANN" + std::to_string(device)) {
         ggml_cann_set_device(device);
         description = aclrtGetSocName();
+
+#ifdef GGML_CANN_KQUANTS
+        if (ggml_cann_is_dav_2201(description)) {
+            int64_t cores = 0;
+            ACL_CHECK(aclrtGetDeviceInfo(device, ACL_DEV_ATTR_VECTOR_CORE_NUM, &cores));
+            GGML_ASSERT(cores > 0 && cores <= UINT32_MAX);
+            kquant_vector_cores = static_cast<uint32_t>(cores);
+        }
+#endif
 
 #ifdef USE_ACL_GRAPH
         acl_graph_mode = parse_bool(get_env_as_lowercase("GGML_CANN_ACL_GRAPH").value_or("on"));

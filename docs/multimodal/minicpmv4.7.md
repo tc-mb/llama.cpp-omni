@@ -67,3 +67,20 @@ the delimiters, but advances the position by only 9. With the 4× projector the 
 image occupies 258 rows and advances by 17. If the prompt ends in an image, pass
 `logits_last = true` to obtain logits from its closing delimiter.
 
+### Single-device Ascend A3 example
+
+Build with the [optional K-quant kernels](../backend/CANN.md#optional-a2-and-a3-k-quant-kernels).
+For the 35B-A3B Q4_K_M model, select the same logical device for the decoder and vision encoder:
+
+```sh
+cmake --build build-a3 --target llama-mtmd-cli test-mtmd-canvas
+MTMD_BACKEND_DEVICE=CANN0 GGML_CANN_WEIGHT_NZ=off GGML_CANN_OPERATOR_FUSION=off \
+    build-a3/bin/llama-mtmd-cli -m "$MODEL" --mmproj "$MMPROJ" \
+    -dev CANN0 -ngl 99 -ot '^token_embd[.]weight$=CANN0' --no-repack -fit off -fa off \
+    -c 4096 -b 128 -ub 32 -t 4 --jinja --temp 0 --image "$IMAGE" -p 'What is in the image?' -lv 4
+```
+
+Check for `CLIP using CANN0 backend` in addition to decoder layer offload. To isolate
+the vision backend, repeat with `--no-mmproj-offload`. For a CPU preprocessing check
+without decoding, run `build-a3/bin/test-mtmd-canvas "$MODEL" "$MMPROJ" 16`
+(use `4` with the 4× projector).

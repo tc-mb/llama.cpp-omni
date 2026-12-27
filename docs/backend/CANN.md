@@ -266,6 +266,34 @@ cmake -B build -DGGML_CANN=on -DCMAKE_BUILD_TYPE=release
 cmake --build build --config release
 ```
 
+#### Optional A2 and A3 K-quant kernels
+
+In eager mode, `GGML_CANN_KQUANTS` builds an experimental Ascend C vector kernel
+with `bisheng` for `dav-2201`. Use the exact SoC reported by `aclrtGetSocName()`,
+not the generic `Ascend910` printed by some drivers. For A2, substitute your
+910B variant (e.g. `-DSOC_TYPE=Ascend910B3`) for the A3 example below. The A2
+build has been checked with CANN 9.2.2; on-device inference is not yet verified.
+
+```sh
+cmake -S . -B build-a3 -DGGML_CANN=ON -DSOC_TYPE=Ascend910_9382 \
+    -DGGML_CANN_KQUANTS=ON -DUSE_ACL_GRAPH=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build-a3 --target test-backend-ops llama-completion
+build-a3/bin/test-backend-ops test -b CANN0 -o GET_ROWS -p 'n=2048,m=17,r=7|n=100352,m=3,r=2' -j 1
+build-a3/bin/test-backend-ops test -b CANN0 -o MUL_MAT_ID -p 'n_mats=256,.*m_v=24' -j 1
+```
+
+The launch grid is capped by the device's vector core count. On A2 this option
+also disables downcasting for F32 × F32 matmul to preserve MoE routing precision.
+The kernel keeps Q3_K/Q4_K/Q6_K weights in GGUF layout. It unpacks 2048 values per
+tile and uses up to 64 MiB of temporary F32 weights per matrix operation, in addition
+to ACLNN workspace. It supports dense 2-D `MUL_MAT`, routed `MUL_MAT_ID` with packed
+rows and a possibly padded expert stride, and `GET_ROWS` with vector indices and a
+row width divisible by 2048. An expert must fit in the temporary buffer and each
+matrix must contain whole tiles. Unsupported layouts still require CPU fallback.
+The input embedding normally stays on the host. For a supported embedding, use
+`-ot '^token_embd[.]weight$=CANN0'` to place it on the selected device too.
+Check actual device placement and nonzero test counts; an unsupported test may be skipped.
+
 ### III. Run the inference
 
 1. **Retrieve and prepare model**
@@ -274,7 +302,7 @@ cmake --build build --config release
 
     **Notes**:
 
-      - CANN backend only supports FP16/Q4_0/Q8_0 models currently.
+      - K-quant support requires the optional A2/A3 kernels above; the default build retains its existing quantization paths.
 
 2. **Launch inference**
 

@@ -60,6 +60,11 @@
 #include <functional>
 #include <unordered_set>
 
+#ifdef GGML_CANN_KQUANTS
+bool ggml_cann_supports_kquant(const ggml_tensor * op);
+void ggml_cann_compute_kquant(ggml_backend_cann_context & ctx, ggml_tensor * dst);
+#endif
+
 /**
  * @brief   Repeats a ggml tensor along each dimension to match the dimensions
  *          of another tensor.

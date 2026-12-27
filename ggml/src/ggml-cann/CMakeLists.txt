@@ -15,6 +15,8 @@ function(detect_ascend_soc_type SOC_VERSION)
     if("${npu_info}" STREQUAL "" OR ${npu_result})
         message(FATAL_ERROR "Auto-detech ascend soc type failed, please specify manually or check ascend device working normally.")
     endif()
+    # Some drivers already include the Ascend prefix (e.g. Ascend910).
+    string(REGEX REPLACE "^[Aa]scend" "" npu_info "${npu_info}")
     set(${SOC_VERSION} "Ascend${npu_info}" PARENT_SCOPE)
 endfunction()
 
@@ -27,7 +29,9 @@ endif()
 string(TOLOWER ${SOC_TYPE} SOC_VERSION) # SOC_VERSION need lower
 
 # Construct Soc specify compile option: ASCEND_#Soc_Major_SN. Such as ASCEND_910B, ASCEND_310P.
-string(REGEX MATCH "[0-9]+[a-zA-Z]" SOC_TYPE_MAJOR_SN "${SOC_VERSION}")
+# npu-smi can report only 910; do not infer an A3 from that generic name.
+# An explicit Ascend910_93xx from aclrtGetSocName selects the A3 family.
+string(REGEX MATCH "910_93|[0-9]+[a-z]?" SOC_TYPE_MAJOR_SN "${SOC_VERSION}")
 set(SOC_TYPE_COMPILE_OPTION "ASCEND_${SOC_TYPE_MAJOR_SN}")
 string(TOUPPER ${SOC_TYPE_COMPILE_OPTION} SOC_TYPE_COMPILE_OPTION)
 message(STATUS "CANN: SOC_VERSION =  ${SOC_VERSION}")
@@ -74,6 +78,34 @@ if (CANN_INSTALL_DIR)
     target_link_directories(ggml-cann PRIVATE ${CANN_INSTALL_DIR}/lib64)
 
     target_compile_definitions(ggml-cann PRIVATE "-D${SOC_TYPE_COMPILE_OPTION}")
+
+    option(GGML_CANN_KQUANTS "Use Ascend C for GGUF K-quants on A2/A3 (eager mode)" OFF)
+    if (GGML_CANN_KQUANTS)
+        # Both families target dav-2201. A generic 910 does not identify either one.
+        if (NOT SOC_TYPE_MAJOR_SN MATCHES "^(910b|910_93)$" OR USE_ACL_GRAPH)
+            message(FATAL_ERROR "GGML_CANN_KQUANTS requires an Ascend910B or Ascend910_93 SoC and -DUSE_ACL_GRAPH=OFF")
+        endif()
+        find_program(CANN_BISHENG bisheng HINTS "${CANN_INSTALL_DIR}/bin" REQUIRED)
+        set(kquant_obj "${CMAKE_CURRENT_BINARY_DIR}/kquant-asc.o")
+        set(asc_flags)
+        set(asc_env)
+        if (CMAKE_SYSROOT)
+            # The linker also compiles a host registration stub in a child process.
+            # Do not shadow bisheng's intrinsic headers with GCC's arm_neon.h.
+            set(asc_host_includes ${CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES})
+            list(FILTER asc_host_includes INCLUDE REGEX "/usr/include(/|$)")
+            list(JOIN asc_host_includes ":" asc_host_includes)
+            list(APPEND asc_env "CPLUS_INCLUDE_PATH=${asc_host_includes}")
+            list(APPEND asc_flags "--sysroot=${CMAKE_SYSROOT}" "--gcc-toolchain=${CMAKE_SYSROOT}/usr")
+        endif()
+        add_custom_command(OUTPUT "${kquant_obj}"
+            COMMAND ${CMAKE_COMMAND} -E env ${asc_env} "${CANN_BISHENG}" --npu-arch=dav-2201
+                    -std=c++17 -O2 -fPIC ${asc_flags} -c "${CMAKE_CURRENT_SOURCE_DIR}/kquant.asc" -o "${kquant_obj}"
+            DEPENDS kquant.asc kquant.h VERBATIM)
+        target_sources(ggml-cann PRIVATE "${kquant_obj}")
+        target_compile_definitions(ggml-cann PRIVATE GGML_CANN_KQUANTS)
+        target_link_libraries(ggml-cann PRIVATE ascendc_runtime ascendcl runtime profapi ascendalog mmpa c_sec unified_dlog)
+    endif()
 
     if (USE_ACL_GRAPH)
         target_compile_definitions(ggml-cann PRIVATE USE_ACL_GRAPH)

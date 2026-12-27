@@ -1286,7 +1286,7 @@ static void ggml_backend_cann_buffer_set_tensor(ggml_backend_buffer_t buffer,
     static bool weight_to_nz = parse_bool(get_env_as_lowercase("GGML_CANN_WEIGHT_NZ").value_or("on"));
 
     bool is_quantized = need_transform(tensor->type);
-    bool is_nz        = !is_quantized && tensor->type != GGML_TYPE_BF16 && weight_to_nz &&
+    bool is_nz        = !ggml_is_quantized(tensor->type) && tensor->type != GGML_TYPE_BF16 && weight_to_nz &&
                  is_matmul_weight((const ggml_tensor *) tensor);
 
     // Plain tensor (not quantized, not NZ): direct copy, no tracking needed
@@ -1771,6 +1771,12 @@ ggml_backend_buffer_type_t ggml_backend_cann_host_buffer_type() {
  * @return true if the computation was successful; false otherwise.
  */
 static bool ggml_cann_compute_forward(ggml_backend_cann_context & ctx, struct ggml_tensor * dst) {
+#ifdef GGML_CANN_KQUANTS
+    if (ggml_cann_supports_kquant(dst)) {
+        ggml_cann_compute_kquant(ctx, dst);
+        return true;
+    }
+#endif
     switch (dst->op) {
         case GGML_OP_REPEAT:
             ggml_cann_repeat(ctx, dst);
@@ -1922,9 +1928,9 @@ static bool ggml_cann_compute_forward(ggml_backend_cann_context & ctx, struct gg
             ggml_cann_scale(ctx, dst);
             break;
         case GGML_OP_SQR:
-            GGML_ASSERT(dst->src[1] == nullptr);
-            dst->src[1] = dst->src[0];
-            ggml_cann_binary_op<aclnn_mul>(ctx, dst);
+            ggml_cann_op_unary([](ggml_backend_cann_context & ctx, aclTensor * src, aclTensor * out) {
+                aclnn_mul(ctx, src, src, out);
+            }, ctx, dst);
             break;
         case GGML_OP_SQRT:
             GGML_CANN_CALL_OP_UNARY(Sqrt);
@@ -2082,7 +2088,7 @@ static void ggml_backend_cann_set_tensor_async(ggml_backend_t backend,
     ggml_backend_buffer_t       buf      = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
 
     GGML_ASSERT(buf->buft == ggml_backend_cann_buffer_type(cann_ctx->device) && "unsupported buffer type");
-    GGML_ASSERT(!ggml_is_quantized(tensor->type));
+    GGML_ASSERT(!need_transform(tensor->type));
 
     ACL_CHECK(aclrtMemcpyAsync((char *) tensor->data + offset, size, data, size, ACL_MEMCPY_HOST_TO_DEVICE,
                                cann_ctx->stream()));
@@ -2108,7 +2114,7 @@ static void ggml_backend_cann_get_tensor_async(ggml_backend_t      backend,
     ggml_backend_buffer_t       buf      = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
 
     GGML_ASSERT(buf->buft == ggml_backend_cann_buffer_type(cann_ctx->device) && "unsupported buffer type");
-    GGML_ASSERT(!ggml_is_quantized(tensor->type));
+    GGML_ASSERT(!need_transform(tensor->type));
 
     ACL_CHECK(aclrtMemcpyAsync(data, size, (char *) tensor->data + offset, size, ACL_MEMCPY_DEVICE_TO_HOST,
                                cann_ctx->stream()));
@@ -2398,6 +2404,11 @@ static enum ggml_status ggml_backend_cann_graph_compute(ggml_backend_t backend, 
  *              otherwise false.
  */
 static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
+#ifdef GGML_CANN_KQUANTS
+    if (ggml_cann_supports_kquant(op)) {
+        return ggml_cann_is_dav_2201(ggml_backend_dev_description(dev));
+    }
+#endif
     switch (op->op) {
         case GGML_OP_UNARY:
             switch (ggml_get_unary_op(op)) {
