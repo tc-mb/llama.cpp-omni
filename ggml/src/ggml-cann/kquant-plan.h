@@ -12,47 +12,57 @@ inline void make_plan(plan & p, ggml_type type) {
         const int base = lane / 256 * bytes;
         const int i = lane % 256;
         // (byte & mask) * 2^shift, including subtraction of the sign bit.
-        auto bits = [&](int field, int offset, int mask, int shift, bool negative = false) {
-            p.bits[field].offsets[lane] = 2 * (base + offset);
-            p.bits[field].masks[lane]   = mask;
-            p.bits[field].factors[lane] = ((15 + shift) << 10) | (negative ? 0x8000 : 0);
+        auto bits = [&](auto & f, uint32_t j, int offset, int mask, int shift, bool negative = false) {
+            f.offsets[j] = 2 * (base + offset);
+            f.masks[j]   = mask;
+            f.factors[j] = ((15 + shift) << 10) | (negative ? 0x8000 : 0);
         };
+        const uint32_t b = lane / block_floats;
         if (type == GGML_TYPE_Q4_K) {
             const int g = i / 32;
             const int shift = 4 * (g % 2);
-            p.d[lane] = base;
-            p.dmin[lane] = base + 2;
-            bits(0, 16 + i / 64 * 32 + i % 32, 15 << shift, -shift);
+            bits(p.q_low, lane, 16 + i / 64 * 32 + i % 32, 15 << shift, -shift);
+            if (lane % block_floats != 0) {
+                continue;
+            }
+            p.scale.d[b] = base;
+            p.minimum.d[b] = base + 2;
             if (g < 4) {
-                bits(1, 4 + g, 63, 0);
-                bits(2, 0, 0, 0);
-                bits(3, 8 + g, 63, 0);
-                bits(4, 0, 0, 0);
+                bits(p.scale.low,    b, 4 + g, 63, 0);
+                bits(p.scale.high,   b, 0,      0, 0);
+                bits(p.minimum.low,  b, 8 + g, 63, 0);
+                bits(p.minimum.high, b, 0,      0, 0);
             } else {
-                bits(1, 8 + g, 15, 0);
-                bits(2, g, 192, -2);
-                bits(3, 8 + g, 240, -4);
-                bits(4, 4 + g, 192, -2);
+                bits(p.scale.low,    b, 8 + g,  15,  0);
+                bits(p.scale.high,   b, g,     192, -2);
+                bits(p.minimum.low,  b, 8 + g, 240, -4);
+                bits(p.minimum.high, b, 4 + g, 192, -2);
             }
         } else if (type == GGML_TYPE_Q6_K) {
             const int lo = 4 * ((i / 64) % 2);
             const int hi = 2 * ((i / 32) % 4);
-            p.d[lane] = base + 208;
-            bits(0, i / 128 * 64 + i % 64, 15 << lo, -lo);
-            bits(1, 192 + i / 16, 127, 0);
-            bits(2, 192 + i / 16, 128, 0, true);
-            bits(3, 128 + i / 128 * 32 + i % 32, 3 << hi, 4 - hi);
+            bits(p.q_low,  lane, i / 128 * 64 + i % 64, 15 << lo, -lo);
+            bits(p.q_high, lane, 128 + i / 128 * 32 + i % 32, 3 << hi, 4 - hi);
+            if (lane % block_floats != 0) {
+                continue;
+            }
+            p.scale.d[b] = base + 208;
+            bits(p.scale.low,  b, 192 + i / 16, 127, 0);
+            bits(p.scale.high, b, 192 + i / 16, 128, 0, true);
         } else {
             GGML_ASSERT(type == GGML_TYPE_Q3_K);
             const int g = i / 16;
             const int lo = 4 * (g / 8);
             const int hi = 2 * (g / 4);
             const int shift = 2 * ((i / 32) % 4);
-            p.d[lane] = base + 108;
-            bits(0, 32 + i / 128 * 32 + i % 32, 3 << shift, -shift);
-            bits(1, 96 + g % 8, 15 << lo, -lo);
-            bits(2, 104 + g % 4, 3 << hi, 4 - hi);
-            bits(3, i % 32, 1 << (i / 32), 2 - i / 32);
+            bits(p.q_low,  lane, 32 + i / 128 * 32 + i % 32, 3 << shift, -shift);
+            bits(p.q_high, lane, i % 32, 1 << (i / 32), 2 - i / 32);
+            if (lane % block_floats != 0) {
+                continue;
+            }
+            p.scale.d[b] = base + 108;
+            bits(p.scale.low,  b, 96 + g % 8, 15 << lo, -lo);
+            bits(p.scale.high, b, 104 + g % 4, 3 << hi, 4 - hi);
         }
     }
 }

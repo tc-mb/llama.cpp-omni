@@ -8794,9 +8794,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     // Directly compare unpacked K-quant values without matmul accumulation error.
     for (ggml_type type : {GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q6_K}) {
         test_cases.emplace_back(new test_get_rows(type, 2048, 17, 7));
+        // 49 tiles exercise buffer reuse and a partial last pass on 8/40/48 cores.
+        // Q3_K and Q6_K also have a 16-byte suffix on every tile on 310P.
+        test_cases.emplace_back(new test_get_rows(type, 49 * 2048, 3, 2));
     }
-    // 49 tiles per row: exercise a partial second pass on both 40- and 48-core AIV grids.
-    test_cases.emplace_back(new test_get_rows(GGML_TYPE_Q4_K, 49 * 2048, 3, 2));
     // Top-8 indices are a view of the full 256-expert argsort for each token.
     test_cases.emplace_back(new test_generic_op(GGML_OP_GET_ROWS, GGML_TYPE_F32, {1, 8, 32, 1}, {}, {
         {GGML_TYPE_F32, {1, 256, 32, 1}, {}},
