@@ -2406,7 +2406,7 @@ static enum ggml_status ggml_backend_cann_graph_compute(ggml_backend_t backend, 
 static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
 #ifdef GGML_CANN_KQUANTS
     if (ggml_cann_supports_kquant(op)) {
-        return ggml_cann_is_dav_2201(ggml_backend_dev_description(dev));
+        return ggml_cann_kquant_device(ggml_backend_dev_description(dev));
     }
 #endif
     switch (op->op) {
@@ -2448,7 +2448,10 @@ static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_ten
         case GGML_OP_MUL_MAT:
             {
                 switch (op->src[0]->type) {
-#ifndef ASCEND_310P
+#if defined(ASCEND_310P) && defined(GGML_CANN_KQUANTS)
+                    case GGML_TYPE_BF16:
+                        return ggml_cann_supports_vector_mm(op);
+#elif !defined(ASCEND_310P)
                     case GGML_TYPE_BF16:
 #endif
                     case GGML_TYPE_F16:
@@ -2553,12 +2556,15 @@ static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_ten
                     return false;
                 }
 #ifdef ASCEND_310P
-                // TODO: Support rope_dim < ne00(dim)
-                if (op->src[0]->ne[0] != op->op_params[1]) {
-                    return false;
-                }
                 if (!ggml_is_contiguous(op->src[0])) {
                     return false;
+                }
+                if (op->src[0]->ne[0] != op->op_params[1]) {
+#ifdef GGML_CANN_KQUANTS
+                    return op->op_params[2] == GGML_ROPE_TYPE_IMROPE && op->src[0]->type == GGML_TYPE_F32;
+#else
+                    return false;
+#endif
                 }
 #endif
                 return true;

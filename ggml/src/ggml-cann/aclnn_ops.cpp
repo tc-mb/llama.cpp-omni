@@ -2365,6 +2365,13 @@ static void ggml_cann_mul_mat_quant(ggml_backend_cann_context & ctx, ggml_tensor
 }
 
 void ggml_cann_mul_mat(ggml_backend_cann_context & ctx, ggml_tensor * dst) {
+#if defined(ASCEND_310P) && defined(GGML_CANN_KQUANTS)
+    // In particular the router and shared expert gate must not round to half.
+    if (ggml_cann_supports_vector_mm(dst)) {
+        ggml_cann_vector_mm(ctx, dst);
+        return;
+    }
+#endif
     const enum ggml_type type = dst->src[0]->type;
     switch (type) {
         case GGML_TYPE_F32:
@@ -2952,6 +2959,37 @@ void ggml_cann_rope(ggml_backend_cann_context & ctx, ggml_tensor * dst) {
     acl_tensor_ptr acl_dst = ggml_cann_create_tensor(dst);
 #ifdef ASCEND_310P
     // Special ROPE operation for 310P
+#ifdef GGML_CANN_KQUANTS
+    if (has_tail) {
+        // Interleaving selects the position axes, but the rotated pairs are
+        // still the two halves of the prefix, not halves of the whole head.
+        GGML_ASSERT(is_imrope && src0->type == GGML_TYPE_F32);
+        int64_t head[] = { rope_dims, ne01, ne02, ne03 };
+        const size_t row = rope_dims * sizeof(float);
+        size_t nb[] = { sizeof(float), row, row * ne01, row * ne01 * ne02 };
+        ggml_cann_pool_alloc cos_buf(ctx.pool(), nb[3] * ne03);
+        ggml_cann_pool_alloc sin_buf(ctx.pool(), nb[3] * ne03);
+        auto prefix = ggml_cann_create_tensor(src0, head, src0->nb, 4);
+        auto xc = ggml_cann_create_tensor(cos_buf.get(), ACL_FLOAT, sizeof(float), head, nb, 4);
+        auto xs = ggml_cann_create_tensor(sin_buf.get(), ACL_FLOAT, sizeof(float), head, nb, 4);
+        aclnn_mul(ctx, prefix.get(), acl_cos_reshape_tensor.get(), xc.get());
+        aclnn_mul(ctx, prefix.get(), acl_sin_reshape_tensor.get(), xs.get());
+
+        // Both products are complete before either half is overwritten in place.
+        if (src0->data != dst->data) {
+            cann_copy(ctx, acl_src.get(), acl_dst.get());
+        }
+        int64_t part[] = { rope_dims / 2, ne01, ne02, ne03 };
+        auto half = [&](void * buf, size_t offset) {
+            return ggml_cann_create_tensor(static_cast<char *>(buf) + offset, ACL_FLOAT, sizeof(float), part, nb, 4);
+        };
+        auto lo = ggml_cann_create_tensor(dst, part, dst->nb, 4);
+        auto hi = ggml_cann_create_tensor(dst, part, dst->nb, 4, ACL_FORMAT_ND, row / 2);
+        aclnn_sub(ctx, half(cos_buf.get(), 0).get(), half(sin_buf.get(), row / 2).get(), lo.get());
+        aclnn_add(ctx, half(cos_buf.get(), row / 2).get(), half(sin_buf.get(), 0).get(), hi.get());
+        return;
+    }
+#endif
 
     // roll input
     void *               input_roll_buffer;
@@ -4236,8 +4274,6 @@ void ggml_cann_ssm_conv(ggml_backend_cann_context & ctx, ggml_tensor * dst) {
     const int64_t nc  = src1->ne[0];   // d_conv
     const int64_t ncs = src0->ne[0];   // d_conv - 1 + n_t
     const int64_t nr  = src0->ne[1];   // d_inner
-    const int64_t n_s = src0->ne[2];   // n_seqs
-
     const int64_t n_t = dst->ne[1];    // tokens per sequence
 
     GGML_ASSERT(dst->ne[0] == nr);     // dst: {d_inner, n_t, n_s}
@@ -4246,7 +4282,27 @@ void ggml_cann_ssm_conv(ggml_backend_cann_context & ctx, ggml_tensor * dst) {
     GGML_ASSERT(src0->nb[0] == sizeof(float));
     GGML_ASSERT(src1->nb[0] == sizeof(float));
 
+#if defined(ASCEND_310P) && defined(GGML_CANN_KQUANTS)
+    // The 310P convolution requires downcasting. A strided window per tap
+    // keeps both operands and the accumulation in F32, in CPU tap order.
+    size_t x_nb[] = { src0->nb[1], src0->nb[0], src0->nb[2], src0->nb[3] };
+    int64_t w_ne[] = { nr, 1, 1, 1 };
+    size_t w_nb[] = { src1->nb[1], src1->nb[2], src1->nb[2], src1->nb[3] };
+    ggml_cann_pool_alloc scratch(ctx.pool(), ggml_nbytes(dst));
+    auto term = ggml_cann_create_tensor(scratch.get(), ACL_FLOAT, sizeof(float), dst->ne, dst->nb, 4);
+    auto sum = ggml_cann_create_tensor(dst);
+    for (int64_t tap = 0; tap < nc; ++tap) {
+        auto x = ggml_cann_create_tensor(src0, dst->ne, x_nb, 4, ACL_FORMAT_ND, tap * sizeof(float));
+        auto w = ggml_cann_create_tensor(src1, w_ne, w_nb, 4, ACL_FORMAT_ND, tap * sizeof(float));
+        aclnn_mul(ctx, x.get(), w.get(), tap == 0 ? sum.get() : term.get());
+        if (tap != 0) {
+            aclnn_add(ctx, sum.get(), term.get());
+        }
+    }
+#else
+
     // --- Build CANN tensors ---
+    const int64_t n_s = src0->ne[2];   // n_seqs
 
     // 1) Input: conv_x as NCL
     //
@@ -4318,6 +4374,7 @@ void ggml_cann_ssm_conv(ggml_backend_cann_context & ctx, ggml_tensor * dst) {
                             stride.get(), padding.get(), dilation.get(), transposed,
                             padding.get(),  // output padding (unused for non-transposed)
                             groups, acl_y.get(), cubeMathType);
+#endif
 }
 
 void ggml_cann_op_add_rms_norm_fused(ggml_backend_cann_context & ctx,

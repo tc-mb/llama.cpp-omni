@@ -166,6 +166,8 @@ lspci -n | grep -Eo '19e5:d[0-9a-f]{3}' | cut -d: -f2
 > **310P note**
 > - `Q8_0`: data transform / buffer path is implemented, and `GET_ROWS` is supported, but quantized `MUL_MAT` / `MUL_MAT_ID` are not supported.
 > - `Q4_0`: data transform / buffer path is implemented, but quantized `MUL_MAT` / `MUL_MAT_ID` are not supported.
+> - Q3_K, Q4_K and Q6_K use a separate, [opt-in path](#optional-k-quant-kernels) on 310P.
+> - The same option can widen contiguous 2-D BF16 weights for F32 `MUL_MAT`. It does not enable native BF16 arithmetic.
 
 ## Docker
 
@@ -266,10 +268,10 @@ cmake -B build -DGGML_CANN=on -DCMAKE_BUILD_TYPE=release
 cmake --build build --config release
 ```
 
-#### Optional A2 and A3 K-quant kernels
+#### Optional K-quant kernels
 
-In eager mode, `GGML_CANN_KQUANTS` builds an experimental Ascend C vector kernel
-with `bisheng` for `dav-2201`. Use the exact SoC reported by `aclrtGetSocName()`,
+In eager mode, `GGML_CANN_KQUANTS` builds an experimental Ascend C unpack kernel
+with `bisheng` for A2/A3 (`dav-2201`) or 310P (`dav-2002`). Use the exact SoC reported by `aclrtGetSocName()`,
 not the generic `Ascend910` printed by some drivers. For A2, substitute your
 910B variant (e.g. `-DSOC_TYPE=Ascend910B3`) for the A3 example below. The A2
 build has been checked with CANN 9.2.2; on-device inference is not yet verified.
@@ -282,7 +284,8 @@ build-a3/bin/test-backend-ops test -b CANN0 -o GET_ROWS -p 'n=2048,m=17,r=7|n=10
 build-a3/bin/test-backend-ops test -b CANN0 -o MUL_MAT_ID -p 'n_mats=256,.*m_v=24' -j 1
 ```
 
-The launch grid is capped by the device's vector core count. On A2 this option
+The launch grid is capped by the device's vector core count on A2/A3 and by
+its AI Core count on 310P. On A2 this option
 also disables downcasting for F32 × F32 matmul to preserve MoE routing precision.
 The kernel keeps Q3_K/Q4_K/Q6_K weights in GGUF layout. It unpacks 2048 values per
 tile and uses up to 64 MiB of temporary F32 weights per matrix operation, in addition
@@ -294,6 +297,28 @@ The input embedding normally stays on the host. For a supported embedding, use
 `-ot '^token_embd[.]weight$=CANN0'` to place it on the selected device too.
 Check actual device placement and nonzero test counts; an unsupported test may be skipped.
 
+**310P (experimental, tested on 310P3 with CANN 9.2.2).** Substitute
+`-DSOC_TYPE=Ascend310P3` and `build-310p` in the example above. The Cube path
+cannot keep F32 inputs in F32. This build uses vector multiplication and reduction
+for the K-quant products and contiguous F32 projections with 2-D weights, including
+MoE gates. The same vector path handles contiguous F32 products with matching
+batch dimensions in decomposed Gated Delta Net (up to 64 MiB of left operands).
+Contiguous BF16 projection weights are expanded exactly to F32 in
+tiles of up to 64 MiB. Allow another 64 MiB for products, plus the reduction
+output and ACLNN workspace. This build also computes
+`SSM_CONV` in F32 and supports contiguous F32 partial interleaved RoPE. These
+paths prioritize precision, not throughput. This does not enable Flash Attention
+or fused Gated Delta Net on 310P. Use `-fa off` for the unfused attention graph.
+
+```sh
+build-310p/bin/test-backend-ops test -b CANN0 -j 1 -o MUL_MAT_F32_GATE
+build-310p/bin/test-backend-ops test -b CANN0 -j 1 -o MUL_MAT,MUL_MAT_ID -p 'singleton_gate_stride|padded_expert_blocks|projection_reduce_tail|gdn_batch_tail'
+```
+
+Keep the executables and backend libraries from the same build together. Loading a
+second `libggml-cann` from another build can invalidate the registered Ascend C
+kernel (`107044`), even if the CLI exits successfully.
+
 ### III. Run the inference
 
 1. **Retrieve and prepare model**
@@ -302,7 +327,7 @@ Check actual device placement and nonzero test counts; an unsupported test may b
 
     **Notes**:
 
-      - K-quant support requires the optional A2/A3 kernels above; the default build retains its existing quantization paths.
+      - K-quant support requires the optional kernels above; the default build retains its existing quantization paths.
 
 2. **Launch inference**
 

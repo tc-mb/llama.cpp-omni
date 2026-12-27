@@ -52,6 +52,11 @@
 #   define N_THREADS std::thread::hardware_concurrency()
 #endif
 
+static bool has_padded_quantized_matrices(const ggml_tensor * t) {
+    return ggml_is_quantized(t->type) && t->ne[2] > 1 && t->ne[3] == 1 &&
+           t->nb[1] == ggml_row_size(t->type, t->ne[0]) && t->nb[2] > t->nb[1]*t->ne[1];
+}
+
 static void init_tensor_uniform(ggml_tensor * tensor, float min = -1.0f, float max = 1.0f) {
     size_t nels = ggml_nelements(tensor);
     std::vector<float> data(nels);
@@ -130,7 +135,12 @@ static void init_tensor_uniform(ggml_tensor * tensor, float min = -1.0f, float m
                 }
             }
         }
-        ggml_backend_tensor_set(tensor, dataq.data(), 0, dataq.size());
+        if (has_padded_quantized_matrices(tensor)) {
+            const size_t matrix_bytes = tensor->nb[1]*tensor->ne[1];
+            ggml_backend_tensor_set_2d(tensor, dataq.data(), 0, matrix_bytes, tensor->ne[2], tensor->nb[2], matrix_bytes);
+        } else {
+            ggml_backend_tensor_set(tensor, dataq.data(), 0, dataq.size());
+        }
     } else if (tensor->type == GGML_TYPE_I8 || tensor->type == GGML_TYPE_I16 || tensor->type == GGML_TYPE_I32) {
         // This is going to create some weird integers though.
         ggml_backend_tensor_set(tensor, data.data(), 0, ggml_nbytes(tensor));
@@ -4285,6 +4295,37 @@ struct test_mul_mat : public test_case {
     }
 };
 
+// A small NMSE can hide a different top-8 expert. All nonzero terms here
+// are exactly representable in F32, including the two competing scores.
+struct test_mul_mat_f32_gate : public test_mul_mat {
+    explicit test_mul_mat_f32_gate(int64_t n)
+        : test_mul_mat(GGML_TYPE_F32, GGML_TYPE_F32, 256, n, 2048, {1, 1}, {1, 1}) {}
+
+    std::string op_desc(ggml_tensor *) override { return "MUL_MAT_F32_GATE"; }
+    double max_nmse_err() override { return 0.0; }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        test_case::initialize_tensors(ctx);
+        std::vector<float> w(k*m, 0.0f), x(k*n, 0.0f);
+        for (int i = 0; i < 7; ++i) {
+            w[i*k + 1] = 2.0f + i;
+        }
+        w[7*k + 1] = 1.0f;
+        w[7*k + 3] = 1.0f / 8192;
+        w[8*k] = 1.0f + 1.0f / 4096;
+        w[8*k + 2] = 1.0f;
+        for (int64_t t = 0; t < n; ++t) {
+            // Alternate the deciding bit between a weight and an activation.
+            x[t*k] = t % 2 ? 0.0f : 1.0f;
+            x[t*k + 1] = 1.0f;
+            x[t*k + 2] = t % 2 ? 1.0f + 1.0f / 4096 : 0.0f;
+            x[t*k + 3] = t >= 32 ? 3.0f : 1.0f;
+        }
+        ggml_backend_tensor_set(ggml_get_tensor(ctx, "a"), w.data(), 0, w.size()*sizeof(float));
+        ggml_backend_tensor_set(ggml_get_tensor(ctx, "b"), x.data(), 0, x.size()*sizeof(float));
+    }
+};
+
 // Cover raw NVFP4 scale bytes, including encodings the ordinary quantizer never emits.
 struct test_mul_mat_nvfp4_scales : public test_mul_mat {
     test_mul_mat_nvfp4_scales(int64_t n)
@@ -8144,7 +8185,10 @@ struct test_generic_op : public test_case {
             }
             // Strided inputs are views of dedicated backing tensors. A flat write
             // of nelements(t) would leave later rows (including row IDs) unset.
-            ggml_tensor * storage = t->view_src ? t->view_src : t;
+            // In a mixed-type LES slot the expert stride need not be a multiple
+            // of this family's block size. Quantizing the flat backing instead
+            // would interpret arbitrary payload bytes as scales in later slots.
+            ggml_tensor * storage = t->view_src && !has_padded_quantized_matrices(t) ? t->view_src : t;
 
             // FLASH_ATTN_EXT: src[3] is the KQ mask
             if (op == GGML_OP_FLASH_ATTN_EXT && i == 3) {
@@ -10044,6 +10088,12 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
     }
 
+    // Partial interleaved RoPE: split the rotated prefix, preserve the other 192 lanes.
+    for (bool inplace : {false, true}) {
+        test_cases.emplace_back(new test_rope(GGML_TYPE_F32, {256, 16, 7, 1}, 64, GGML_ROPE_TYPE_IMROPE,
+                                              512, 1.0f, 0.0f, 1.0f, false, 0, true, inplace));
+    }
+
     // single inplace test per type/mode/ff
     for (ggml_type type : {GGML_TYPE_F32, GGML_TYPE_F16}) {
         for (int mode : {GGML_ROPE_TYPE_NORMAL, GGML_ROPE_TYPE_NEOX, GGML_ROPE_TYPE_MROPE, GGML_ROPE_TYPE_IMROPE, GGML_ROPE_TYPE_VISION}) {
@@ -10909,6 +10959,38 @@ static bool test_backend(ggml_backend_t backend, ggml_backend_dev_t dev, test_mo
                 const bool is_cpu    = ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU;
                 const bool is_vulkan = strcmp(reg_name, "Vulkan") == 0;
                 const bool is_cuda   = strcmp(reg_name, "CUDA") == 0;
+#ifdef GGML_CANN_KQUANTS
+                if (is_cpu || strcmp(reg_name, "CANN") == 0) {
+                    test_cases.emplace_back(new test_mul_mat_f32_gate(1));
+                    test_cases.emplace_back(new test_mul_mat_f32_gate(33)); // cross the 64 MiB product tile
+                    // Singleton stride is not the physical distance between activation rows.
+                    test_cases.emplace_back(new test_generic_op(GGML_OP_MUL_MAT, GGML_TYPE_F32, {256, 1, 4, 1}, {}, {
+                        {GGML_TYPE_F32, {2048, 256, 1, 1}, {}},
+                        {GGML_TYPE_F32, {2048, 1, 4, 1}, {4, 32768, 8192, 32768}},
+                    }, "singleton_gate_stride"));
+                    // 32 independent heads, with 32 + 3 tokens per reduction tile.
+                    test_cases.emplace_back(new test_generic_op(GGML_OP_MUL_MAT, GGML_TYPE_F32, {128, 35, 1, 32}, {}, {
+                        {GGML_TYPE_F32, {128, 128, 1, 32}, {}},
+                        {GGML_TYPE_F32, {128,  35, 1, 32}, {}},
+                    }, "gdn_batch_tail"));
+                    // Last row tile of the 4608 x 17216 vision projection. Check
+                    // the output sentinel as well as both tokens' dot products.
+                    test_cases.emplace_back(new test_generic_op(GGML_OP_MUL_MAT, GGML_TYPE_F32, {2656, 2, 1, 1}, {}, {
+                        {GGML_TYPE_BF16, {4608, 2656, 1, 1}, {}},
+                        {GGML_TYPE_F32, {4608, 2, 1, 1}, {}},
+                    }, "projection_reduce_tail"));
+                    // The stride can be a fractional block (LES) or just two-byte aligned.
+                    for (ggml_type type : {GGML_TYPE_Q4_K, GGML_TYPE_Q3_K}) {
+                        const size_t block = ggml_type_size(type);
+                        const size_t slot = type == GGML_TYPE_Q4_K ? 8*block + 32 : 9*block;
+                        test_cases.emplace_back(new test_generic_op(GGML_OP_MUL_MAT_ID, GGML_TYPE_F32, {8, 8, 2, 1}, {}, {
+                            {type, {256, 8, 8, 1}, {block, block, slot, 8*slot}},
+                            {GGML_TYPE_F32, {256, 1, 2, 1}, {}},
+                            {GGML_TYPE_I32, {8, 2, 1, 1}, {}},
+                        }, "padded_expert_blocks"));
+                    }
+                }
+#endif
                 // Raw scale encodings follow the CPU/Vulkan decoding contract.
                 if (is_cpu || is_vulkan) {
                     test_cases.emplace_back(new test_mul_mat_nvfp4_scales(1));

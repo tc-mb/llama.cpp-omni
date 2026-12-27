@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-// Shared layout for the host-generated bit extraction maps and the AIV kernel.
+// Shared layout for the host-generated bit extraction maps and the unpack kernel.
 // Each lane reads one masked byte and multiplies it by a signed power of two.
 namespace cann_kquant {
 constexpr uint32_t tile = 8 * 256;
@@ -21,4 +21,4 @@ static_assert(sizeof(plan) == 48 * tile, "unexpected K-quant plan layout");
 
 extern "C" void ggml_cann_unpack_k(void * stream, void * map, void * weights, void * ids, void * output,
                                    uint32_t block_bytes, uint32_t tiles, uint32_t slots, uint32_t experts,
-                                   uint64_t expert_stride, uint32_t vector_cores);
+                                   uint64_t expert_stride, uint32_t cores);

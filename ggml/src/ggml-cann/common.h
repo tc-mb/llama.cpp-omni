@@ -558,6 +558,16 @@ inline bool ggml_cann_is_dav_2201(std::string_view soc) {
     return soc.rfind("Ascend910B", 0) == 0 || soc.rfind("Ascend910_93", 0) == 0;
 }
 
+#ifdef GGML_CANN_KQUANTS
+inline bool ggml_cann_kquant_device(std::string_view soc) {
+#ifdef ASCEND_310P
+    return soc.rfind("Ascend310P", 0) == 0;
+#else
+    return ggml_cann_is_dav_2201(soc);
+#endif
+}
+#endif
+
 /**
  * @brief Context for managing CANN backend operations.
  */
@@ -579,7 +589,7 @@ struct ggml_backend_cann_context {
     ggml_cann_tensor_cache rms_norm_zero_tensor_cache;
 #ifdef GGML_CANN_KQUANTS
     ggml_cann_tensor_cache kquant_plans[3];
-    uint32_t kquant_vector_cores = 0;
+    uint32_t kquant_cores = 0;
 #endif
 
     aclrtStream streams[GGML_CANN_MAX_STREAMS] = { nullptr }; /**< Array of streams for the device. */
@@ -593,11 +603,15 @@ struct ggml_backend_cann_context {
         description = aclrtGetSocName();
 
 #ifdef GGML_CANN_KQUANTS
-        if (ggml_cann_is_dav_2201(description)) {
+        if (ggml_cann_kquant_device(description)) {
             int64_t cores = 0;
+#ifdef ASCEND_310P
+            ACL_CHECK(aclrtGetDeviceInfo(device, ACL_DEV_ATTR_AICORE_CORE_NUM, &cores));
+#else
             ACL_CHECK(aclrtGetDeviceInfo(device, ACL_DEV_ATTR_VECTOR_CORE_NUM, &cores));
+#endif
             GGML_ASSERT(cores > 0 && cores <= UINT32_MAX);
-            kquant_vector_cores = static_cast<uint32_t>(cores);
+            kquant_cores = static_cast<uint32_t>(cores);
         }
 #endif
 

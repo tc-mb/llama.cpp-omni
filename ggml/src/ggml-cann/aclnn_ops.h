@@ -63,6 +63,10 @@
 #ifdef GGML_CANN_KQUANTS
 bool ggml_cann_supports_kquant(const ggml_tensor * op);
 void ggml_cann_compute_kquant(ggml_backend_cann_context & ctx, ggml_tensor * dst);
+#ifdef ASCEND_310P
+bool ggml_cann_supports_vector_mm(const ggml_tensor * dst);
+void ggml_cann_vector_mm(ggml_backend_cann_context & ctx, ggml_tensor * dst);
+#endif
 #endif
 
 /**
@@ -991,6 +995,12 @@ void ggml_cann_op_add_rms_norm_fused(ggml_backend_cann_context & ctx,
  * @param tensor Pointer to the target ggml_tensor object (const-qualified).
  */
 static bool is_matmul_weight(const ggml_tensor * tensor) {
+#if defined(ASCEND_310P) && defined(GGML_CANN_KQUANTS)
+    // The F32 vector path reads ordinary rows, not Cube's NZ format.
+    if (tensor->type == GGML_TYPE_F32) {
+        return false;
+    }
+#endif
     std::string                                  name = ggml_get_name(tensor);
     static const std::unordered_set<std::string> weight_suffixes{ "output.weight",      "attn_q.weight",
                                                                   "attn_k.weight",      "attn_v.weight",

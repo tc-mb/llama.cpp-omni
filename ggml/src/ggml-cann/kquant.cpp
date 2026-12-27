@@ -4,7 +4,9 @@
 #include "kquant-plan.h"
 
 #include <aclnnop/aclnn_batch_matmul.h>
+#include <aclnnop/aclnn_copy.h>
 #include <aclnnop/aclnn_mm.h>
+#include <aclnnop/aclnn_reduce_sum.h>
 
 #include <algorithm>
 #include <memory>
@@ -34,10 +36,50 @@ void * device_plan(ggml_backend_cann_context & ctx, ggml_type type) {
     return cache.cache;
 }
 
-// All dimensions and strides here are in GGML order. The dequantized weight
-// is [K,M] in memory and transposed only in the ACL tensor descriptor.
+// All dimensions and strides here are in GGML order.
 void multiply(ggml_backend_cann_context & ctx, void * weights, void * input, void * output,
               int64_t k, int64_t m, int64_t n, int64_t batches, size_t input_stride, size_t output_stride) {
+#ifdef ASCEND_310P
+    // Cube rejects KEEP_DTYPE for F32 on dav-2002. Broadcast the activation
+    // across rows and reduce on the vector unit instead. Tile tokens as well
+    // as rows to bound the product buffer independently of the prompt length.
+    const size_t f = sizeof(float);
+    const int64_t step = output_stride == f * m ? std::min(n, max_elements / (k * m * batches)) : 1;
+    GGML_ASSERT(step > 0);
+    ggml_cann_pool_alloc products(ctx.pool(), k * m * step * batches * f);
+    // CANN 9.2.2 on 310P3 can write a partial final DMA block past the
+    // result (e.g. K=4608, M=2656). Never reduce directly into a GGML
+    // tensor: the next token or the next allocation can start there.
+    ggml_cann_pool_alloc reduced(ctx.pool(), m * step * batches * f + 32);
+    int64_t wn[] = {k, m, 1, batches};
+    size_t ws[] = {f, f * k, f * k * m, f * k * m};
+    auto w = ggml_cann_create_tensor(weights, ACL_FLOAT, f, wn, ws, 4);
+    int64_t dim = 3;
+    auto axis = ggml_cann_create_int_array(&dim, 1);
+    for (int64_t t = 0; t < n; t += step) {
+        const int64_t nt = std::min(step, n - t);
+        int64_t xn[] = {k, 1, nt, batches};
+        int64_t pn[] = {k, m, nt, batches};
+        int64_t yn[] = {1, m, nt, batches};
+        size_t xs[] = {f, f * k, input_stride, input_stride * n};
+        size_t ps[] = {f, f * k, f * k * m, f * k * m * nt};
+        size_t ys[] = {f, f, f * m, f * m * nt};
+        auto x = ggml_cann_create_tensor(static_cast<uint8_t *>(input) + t * input_stride, ACL_FLOAT, f, xn, xs, 4);
+        auto y = ggml_cann_create_tensor(reduced.get(), ACL_FLOAT, f, yn, ys, 4);
+        auto p = ggml_cann_create_tensor(products.get(), ACL_FLOAT, f, pn, ps, 4);
+        aclnn_mul(ctx, w.get(), x.get(), p.get());
+        GGML_CANN_CALL_ACLNN_OP(ctx, ReduceSum, p.get(), axis.get(), true, ACL_FLOAT, y.get());
+        // A token tile may cover only part of each independent batch.
+        const int64_t copies = nt == n ? 1 : batches;
+        const size_t bytes = m * nt * (batches / copies) * f;
+        for (int64_t b = 0; b < copies; ++b) {
+            auto * src = static_cast<uint8_t *>(reduced.get()) + b * bytes;
+            auto * dst = static_cast<uint8_t *>(output) + (b * n + t) * output_stride;
+            ACL_CHECK(aclrtMemcpyAsync(dst, bytes, src, bytes, ACL_MEMCPY_DEVICE_TO_DEVICE, ctx.stream()));
+        }
+    }
+#else
+    // The dequantized weight is transposed only in the ACL tensor descriptor.
     const int dims = batches == 1 ? 2 : 3;
     int64_t wn[] = {m, k, batches};
     int64_t xn[] = {k, n, batches};
@@ -53,8 +95,63 @@ void multiply(ggml_backend_cann_context & ctx, void * weights, void * input, voi
     } else {
         GGML_CANN_CALL_ACLNN_OP(ctx, BatchMatMul, x.get(), w.get(), y.get(), 0);
     }
+#endif
 }
 } // namespace
+
+#ifdef ASCEND_310P
+bool ggml_cann_supports_vector_mm(const ggml_tensor * dst) {
+    const auto * w = dst->src[0];
+    const auto * x = dst->src[1];
+    if (x->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32 || !ggml_is_contiguous(w) ||
+        !ggml_is_contiguous(x) || !ggml_is_contiguous(dst)) {
+        return false;
+    }
+    if (ggml_is_matrix(w)) {
+        return (w->type == GGML_TYPE_F32 || w->type == GGML_TYPE_BF16) && w->ne[0] <= max_elements;
+    }
+    // Decomposed Gated Delta Net uses independent matrices per head.
+    return w->type == GGML_TYPE_F32 && w->ne[2] == x->ne[2] && w->ne[3] == x->ne[3] &&
+           ggml_nelements(w) <= max_elements;
+}
+
+void ggml_cann_vector_mm(ggml_backend_cann_context & ctx, ggml_tensor * dst) {
+    auto * w = dst->src[0];
+    auto * x = dst->src[1];
+    const int64_t k = w->ne[0];
+    if (!ggml_is_matrix(w)) {
+        multiply(ctx, w->data, x->data, dst->data, k, w->ne[1], x->ne[1], w->ne[2] * w->ne[3],
+                 k * sizeof(float), w->ne[1] * sizeof(float));
+        return;
+    }
+    const int64_t rows = std::min(w->ne[1], max_elements / k);
+    ggml_cann_pool_alloc widened(ctx.pool());
+    if (w->type == GGML_TYPE_BF16) {
+        const size_t size = rows * k * sizeof(float);
+        widened.alloc(size);
+        ACL_CHECK(aclrtMemsetAsync(widened.get(), size, 0, size, ctx.stream()));
+    }
+    // Flatten contiguous batches. A singleton dimension may have an arbitrary nb[1].
+    for (int64_t r = 0; r < w->ne[1]; r += rows) {
+        const int64_t count = std::min(rows, w->ne[1] - r);
+        void * weights = static_cast<uint8_t *>(w->data) + r * w->nb[1];
+        if (w->type == GGML_TYPE_BF16) {
+            // No native BF16 on 310P. Copy each raw word into the high half
+            // of a zeroed float, retaining its exponent and significand.
+            int64_t ne[] = {count * k};
+            size_t src_nb[] = {sizeof(uint16_t)};
+            size_t dst_nb[] = {sizeof(float)};
+            auto src = ggml_cann_create_tensor(weights, ACL_INT16, sizeof(uint16_t), ne, src_nb, 1);
+            auto dst_hi = ggml_cann_create_tensor(static_cast<uint16_t *>(widened.get()) + 1, ACL_INT16,
+                                                   sizeof(uint16_t), ne, dst_nb, 1);
+            GGML_CANN_CALL_ACLNN_OP(ctx, InplaceCopy, dst_hi.get(), src.get());
+            weights = widened.get();
+        }
+        multiply(ctx, weights, x->data, static_cast<float *>(dst->data) + r, k, count, ggml_nrows(x), 1,
+                 k * sizeof(float), w->ne[1] * sizeof(float));
+    }
+}
+#endif
 
 bool ggml_cann_supports_kquant(const ggml_tensor * op) {
     if (op->op != GGML_OP_MUL_MAT && op->op != GGML_OP_MUL_MAT_ID && op->op != GGML_OP_GET_ROWS) {
@@ -95,7 +192,7 @@ void ggml_cann_compute_kquant(ggml_backend_cann_context & ctx, ggml_tensor * dst
     void * map = device_plan(ctx, w->type);
     if (dst->op == GGML_OP_GET_ROWS) {
         ggml_cann_unpack_k(ctx.stream(), map, w->data, x->data, dst->data, bytes, k / tile, x->ne[0], m, w->nb[1],
-                           ctx.kquant_vector_cores);
+                           ctx.kquant_cores);
         return;
     }
     if (dst->op == GGML_OP_MUL_MAT) {
@@ -107,7 +204,7 @@ void ggml_cann_compute_kquant(ggml_backend_cann_context & ctx, ggml_tensor * dst
             auto * src = static_cast<uint8_t *>(w->data) + row * w->nb[1];
             auto * out = static_cast<float *>(dst->data) + row;
             ggml_cann_unpack_k(ctx.stream(), map, src, nullptr, work.get(), bytes, count * k / tile, 1, 0, 0,
-                               ctx.kquant_vector_cores);
+                               ctx.kquant_cores);
             multiply(ctx, work.get(), x->data, out, k, count, x->ne[1], 1, x->nb[1], dst->nb[1]);
         }
         return;
@@ -125,7 +222,7 @@ void ggml_cann_compute_kquant(ggml_backend_cann_context & ctx, ggml_tensor * dst
             auto * in = static_cast<uint8_t *>(x->data) + t * x->nb[2];
             auto * out = static_cast<uint8_t *>(dst->data) + t * dst->nb[2] + start * dst->nb[1];
             ggml_cann_unpack_k(ctx.stream(), map, w->data, indices, work.get(), bytes, k * m / tile, count,
-                               w->ne[2], w->nb[2], ctx.kquant_vector_cores);
+                               w->ne[2], w->nb[2], ctx.kquant_cores);
             if (x->ne[1] == 1) {
                 // Gate/up share the same activation across the selected experts.
                 multiply(ctx, work.get(), in, out, k, count * m, 1, 1, x->nb[1], dst->nb[1] * count);

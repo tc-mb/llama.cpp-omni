@@ -79,11 +79,16 @@ if (CANN_INSTALL_DIR)
 
     target_compile_definitions(ggml-cann PRIVATE "-D${SOC_TYPE_COMPILE_OPTION}")
 
-    option(GGML_CANN_KQUANTS "Use Ascend C for GGUF K-quants on A2/A3 (eager mode)" OFF)
+    option(GGML_CANN_KQUANTS "Use Ascend C for GGUF K-quants on A2/A3/310P (eager mode)" OFF)
     if (GGML_CANN_KQUANTS)
-        # Both families target dav-2201. A generic 910 does not identify either one.
-        if (NOT SOC_TYPE_MAJOR_SN MATCHES "^(910b|910_93)$" OR USE_ACL_GRAPH)
-            message(FATAL_ERROR "GGML_CANN_KQUANTS requires an Ascend910B or Ascend910_93 SoC and -DUSE_ACL_GRAPH=OFF")
+        # A generic 910 does not identify a dav-2201 device.
+        if (NOT SOC_TYPE_MAJOR_SN MATCHES "^(910b|910_93|310p)$" OR USE_ACL_GRAPH)
+            message(FATAL_ERROR "GGML_CANN_KQUANTS requires Ascend910B, Ascend910_93 or Ascend310P and -DUSE_ACL_GRAPH=OFF")
+        endif()
+        if (SOC_TYPE_MAJOR_SN STREQUAL "310p")
+            set(kquant_arch dav-2002)
+        else()
+            set(kquant_arch dav-2201)
         endif()
         find_program(CANN_BISHENG bisheng HINTS "${CANN_INSTALL_DIR}/bin" REQUIRED)
         set(kquant_obj "${CMAKE_CURRENT_BINARY_DIR}/kquant-asc.o")
@@ -99,7 +104,7 @@ if (CANN_INSTALL_DIR)
             list(APPEND asc_flags "--sysroot=${CMAKE_SYSROOT}" "--gcc-toolchain=${CMAKE_SYSROOT}/usr")
         endif()
         add_custom_command(OUTPUT "${kquant_obj}"
-            COMMAND ${CMAKE_COMMAND} -E env ${asc_env} "${CANN_BISHENG}" --npu-arch=dav-2201
+            COMMAND ${CMAKE_COMMAND} -E env ${asc_env} "${CANN_BISHENG}" --npu-arch=${kquant_arch} -D${SOC_TYPE_COMPILE_OPTION}
                     -std=c++17 -O2 -fPIC ${asc_flags} -c "${CMAKE_CURRENT_SOURCE_DIR}/kquant.asc" -o "${kquant_obj}"
             DEPENDS kquant.asc kquant.h VERBATIM)
         target_sources(ggml-cann PRIVATE "${kquant_obj}")

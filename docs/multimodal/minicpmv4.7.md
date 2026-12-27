@@ -67,9 +67,14 @@ the delimiters, but advances the position by only 9. With the 4× projector the 
 image occupies 258 rows and advances by 17. If the prompt ends in an image, pass
 `logits_last = true` to obtain logits from its closing delimiter.
 
-### Single-device Ascend A3 example
+### Single-device Ascend example
 
-Build with the [optional K-quant kernels](../backend/CANN.md#optional-a2-and-a3-k-quant-kernels).
+Build with the [optional K-quant kernels](../backend/CANN.md#optional-k-quant-kernels).
+For an Ascend 310P3, use `-DSOC_TYPE=Ascend310P3` and replace `build-a3` with
+`build-310p` below. The 16× `mmproj-model-f16.gguf` includes BF16 projection
+weights. On 310P, check `reserve_compute_meta: graph splits = 1` as well as
+`CLIP using CANN0 backend`: selecting the device alone does not rule out CPU fallback.
+
 For the 35B-A3B Q4_K_M model, select the same logical device for the decoder and vision encoder:
 
 ```sh
