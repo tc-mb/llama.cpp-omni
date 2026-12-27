@@ -32,6 +32,9 @@ string(TOLOWER ${SOC_TYPE} SOC_VERSION) # SOC_VERSION need lower
 # npu-smi can report only 910; do not infer an A3 from that generic name.
 # An explicit Ascend910_93xx from aclrtGetSocName selects the A3 family.
 string(REGEX MATCH "910_93|[0-9]+[a-z]?" SOC_TYPE_MAJOR_SN "${SOC_VERSION}")
+if(SOC_VERSION MATCHES "^ascend950pr_95[0-9][0-9]$")
+    set(SOC_TYPE_MAJOR_SN "950pr")
+endif()
 set(SOC_TYPE_COMPILE_OPTION "ASCEND_${SOC_TYPE_MAJOR_SN}")
 string(TOUPPER ${SOC_TYPE_COMPILE_OPTION} SOC_TYPE_COMPILE_OPTION)
 message(STATUS "CANN: SOC_VERSION =  ${SOC_VERSION}")
@@ -79,14 +82,16 @@ if (CANN_INSTALL_DIR)
 
     target_compile_definitions(ggml-cann PRIVATE "-D${SOC_TYPE_COMPILE_OPTION}")
 
-    option(GGML_CANN_KQUANTS "Use Ascend C for GGUF K-quants on A2/A3/310P (eager mode)" OFF)
+    option(GGML_CANN_KQUANTS "Use Ascend C for GGUF K-quants on A2/A3/310P/950PR (eager mode)" OFF)
     if (GGML_CANN_KQUANTS)
         # A generic 910 does not identify a dav-2201 device.
-        if (NOT SOC_TYPE_MAJOR_SN MATCHES "^(910b|910_93|310p)$" OR USE_ACL_GRAPH)
-            message(FATAL_ERROR "GGML_CANN_KQUANTS requires Ascend910B, Ascend910_93 or Ascend310P and -DUSE_ACL_GRAPH=OFF")
+        if (NOT SOC_TYPE_MAJOR_SN MATCHES "^(910b|910_93|310p|950pr)$" OR USE_ACL_GRAPH)
+            message(FATAL_ERROR "GGML_CANN_KQUANTS requires Ascend910B, Ascend910_93, Ascend950PR_95xx or Ascend310P and -DUSE_ACL_GRAPH=OFF")
         endif()
         if (SOC_TYPE_MAJOR_SN STREQUAL "310p")
             set(kquant_arch dav-2002)
+        elseif (SOC_TYPE_MAJOR_SN STREQUAL "950pr")
+            set(kquant_arch dav-3510)
         else()
             set(kquant_arch dav-2201)
         endif()

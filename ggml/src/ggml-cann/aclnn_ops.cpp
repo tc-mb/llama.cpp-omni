@@ -2188,7 +2188,9 @@ static void ggml_cann_mat_mul_fp(ggml_backend_cann_context & ctx, ggml_tensor * 
     acl_tensor_ptr acl_dst = ggml_cann_create_tensor(dst, bcast_dst_ne, bcast_dst_nb, n_dims);
 
     // Downcasting both F32 operands loses small differences in MoE gate dot products.
-#ifdef GGML_CANN_KQUANTS
+#if defined(GGML_CANN_KQUANTS) && defined(ASCEND_950PR)
+    const bool precise_mm = ggml_cann_kquant_device(ctx.description);
+#elif defined(GGML_CANN_KQUANTS)
     const bool precise_mm = ggml_cann_is_dav_2201(ctx.description);
 #else
     // Preserve the default precision policy for existing A2 builds.

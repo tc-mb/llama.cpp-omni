@@ -562,6 +562,8 @@ inline bool ggml_cann_is_dav_2201(std::string_view soc) {
 inline bool ggml_cann_kquant_device(std::string_view soc) {
 #ifdef ASCEND_310P
     return soc.rfind("Ascend310P", 0) == 0;
+#elif defined(ASCEND_950PR)
+    return soc.rfind("Ascend950PR_95", 0) == 0;
 #else
     return ggml_cann_is_dav_2201(soc);
 #endif

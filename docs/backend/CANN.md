@@ -271,8 +271,9 @@ cmake --build build --config release
 #### Optional K-quant kernels
 
 In eager mode, `GGML_CANN_KQUANTS` builds an experimental Ascend C unpack kernel
-with `bisheng` for A2/A3 (`dav-2201`) or 310P (`dav-2002`). Use the exact SoC reported by `aclrtGetSocName()`,
-not the generic `Ascend910` printed by some drivers. For A2, substitute your
+with `bisheng` for A2/A3 (`dav-2201`), 950PR (`dav-3510`) or 310P (`dav-2002`).
+Use the exact SoC reported by `aclrtGetSocName()`, not a generic name from
+`npu-smi` such as `Ascend910` or `Ascend950PR`. For A2, substitute your
 910B variant (e.g. `-DSOC_TYPE=Ascend910B3`) for the A3 example below. The A2
 build has been checked with CANN 9.2.2; on-device inference is not yet verified.
 
@@ -281,11 +282,12 @@ cmake -S . -B build-a3 -DGGML_CANN=ON -DSOC_TYPE=Ascend910_9382 \
     -DGGML_CANN_KQUANTS=ON -DUSE_ACL_GRAPH=OFF -DCMAKE_BUILD_TYPE=Release
 cmake --build build-a3 --target test-backend-ops llama-completion
 build-a3/bin/test-backend-ops test -b CANN0 -o GET_ROWS -p 'n=2048,m=17,r=7|n=100352,m=3,r=2' -j 1
-build-a3/bin/test-backend-ops test -b CANN0 -o MUL_MAT_ID -p 'n_mats=256,.*m_v=24' -j 1
+build-a3/bin/test-backend-ops test -b CANN0 -o MUL_MAT_ID -p 'n_mats=256,.*m_v=24|padded_expert_blocks' -j 1
+build-a3/bin/test-backend-ops test -b CANN0 -o MUL_MAT_F32_GATE -j 1
 ```
 
-The launch grid is capped by the device's vector core count on A2/A3 and by
-its AI Core count on 310P. On A2 this option
+The launch grid is capped by the device's vector core count on A2/A3/950PR and by
+its AI Core count on 310P. On A2 and 950PR this option
 also disables downcasting for F32 × F32 matmul to preserve MoE routing precision.
 The kernel keeps Q3_K/Q4_K/Q6_K weights in GGUF layout. It unpacks 2048 values per
 tile and uses up to 64 MiB of temporary F32 weights per matrix operation, in addition
@@ -296,6 +298,16 @@ matrix must contain whole tiles. Unsupported layouts still require CPU fallback.
 The input embedding normally stays on the host. For a supported embedding, use
 `-ot '^token_embd[.]weight$=CANN0'` to place it on the selected device too.
 Check actual device placement and nonzero test counts; an unsupported test may be skipped.
+
+**950PR (experimental, tested on Ascend950PR_9579 with CANN 9.2.2).** Use
+`-DSOC_TYPE=Ascend950PR_9579` (or your exact `Ascend950PR_95xx` variant) and a
+separate `build-950pr` directory. The three commands above should run 6, 5 and 2
+tests respectively on CANN0. This target does not enable K-quants on 950DT.
+Ascend 950 rejects the backend's `aclnnFusedInferAttentionScoreV2` interface,
+so CANN reports Flash Attention as unsupported even with K-quants disabled.
+Use `-fa off` for the unfused graph. Keep the same Flash Attention setting when
+restoring saved sequences: `auto` and `off` can use different V cache layouts
+even when both run unfused attention.
 
 **310P (experimental, tested on 310P3 with CANN 9.2.2).** Substitute
 `-DSOC_TYPE=Ascend310P3` and `build-310p` in the example above. The Cube path
