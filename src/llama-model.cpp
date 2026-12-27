@@ -1456,6 +1456,10 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         throw std::runtime_error(format("%s: no CPU backend found", __func__));
     }
 
+    if (ggml_backend_buffer_type_t buft = make_alloc_only_buft(cpu_dev)) {
+        pimpl->alloc_only_buft.emplace(cpu_dev, buft);
+    }
+
     // calculate the split points
     bool all_zero = tensor_split == nullptr || std::all_of(tensor_split, tensor_split + n_devices(), [](float x) { return x == 0.0f; });
     std::vector<float> splits(n_devices());
@@ -1868,7 +1872,7 @@ ggml_tensor * llama_model_base::create_tensor_own_alloc(llama_model_loader & ml,
     // 未开 mmap 时行为与原来一致（那个 buft 的 alloc_buffer 就是普通的 shared 分配），
     // 所以这个改动对现有路径是透明的。
     ggml_backend_dev_t dev = tn.bid == -1
-        ? nullptr
+        ? ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)
         : ggml_backend_buft_get_device(pimpl->dev_layer.at(tn.bid).buft_list->front().second);
 
     // 诊断开关：退回「和非专家权重共用一个 buffer」的旧行为，用于 A/B。
@@ -1898,7 +1902,7 @@ ggml_tensor * llama_model_base::create_expert_tensor_from_manifest(llama_model_l
     // 必须放在 alloc_only_buft 上：专家内容是 preadv 运行时写入的，不能被 mmap
     // 的文件映射包住（见 create_tensor_own_alloc 的说明）。
     ggml_backend_dev_t dev = tn.bid == -1
-        ? nullptr
+        ? ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)
         : ggml_backend_buft_get_device(pimpl->dev_layer.at(tn.bid).buft_list->front().second);
 
     const auto it = dev ? pimpl->alloc_only_buft.find(dev) : pimpl->alloc_only_buft.end();
