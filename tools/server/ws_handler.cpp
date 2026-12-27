@@ -242,6 +242,13 @@ static void reset_octx_for_session(omni_context * octx, const ParsedSessionInit 
     octx->duplex_unit_gen_tokens.clear();
     octx->duplex_unit_gen_text.clear();
 
+    // The o5_window state machine (units / previous text / layout) also leaks
+    // across sessions on a reused octx: its previous-token bookkeeping made a
+    // following session trigger sliding early and "remember" the prior
+    // conversation. sliding_window_reset() clears it (plus the fields above,
+    // re-cleared here for clarity).
+    sliding_window_reset(octx);
+
     octx->tts_all_generated_tokens.clear();
     octx->tts_token_buffer.clear();
     octx->tts_n_past_accumulated = 0;
