@@ -308,7 +308,7 @@ def build_layout(experts: dict[int, list], n_expert: int, n_expert_used: int) ->
                     "offset_in_expert": offset,
                     "bytes_per_expert": per_expert,
                     "type": tensor.tensor_type.name,
-                    "ne": shape[:2],
+                    "ne": [int(v) for v in tensor.shape[:2]],
                 } for family, tensor, offset, per_expert in families],
             }],
         })

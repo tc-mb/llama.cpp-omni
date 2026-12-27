@@ -1567,40 +1567,26 @@ ggml_tensor * llama_model_loader::create_packed_carrier(
     }
     proxy.nb[0] = ggml_type_size(expert_type);
     proxy.nb[1] = ggml_row_size(expert_type, proxy.ne[0]);
-    for (int i = 2; i < GGML_MAX_DIMS; ++i) {
-        proxy.nb[i] = proxy.nb[i - 1] * proxy.ne[i - 1];
-    }
-    ggml_backend_buffer_type_t buft = select_weight_buft(hparams, &proxy, GGML_OP_MUL_MAT_ID, buft_list_layer);
-    if (!buft) {
-        throw std::runtime_error(format("failed to find a buffer type for expert carrier '%s'", name.c_str()));
-    }
-    // same rule as create_tensor: no host buffer with mmap
-    auto * buft_dev = ggml_backend_buft_get_device(buft);
-    if (use_mmap && buft_dev && buft == ggml_backend_dev_host_buffer_type(buft_dev)) {
-        auto * cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-        if (!cpu_dev) {
-            throw std::runtime_error("no CPU backend found");
-        }
-        buft = ggml_backend_dev_buffer_type(cpu_dev);
-    }
-    // The experts are strided views into the carrier's raw bytes. An "extra" buffer type
-    // (e.g. CPU_REPACK) would rearrange those bytes on upload, and every view would read the
-    // wrong data, so only a plain buffer type of a device in this list is accepted.
-    bool plain_buft = buft == ggml_backend_cpu_buffer_type();
+    proxy.nb[2] = meta->ne[0]; // expert stride in the i8 carrier, not the family's byte size
+    proxy.nb[3] = proxy.nb[2] * proxy.ne[2];
+
+    // Only plain buffers preserve the raw bytes shared by all expert views. Skip
+    // extra types (e.g. CPU_REPACK) before selection so the next backend can serve them.
+    ggml_backend_buffer_type_t buft = nullptr;
     for (const auto & entry : *buft_list_layer) {
-        if (!entry.first) {
+        const auto dev = entry.first;
+        const auto candidate = entry.second;
+        if (!dev || (candidate != ggml_backend_dev_buffer_type(dev) &&
+                     (use_mmap || candidate != ggml_backend_dev_host_buffer_type(dev)))) {
             continue;
         }
-        if (buft == ggml_backend_dev_buffer_type(entry.first) ||
-                buft == ggml_backend_dev_host_buffer_type(entry.first)) {
-            plain_buft = true;
+        if (weight_buft_supported(hparams, &proxy, GGML_OP_MUL_MAT_ID, candidate, dev)) {
+            buft = candidate;
             break;
         }
     }
-    if (!plain_buft) {
-        throw std::runtime_error(format(
-            "expert carrier '%s': mapping an LES model in place is not supported with buffer type %s "
-            "(load it with a slot bank instead)", name.c_str(), ggml_backend_buft_name(buft)));
+    if (!buft) {
+        throw std::runtime_error(format("failed to find a plain buffer type for expert carrier '%s'", name.c_str()));
     }
 
     ggml_context * ctx = ctx_for_buft(hparams, buft);
