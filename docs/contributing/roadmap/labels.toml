@@ -109,7 +109,7 @@ name = "documentation"
 color = "0075ca"
 description = "Improvements or additions to documentation"
 group = "domain-existing"
-why = "标签已存在。labeler 按 docs/** 与 media/** 自动打上。"
+why = "标签已存在。labeler 按 docs/** 与 docs/media/** 自动打上。"
 
 [[labels]]
 name = "testing"

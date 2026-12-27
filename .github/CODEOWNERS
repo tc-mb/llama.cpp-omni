@@ -81,7 +81,7 @@
 /ggml/src/ggml.cpp                      @ggerganov
 /ggml/src/gguf.cpp                      @JohannesGaessler @Green-Sky
 /gguf-py/                               @CISC
-/media/                                 @ggerganov
+/docs/media/                            @ggerganov
 /scripts/gen*                           @ggerganov
 /scripts/get*                           @ggerganov
 /scripts/sync*                          @ggerganov
@@ -111,11 +111,11 @@
 /tools/tokenize/                        @ggerganov
 /tools/tts/                             @ggerganov
 /vendor/                                @ggerganov
-/AUTHORS                                @ggerganov
+/docs/archive/AUTHORS                   @ggerganov
 /CMakeLists.txt                         @ggerganov
 /CONTRIBUTING.md                        @ggerganov
 /LICENSE                                @ggerganov
 /README.md                              @ggerganov
-/SECURITY.md                            @ggerganov
+/.github/SECURITY.md                    @ggerganov
 /build-xcframework.sh                   @danbev
 requirements*.txt                       @CISC
