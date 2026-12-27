@@ -1534,6 +1534,12 @@ static void o5_window_kv_surgery(omni_context * c) {
     const O5Piece suffix = { w.prefix_end + w.prev_len, w.prefix_end + w.prev_len + w.suffix_len };
     int dropped = 0, reused = 0, reused_tokens = 0;
     int cells = cells0;
+    auto piece_cells = [&](const O5Piece & s) { return o5_window_cells(c, s.p0, s.p1); };
+    auto prev_cells_of = [&](const std::vector<O5Piece> & p) {
+        int total = 0;
+        for (const auto & s : p) total += piece_cells(s);
+        return total;
+    };
     while (w.units.size() > 1 && (by_tokens ? cells > low_tokens : (int) w.units.size() > max_units)) {
         O5WindowUnit & u = w.units.front();
         cells -= u.cells;
@@ -1549,7 +1555,11 @@ static void o5_window_kv_surgery(omni_context * c) {
         const bool resort = !u.is_listen && gen_len > 0 && u.gen_p0 >= 0 &&
                             u.gen_p1 >= 0 && u.p1 - u.gen_p1 > 0 && u.gen_p0 > u.p0 && u.gen_p1 > u.gen_p0;
         if (resort) {
-            prev.push_back({ gen_start, u.gen_p1 });
+            // The generated span is moved into `previous` and stays live in the KV,
+            // so it must not count as freed cells.
+            const O5Piece gen_piece = { gen_start, u.gen_p1 };
+            cells += piece_cells(gen_piece);
+            prev.push_back(gen_piece);
             const auto text = o5_window_text_tokens(c, u.gen_tokens);
             w.prev_tokens.insert(w.prev_tokens.end(), text.begin(), text.end());
             w.has_previous = true;
@@ -1578,6 +1588,8 @@ static void o5_window_kv_surgery(omni_context * c) {
                 need -= take;
             }
             cut.insert(cut.end(), tail.rbegin(), tail.rend());
+            // Cells of the trimmed-away `previous` pieces are freed as well.
+            cells -= prev_cells_of(prev) - prev_cells_of(cut);
             prev = cut;
             if ((int) w.prev_tokens.size() > sink + window) {
                 std::vector<llama_token> t(w.prev_tokens.begin(), w.prev_tokens.begin() + sink);
@@ -1592,9 +1604,17 @@ static void o5_window_kv_surgery(omni_context * c) {
     pieces.push_back({ w.units.front().p0, c->n_past });
     int prev_len = 0;
     for (const auto & s : prev) prev_len += s.p1 - s.p0;
-    print_with_timestamp("[o5-window] kv_surgery TRIGGERED: units %zu > max %d (batch %d), drop %d units "
-                         "(%d generations / %d tokens into previous), previous %d -> %d positions in %zu pieces\n",
-                         units0, max_units, batch, dropped, reused, reused_tokens, w.prev_len, prev_len, prev.size());
+    if (by_tokens) {
+        print_with_timestamp("[o5-window] kv_surgery TRIGGERED: cells %d > max_tokens %d (low %d), drop %d units "
+                             "(%d generations / %d tokens into previous), previous %d -> %d positions in %zu pieces\n",
+                             cells0, max_tokens, low_tokens, dropped, reused, reused_tokens, w.prev_len, prev_len,
+                             prev.size());
+    } else {
+        print_with_timestamp("[o5-window] kv_surgery TRIGGERED: units %zu > max %d (batch %d), drop %d units "
+                             "(%d generations / %d tokens into previous), previous %d -> %d positions in %zu pieces\n",
+                             units0, max_units, batch, dropped, reused, reused_tokens, w.prev_len, prev_len,
+                             prev.size());
+    }
     o5_window_relayout(c, w.prefix_end, pieces, w.prefix_end, /*compact*/ false);
     w.prev_len = prev_len;
     c->n_keep  = w.prefix_end + w.prev_len + w.suffix_len;

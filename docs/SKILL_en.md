@@ -32,13 +32,13 @@ Version alignment (verify before deploying; the repository's own declarations ta
 
 | Component | Current source / version |
 |---|---|
-| Engine | This repository, master `f957d2f` (includes LES cross-frame expert-cache reuse and duplex speech-priority patches) |
+| Engine | This repository (includes LES cross-frame expert-cache reuse, duplex speech priority and KV surgery token thresholds) |
 | Frontend | `MiniCPM-o-Demo` `o5.5` branch `37bbb9c` (includes the `--disable-fc` startup option) |
-| Weights | ModelScope `zerg13/temp`, layout in section 2 |
+| Weights | ModelScope `zerg13/temp` (temporary sharing repo, not an official release), layout in section 2 |
 
 ## 2. Weights: download, verify and layout
 
-Download from ModelScope `zerg13/temp` (read token required; anonymous access returns 404) into `<work>/models/` with the layout below. **The directory must be named `token2wav-gguf/`**; `prompt_cache.gguf` must be the 5-step version from `mac-m5/` (the file of the same name under `o5/` is 10-step and fails with `incompatible prompt cache for 5 DiT steps`):
+Download from ModelScope `zerg13/temp` (read token required; anonymous access returns 404; this is a temporary sharing directory rather than an official release page — switch to the official source once published) into `<work>/models/` with the layout below. **The directory must be named `token2wav-gguf/`**; `prompt_cache.gguf` must be the 5-step version from `mac-m5/` (the file of the same name under `o5/` is 10-step and fails with `incompatible prompt cache for 5 DiT steps`):
 
 ```
 <work>/models/
@@ -80,10 +80,11 @@ Key environment variables (measured tuning; missing any of them hurts fluency):
 |---|---|---|
 | `OMNI_TTS_RETRY_FIRST` | 1 | First-voice optimization: flush a short first window at the second unit boundary; first voice 2.1s→0.9s, **do not disable** |
 | `LLAMA_MOE_KEEP_DECODE` | 1 | LES decode-expert cross-frame cache reuse (hit rate 77%→93%) |
-| `LLAMA_MOE_LOOKAHEAD_PREFETCH` / `_DEPTH` | 1 / 8 | Cross-layer expert prediction and prefetch |
+| `LLAMA_MOE_LOOKAHEAD_PREFETCH` / `LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH` | 1 / 8 | Cross-layer expert prediction and prefetch (the depth variable keeps `_PREFETCH_` in its name) |
 | `LLAMA_MOE_IO_THREADS` | 8 | Expert read threads |
 | `LLAMA_MOE_F_NOCACHE` | 0 | Pairs with the cache reuse above |
-| `OMNI_O5_WINDOW_MODE` | capacity | Sliding-window mode (kv_surgery has cross-session residue) |
+| `OMNI_O5_WINDOW_MODE` | capacity | Sliding-window mode; set `kv_surgery` with the two variables below for token-threshold triggering (the cross-session residue is fixed) |
+| `OMNI_O5_CONTEXT_MAX_TOKENS` / `OMNI_O5_CONTEXT_LOW_TOKENS` | both default 0 (= unit-count trigger) | Token thresholds for `kv_surgery`: slide when live KV cells exceed MAX and drop down to LOW; leave room in `n_ctx` |
 | `OMNI_O5_EAGER_PCM` | 1 | Send full-second PCM early |
 | `OMNI_O5_AUDIO_GRACE_MS` | 120 | Audio grace period |
 | `OMNI_O5_REQUIRE_PROMPT_CACHE` | 1 | Require the 5-step voice cache |

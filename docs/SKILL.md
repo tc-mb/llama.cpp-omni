@@ -32,13 +32,13 @@ description: 在 Apple Silicon Mac 上部署 llama.cpp-omni 公开版推理引�
 
 | 组件 | 当前来源 / 版本 |
 |---|---|
-| 引擎 | 本仓库 master `f957d2f`(含 LES 跨帧缓存复用与 duplex 语音优先补丁) |
+| 引擎 | 本仓库(含 LES 跨帧缓存复用、duplex 语音优先与 KV surgery token 阈值补丁) |
 | 前端 | `MiniCPM-o-Demo` `o5.5` 分支 `37bbb9c`(含 `--disable-fc` 启动项) |
-| 权重 | ModelScope `zerg13/temp`,布局见第 2 节 |
+| 权重 | ModelScope `zerg13/temp`(临时共享仓库,非官方发布页),布局见第 2 节 |
 
 ## 2. 权重:下载、校验与目录布局
 
-从 ModelScope `zerg13/temp` 下载(需要读令牌,匿名 404),按下述布局放到 `<work>/models/`。**目录名必须是 `token2wav-gguf/`**;`prompt_cache.gguf` 必须用 `mac-m5/` 下的 5-step 版(`o5/` 下同名文件是 10-step,会报 `incompatible prompt cache for 5 DiT steps`):
+从 ModelScope `zerg13/temp` 下载(需要读令牌,匿名 404;该仓库是临时共享目录而非官方发布页,正式发布后请改用官方源),按下述布局放到 `<work>/models/`。**目录名必须是 `token2wav-gguf/`**;`prompt_cache.gguf` 必须用 `mac-m5/` 下的 5-step 版(`o5/` 下同名文件是 10-step,会报 `incompatible prompt cache for 5 DiT steps`):
 
 ```
 <work>/models/
@@ -80,10 +80,11 @@ cmake --build build          # 产物: build/bin/llama-omni-server, libomni.dyli
 |---|---|---|
 | `OMNI_TTS_RETRY_FIRST` | 1 | 首音优化:首个语音单元 token 不足时在第二单元边界提前开窗,首音 2.1s→0.9s,**勿关** |
 | `LLAMA_MOE_KEEP_DECODE` | 1 | LES 解码专家跨帧缓存复用(命中率 77%→93%) |
-| `LLAMA_MOE_LOOKAHEAD_PREFETCH` / `_DEPTH` | 1 / 8 | 专家跨层预测预取 |
+| `LLAMA_MOE_LOOKAHEAD_PREFETCH` / `LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH` | 1 / 8 | 专家跨层预测预取(深度变量名带 `_PREFETCH_`) |
 | `LLAMA_MOE_IO_THREADS` | 8 | 专家读取线程 |
 | `LLAMA_MOE_F_NOCACHE` | 0 | 配合缓存复用 |
-| `OMNI_O5_WINDOW_MODE` | capacity | 滑窗模式(kv_surgery 有跨会话残留问题) |
+| `OMNI_O5_WINDOW_MODE` | capacity | 滑窗模式;需要按 token 阈值触发时设 `kv_surgery` 并配合下面两个变量(跨会话残留已修复) |
+| `OMNI_O5_CONTEXT_MAX_TOKENS` / `OMNI_O5_CONTEXT_LOW_TOKENS` | 均默认 0(= 用 unit 计数) | `kv_surgery` 的 token 触发阈值:存活 KV cells 超过 MAX 时触发滑动并降到 LOW,按 `n_ctx` 留足余量 |
 | `OMNI_O5_EAGER_PCM` | 1 | 整秒 PCM 提前发送 |
 | `OMNI_O5_AUDIO_GRACE_MS` | 120 | 音频宽限期 |
 | `OMNI_O5_REQUIRE_PROMPT_CACHE` | 1 | 强制使用 5-step 音色缓存 |
