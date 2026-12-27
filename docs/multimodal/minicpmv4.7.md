@@ -53,3 +53,17 @@ Inference on Linux or Mac
 ```
 
 The chat template enables thinking by default. Pass `--chat-template-kwargs '{"enable_thinking": false}'` to `llama-server` to turn it off.
+
+### Decoding with libmtmd
+
+`llama-mtmd-cli` uses `mtmd_tokenize_for_decode()` followed by `mtmd_helper_eval_chunks()`.
+This keeps the overview, detail crops, delimiters and row breaks on one canvas per image.
+Keep the text model alive during encoding: the delimiters use its token embeddings.
+Use `mtmd_tokenize()` instead if you need raw projected tiles with separate text delimiters.
+
+Count tokens for KV capacity, but use the returned `new_n_past` for the next decode.
+For example, a 448×448 overview with the 16× projector occupies 66 rows including
+the delimiters, but advances the position by only 9. With the 4× projector the same
+image occupies 258 rows and advances by 17. If the prompt ends in an image, pass
+`logits_last = true` to obtain logits from its closing delimiter.
+

@@ -3,6 +3,7 @@
 #include "mtmd.h"
 #include "mtmd-audio.h"
 #include "mtmd-image.h"
+#include "minicpmv-canvas.h"
 #include "debug/mtmd-debug.h"
 
 #include "llama.h"
@@ -47,6 +48,7 @@ enum mtmd_pos_type {
 // positions of every tile are derived from the canvas origin (the <image> token), so each tile
 // has to know where it sits.
 struct mtmd_canvas_layout {
+    minicpmv_canvas frame;          // populated only for decoder-ready frames
     uint32_t grid_h       = 0; // this tile's token grid
     uint32_t grid_w       = 0;
     uint32_t canvas_h     = 0; // canvas size in tokens, shared by all tiles of the image
@@ -167,6 +169,7 @@ struct mtmd_context {
     int n_threads;
     std::string media_marker;
     const int n_embd_text = -1; // -1 means llm context not provided, skip checking this
+    const llama_model * decoder; // borrowed, like vocab
     const llama_vocab * vocab = nullptr; // can be nullptr if text_model is not provided
     mtmd_pos_type pos_type;
 
@@ -221,6 +224,7 @@ struct mtmd_context {
         n_threads    (ctx_params.n_threads),
         media_marker (ctx_params.media_marker),
         n_embd_text  (text_model ? llama_model_n_embd_inp(text_model) : -1),
+        decoder      (text_model),
         vocab        (text_model ? llama_model_get_vocab(text_model) : nullptr),
         ms_load_fname(mmproj_fname ? mmproj_fname : ""),
         ms_load_params(ctx_params),
@@ -811,6 +815,7 @@ struct mtmd_tokenizer {
     const llama_vocab * vocab;
 
     mtmd_input_chunks cur;
+    bool for_decode = false;
     uint32_t n_images_added = 0; // 0-based index assigned to the next image chunk
 
     mtmd_tokenizer(mtmd_context * ctx,
@@ -924,6 +929,56 @@ struct mtmd_tokenizer {
         }
     }
 
+    int32_t add_canvas(clip_image_f32_batch && batch, const std::string & id) {
+        const auto open  = ctx->tok_ov_img_start.at(0);
+        const auto close = ctx->tok_ov_img_end.at(0);
+        const auto begin = ctx->tok_sli_img_start.at(0);
+        const auto end   = ctx->tok_sli_img_end.at(0);
+        const auto nl    = ctx->tok_row_end.at(0);
+        if (ctx->n_embd_text <= 0 || !mtmd_decode_use_mrope(ctx) || open == LLAMA_TOKEN_NULL || close == LLAMA_TOKEN_NULL ||
+            begin == LLAMA_TOKEN_NULL || end == LLAMA_TOKEN_NULL || nl == LLAMA_TOKEN_NULL) {
+            LOG_ERR("%s: MiniCPM-V 4.7 requires a full M-RoPE decoder with image and slice markers\n", __func__);
+            return 2;
+        }
+
+        const int cols = batch.grid_x, rows = batch.grid_y;
+        const bool sliced = batch.entries.size() > 1;
+        if (batch.entries.empty() || (sliced && (cols <= 0 || rows <= 0 || batch.entries.size() != 1 + size_t(cols)*rows))) {
+            return 2;
+        }
+        mtmd_image_tokens_ptr image(new mtmd_image_tokens());
+        auto & frame = image->canvas.frame;
+        auto * grid = batch.entries[sliced ? 1 : 0].get();
+        const int w = clip_n_output_tokens_x(ctx->ctx_v, grid);
+        const int h = clip_n_output_tokens_y(ctx->ctx_v, grid);
+        frame.width  = sliced ? w*cols : w;
+        frame.height = sliced ? h*rows : h;
+        for (size_t i = 0; i < batch.entries.size(); ++i) {
+            auto * tile = batch.entries[i].get();
+            const int nx = clip_n_output_tokens_x(ctx->ctx_v, tile);
+            const int ny = clip_n_output_tokens_y(ctx->ctx_v, tile);
+            if (nx <= 0 || ny <= 0 || nx*ny != clip_n_output_tokens(ctx->ctx_v, tile) || (i && (nx != w || ny != h))) {
+                LOG_ERR("%s: inconsistent MiniCPM-V 4.7 tile grid\n", __func__);
+                return 2;
+            }
+            if (i == 0) {
+                frame.overview(nx, ny, open, close);
+            } else {
+                frame.slice((i - 1) % cols, (i - 1) / cols, nx, ny, begin, end, nl);
+            }
+        }
+
+        // The image ID is ordinary text, outside the frame's positional budget.
+        add_text("<image_id>" + std::to_string(n_images_added++) + "</image_id>", true);
+        image->id = id;
+        image->pos = MTMD_POS_TYPE_CANVAS;
+        image->nx = frame.points.size();
+        image->ny = 1;
+        image->batch_f32 = std::move(batch);
+        cur.entries.push_back({MTMD_INPUT_CHUNK_TYPE_IMAGE, {}, std::move(image), nullptr});
+        return 0;
+    }
+
     int32_t add_media(const mtmd_bitmap * bitmap) {
         if (!bitmap->is_audio) {
             // handle image
@@ -955,6 +1010,10 @@ struct mtmd_tokenizer {
             if (!ok) {
                 LOG_ERR("Unable to preprocess image\n");
                 return 2;
+            }
+
+            if (for_decode && ctx->proj_type_v() == PROJECTOR_TYPE_MINICPMV4_7) {
+                return add_canvas(std::move(batch_f32), bitmap->id);
             }
 
             // handle llava-uhd style preprocessing
@@ -1278,6 +1337,13 @@ int32_t mtmd_tokenize(mtmd_context * ctx,
     return tokenizer.tokenize(output);
 }
 
+int32_t mtmd_tokenize_for_decode(mtmd_context * ctx, mtmd_input_chunks * output,
+        const mtmd_input_text * text, const mtmd_bitmap ** bitmaps, size_t n_bitmaps) {
+    mtmd_tokenizer tokenizer(ctx, text, bitmaps, n_bitmaps);
+    tokenizer.for_decode = true;
+    return tokenizer.tokenize(output);
+}
+
 int32_t mtmd_encode_chunk(mtmd_context * ctx, const mtmd_input_chunk * chunk) {
     if (chunk->type == MTMD_INPUT_CHUNK_TYPE_TEXT) {
         LOG_WRN("mtmd_encode_chunk has no effect for text chunks\n");
@@ -1316,6 +1382,28 @@ int32_t mtmd_encode(mtmd_context * ctx, const mtmd_image_tokens * image_tokens) 
     auto proj_type = clip_get_projector_type(ctx_clip);
     int n_mmproj_embd = clip_n_mmproj_embd(ctx_clip);
     ctx->image_embd_v.resize(image_tokens->n_tokens() * n_mmproj_embd);
+    const auto & points = image_tokens->canvas.frame.points;
+    if (!points.empty()) {
+        size_t tile = 0;
+        for (size_t i = 0; i < points.size();) {
+            float * dst = ctx->image_embd_v.data() + i*n_mmproj_embd;
+            if (points[i].marker != LLAMA_TOKEN_NULL) {
+                if (llama_model_token_embd(ctx->decoder, &points[i].marker, 1, dst) != 0) {
+                    return 1;
+                }
+                ++i;
+            } else {
+                auto * crop = image_tokens->batch_f32.entries.at(tile++).get();
+                const size_t n = clip_n_output_tokens(ctx_clip, crop);
+                GGML_ASSERT(n > 0 && i + n <= points.size());
+                if (!clip_image_encode(ctx_clip, ctx->n_threads, crop, dst)) {
+                    return 1;
+                }
+                i += n;
+            }
+        }
+        return 0;
+    }
     bool ok = false;
 
     if (clip_is_llava(ctx_clip)
@@ -1584,27 +1672,6 @@ size_t mtmd_image_tokens_get_ny(const mtmd_image_tokens * image_tokens) {
     return image_tokens->ny;
 }
 
-// maps a tile coordinate onto the canvas grid the way the reference implementation does:
-// round(linspace(0, canvas - 1, grid)). Python's round() breaks ties to even, so std::round
-// (half away from zero) would not always agree.
-static uint32_t canvas_scale(uint32_t coord, uint32_t grid, uint32_t canvas) {
-    if (grid <= 1 || canvas <= 1) {
-        return 0;
-    }
-    const double v = (double) coord * (double) (canvas - 1) / (double) (grid - 1);
-    const double fl = std::floor(v);
-    const double diff = v - fl;
-    uint32_t r;
-    if (diff > 0.5) {
-        r = (uint32_t) fl + 1;
-    } else if (diff < 0.5) {
-        r = (uint32_t) fl;
-    } else {
-        r = ((uint32_t) fl % 2 == 0) ? (uint32_t) fl : (uint32_t) fl + 1;
-    }
-    return std::min(r, canvas - 1);
-}
-
 mtmd_decoder_pos mtmd_image_tokens_get_decoder_pos(const mtmd_image_tokens * image_tokens, llama_pos pos_0, size_t i) {
     mtmd_decoder_pos pos;
     switch (image_tokens->pos) {
@@ -1613,6 +1680,9 @@ mtmd_decoder_pos mtmd_image_tokens_get_decoder_pos(const mtmd_image_tokens * ima
                 // All tiles of one image share the canvas origin, which sits at the <image>
                 // token; group_offset says how far this chunk starts from it.
                 const mtmd_canvas_layout & c = image_tokens->canvas;
+                if (!c.frame.points.empty()) {
+                    return c.frame.position(pos_0, i);
+                }
                 const uint32_t idx = (uint32_t) i;
                 uint32_t h = 0;
                 uint32_t w = 0;
@@ -1628,7 +1698,7 @@ mtmd_decoder_pos mtmd_image_tokens_get_decoder_pos(const mtmd_image_tokens * ima
                     }
                 }
                 const llama_pos base = pos_0 - (llama_pos) c.group_offset;
-                // slot t stays a strictly increasing cache/attention key; the time component
+                // slot t stays a non-decreasing cache/attention key; the time component
                 // (canvas origin) travels in slot z (see rope.section_order = zyxt)
                 pos.t = pos_0;
                 pos.y = (uint32_t) (base + (llama_pos) h);
@@ -1702,6 +1772,9 @@ llama_pos mtmd_image_tokens_get_n_pos(const mtmd_image_tokens * image_tokens) {
             // (includes BOI/EOI and row newline tokens), not by max(nx, ny)
             return image_tokens->n_tokens();
         case MTMD_POS_TYPE_CANVAS:
+            if (!image_tokens->canvas.frame.points.empty()) {
+                return image_tokens->canvas.frame.span();
+            }
             // the whole image group shares one latent position on the canvas, so a tile only
             // advances the sequential position by one (must stay positive: the server rejects
             // chunks with n_pos <= 0)
