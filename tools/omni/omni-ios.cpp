@@ -601,6 +601,7 @@ int32_t omni_ios_process_unit(omni_ios_session * s, int64_t seq, const int16_t *
     return count;
 }
 
+#if defined(__APPLE__) && defined(ENABLE_COREML)
 int32_t omni_ios_probe_dit(const char * modelc_path, int32_t iters) {
     if (!modelc_path || !*modelc_path) {
         return -1;
@@ -733,6 +734,20 @@ int32_t omni_ios_probe_encoder(const char * modelc_path) {
     clip_coreml_closeModel(model);
     return rc == 0 ? 0 : 2;
 }
+#else
+int32_t omni_ios_probe_dit(const char * modelc_path, int32_t iters) {
+    (void) modelc_path;
+    (void) iters;
+    fprintf(stderr, "[dit] CoreML is not available on this platform\n");
+    return -1;
+}
+
+int32_t omni_ios_probe_encoder(const char * modelc_path) {
+    (void) modelc_path;
+    fprintf(stderr, "[probe] CoreML is not available on this platform\n");
+    return -1;
+}
+#endif
 
 int32_t omni_ios_probe_read_bw(const char * path, int32_t threads, int32_t budget_mb) {
     if (!path || !*path || threads <= 0 || budget_mb <= 0) {
@@ -781,7 +796,9 @@ int32_t omni_ios_probe_read_bw(const char * path, int32_t threads, int32_t budge
         for (int t = 0; t < threads; ++t) {
             th.emplace_back([&, t] {
                 const int fd = ::open(path, flags);
+#ifdef F_NOCACHE
                 ::fcntl(fd, F_NOCACHE, 1);
+#endif
                 if (fd < 0) return;
                 size_t local = 0;
                 for (size_t i = 0; i < per_thread_blocks; ++i) {
