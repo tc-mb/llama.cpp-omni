@@ -47,6 +47,15 @@ json ProtocolMetrics::to_json() const {
     if (vision_tokens > 0) {
         m["vision_tokens"] = vision_tokens;
     }
+    if (effective_max_slice_nums > 0) {
+        m["effective_max_slice_nums"] = effective_max_slice_nums;
+    }
+    if (p_speak >= 0.0) {
+        m["p_speak"] = p_speak;
+    }
+    if (!ls_decision.empty()) {
+        m["ls_decision"] = ls_decision;
+    }
     return m;
 }
 
@@ -160,6 +169,15 @@ json make_response_done(const std::string & session_id,
     return ev;
 }
 
+void add_unit_ref(json & ev, const std::string & input_id, int unit_index) {
+    if (!input_id.empty()) {
+        ev["input_id"] = input_id;
+    }
+    if (unit_index >= 0) {
+        ev["unit_index"] = unit_index;
+    }
+}
+
 json make_session_closed(const std::string & session_id,
                           const std::string & reason,
                           const std::string & diagnostic_message) {
@@ -173,6 +191,16 @@ json make_session_closed(const std::string & session_id,
         json diag;
         diag["message"] = diagnostic_message;
         ev["diagnostic"] = diag;
+    }
+    return ev;
+}
+
+json make_session_closed_with_diagnostic(const std::string & session_id,
+                                         const std::string & reason,
+                                         const json & diagnostic) {
+    json ev = make_session_closed(session_id, reason);
+    if (!diagnostic.is_null() && !diagnostic.empty()) {
+        ev["diagnostic"] = diagnostic;
     }
     return ev;
 }
@@ -310,22 +338,38 @@ ParsedSessionInit parse_session_init(const json & msg) {
     // use_tts — session-level TTS toggle (same name as server init /omni_init)
     out.use_tts = json_bool(p, "use_tts", true);
 
-    // voice (reference audio)
+    // voice (reference audio): accept both nested voice and top-level aliases
     if (p.contains("voice") && p.at("voice").is_object()) {
         const json & v = p.at("voice");
         out.ref_audio_b64 = json_str_any(v, {"ref_audio", "ref_audio_base64"});
         out.tts_ref_audio_b64 = json_str_any(v, {"tts_ref_audio", "tts_ref_audio_base64"});
-        if (out.tts_ref_audio_b64.empty() && !out.ref_audio_b64.empty()) {
-            out.tts_ref_audio_b64 = out.ref_audio_b64;
-        }
+    }
+    if (out.ref_audio_b64.empty()) {
+        out.ref_audio_b64 = json_str(p, "ref_audio_base64");
+    }
+    if (out.tts_ref_audio_b64.empty()) {
+        out.tts_ref_audio_b64 = json_str(p, "tts_ref_audio_base64");
+    }
+    if (out.tts_ref_audio_b64.empty() && !out.ref_audio_b64.empty()) {
+        out.tts_ref_audio_b64 = out.ref_audio_b64;
     }
 
-    // system_prompt
-    out.system_prompt = json_str(p, "system_prompt");
+    // system_prompt / instructions (system_prompt wins when explicitly set)
+    out.has_system_prompt = p.contains("system_prompt") && p.at("system_prompt").is_string();
+    if (out.has_system_prompt) {
+        out.system_prompt = p.at("system_prompt").get<std::string>();
+    }
+    out.has_instructions = p.contains("instructions") && p.at("instructions").is_string();
+    if (out.has_instructions) {
+        out.instructions = p.at("instructions").get<std::string>();
+    }
 
     // config (opaque pass-through)
     if (p.contains("config") && p.at("config").is_object()) {
         out.config = p.at("config");
+    }
+    if (p.contains("max_slice_nums") && p.at("max_slice_nums").is_number_integer()) {
+        out.max_slice_nums = p.at("max_slice_nums").get<int>();
     }
 
     // ---- O5 FC ----
@@ -376,7 +420,15 @@ ParsedSessionInit parse_session_init(const json & msg) {
     }
     if (const json * value = pick("decode_mode")) {
         if (value->is_string()) {
-            out.fc_greedy = value->get<std::string>() == "greedy";
+            const std::string mode = value->get<std::string>();
+            if (mode == "greedy" || mode == "argmax") {
+                out.fc_greedy = true;
+            } else if (mode == "sampling" || mode == "sample") {
+                out.fc_greedy = false;
+            } else {
+                out.error = "invalid decode_mode: " + mode;
+                return out;
+            }
         }
     }
     if (const json * value = pick("decoding_policy")) {

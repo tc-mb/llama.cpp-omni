@@ -1852,6 +1852,10 @@ static void kv_cache_slide_window(struct omni_context* ctx_omni, common_params* 
         if (ctx_omni->n_past + chunk_size >= n_ctx - 512) {
             if (ctx_omni->fc_protocol_error.empty()) {
                 ctx_omni->fc_protocol_error = "context_full";
+                ctx_omni->fc_protocol_error_code = "context_full";
+                ctx_omni->fc_protocol_error_detail =
+                    "KV is full (n_past=" + std::to_string(ctx_omni->n_past) +
+                    ", n_ctx=" + std::to_string(n_ctx) + ")";
                 LOG_ERR("O5 FC: context full (n_past=%d, n_ctx=%d); closing the session\n",
                         ctx_omni->n_past, n_ctx);
             }
@@ -2218,13 +2222,39 @@ static void fc_emit_warning(omni_context * ctx_omni, const std::string & code,
     fc_emit(ctx_omni, std::move(ev));
 }
 
+// Record the first protocol violation (model-side violation -> model_protocol_error,
+// framework/constrained-decoding inconsistency -> backend_error).
+static void fc_set_protocol_error(omni_context * ctx_omni,
+                                  const std::string & code,
+                                  const std::string & detail,
+                                  bool model_side) {
+    if (!ctx_omni->fc_protocol_error.empty()) {
+        return;
+    }
+    ctx_omni->fc_protocol_error_code = code;
+    ctx_omni->fc_protocol_error_detail = detail;
+    ctx_omni->fc_protocol_error_unit = ctx_omni->fc_unit_index;
+    ctx_omni->fc_protocol_error_state =
+        ctx_omni->fc_fsm ? ctx_omni->fc_fsm->state_label() : std::string();
+    ctx_omni->fc_protocol_error_is_model = model_side;
+    ctx_omni->fc_protocol_error =
+        code.empty() ? detail : (detail.empty() ? code : code + ": " + detail);
+}
+
 static bool fc_sync_history(omni_context * ctx_omni) {
     if (!ctx_omni->fc_feeder) {
         return false;
     }
     omni::fc::Violation violation;
-    if (!ctx_omni->fc_feeder->sync(ctx_omni->fc_history, violation)) {
-        ctx_omni->fc_protocol_error = violation.code + ": " + violation.message;
+    const bool ok = ctx_omni->fc_feeder->sync(ctx_omni->fc_history, violation);
+    if (!ok) {
+        std::string detail = violation.message;
+        const std::string prefix = violation.code + ": ";
+        if (detail.rfind(prefix, 0) == 0) {
+            detail = detail.substr(prefix.size());
+        }
+        fc_set_protocol_error(ctx_omni, violation.code, detail,
+                              /*model_side=*/!ctx_omni->fc_constrained_decoding);
         LOG_ERR("O5 FC protocol violation: %s\n", ctx_omni->fc_protocol_error.c_str());
         if (std::getenv("OMNI_FC_TRACE")) {
             const auto & hist = ctx_omni->fc_history;
@@ -2240,6 +2270,11 @@ static bool fc_sync_history(omni_context * ctx_omni) {
         }
         fc_emit_warning(ctx_omni, violation.code, violation.message);
         return false;
+    }
+    if (!violation.code.empty()) {
+        // raise mode tolerated violation (e.g. listen_before_spoken_turn_eos): warn, keep session
+        LOG_WRN("O5 FC protocol warning (tolerated): %s\n", violation.message.c_str());
+        fc_emit_warning(ctx_omni, violation.code, violation.message);
     }
     return true;
 }
@@ -2270,8 +2305,10 @@ static bool fc_feed_framework_token(omni_context * ctx_omni, common_params * par
                                     omni::fc::Sym symbol) {
     const int32_t id = omni::fc::token_id(ctx_omni->fc_token_ids, symbol);
     if (id < 0) {
-        ctx_omni->fc_protocol_error =
-            std::string("unresolved protocol token: ") + omni::fc::symbol_name(symbol);
+        fc_set_protocol_error(ctx_omni, "unresolved_protocol_token",
+                              std::string("unresolved protocol token: ")
+                                  + omni::fc::symbol_name(symbol),
+                              /*model_side=*/false);
         LOG_ERR("O5 FC: %s\n", ctx_omni->fc_protocol_error.c_str());
         return false;
     }
@@ -2365,7 +2402,9 @@ static bool fc_record_unit_prefill(omni_context * ctx_omni, FcUnitInput & in) {
     const int32_t spoken_start = omni::fc::token_id(ctx_omni->fc_token_ids,
                                                     omni::fc::Sym::AiSpokenSlotStart);
     if (unit_start < 0 || spoken_start < 0) {
-        ctx_omni->fc_protocol_error = "unresolved <unit> / <ai_spoken_slot>";
+        fc_set_protocol_error(ctx_omni, "unresolved_protocol_token",
+                              "unresolved <unit> / <ai_spoken_slot>",
+                              /*model_side=*/false);
         return false;
     }
     ctx_omni->fc_history.push_back(unit_start);
@@ -2465,6 +2504,8 @@ static void fc_reset_session_state(omni_context * ctx_omni) {
     auto is_ordinary = [ctx_omni](int32_t id) { return fc_is_ordinary_token(ctx_omni, id); };
     ctx_omni->fc_feeder = std::make_unique<omni::fc::FsmTokenFeeder>(
         ctx_omni->fc_token_ids, *ctx_omni->fc_fsm, std::move(is_ordinary));
+    ctx_omni->fc_fsm->set_tolerate_listen_during_open_turn(
+        !ctx_omni->fc_constrained_decoding);
     ctx_omni->fc_tool_calls = std::make_unique<omni::fc::FcToolCallManager>();
 
     ctx_omni->fc_internal_to_public.clear();
@@ -2483,6 +2524,12 @@ static void fc_reset_session_state(omni_context * ctx_omni) {
     ctx_omni->fc_ns_utf8_pending.clear();
     ctx_omni->fc_non_spoken_slot_open = false;
     ctx_omni->fc_protocol_error.clear();
+    ctx_omni->fc_protocol_error_code.clear();
+    ctx_omni->fc_protocol_error_detail.clear();
+    ctx_omni->fc_protocol_error_state.clear();
+    ctx_omni->fc_protocol_error_unit = -1;
+    ctx_omni->fc_protocol_error_is_model = false;
+    ctx_omni->fc_last_non_spoken_steps.store(-1, std::memory_order_relaxed);
 }
 
 void omni_fc_reset_session(struct omni_context * ctx_omni) {
@@ -2522,6 +2569,9 @@ bool omni_fc_setup_session(struct omni_context * ctx_omni,
     ctx_omni->fc_tool_schemas = std::move(schemas);
     ctx_omni->fc_generate_audio = generate_audio;
     ctx_omni->fc_constrained_decoding = constrained;
+    if (ctx_omni->fc_fsm) {
+        ctx_omni->fc_fsm->set_tolerate_listen_during_open_turn(!constrained);
+    }
     ctx_omni->fc_greedy = greedy;
 
     std::string budget_error;
@@ -2579,6 +2629,12 @@ void omni_fc_set_event_callback(struct omni_context * ctx_omni,
     }
 }
 
+void omni_set_unit_timing_callback(struct omni_context * ctx_omni, unit_timing_cb_t cb) {
+    if (ctx_omni) {
+        ctx_omni->unit_timing_cb = std::move(cb);
+    }
+}
+
 void omni_fc_set_input_id(struct omni_context * ctx_omni, const std::string & input_id) {
     if (ctx_omni) {
         ctx_omni->fc_current_input_id = input_id;
@@ -2592,6 +2648,29 @@ bool omni_fc_enabled(const struct omni_context * ctx_omni) {
 const std::string & omni_fc_protocol_error(const struct omni_context * ctx_omni) {
     static const std::string empty;
     return ctx_omni ? ctx_omni->fc_protocol_error : empty;
+}
+
+const std::string & omni_fc_protocol_error_code(const struct omni_context * ctx_omni) {
+    static const std::string empty;
+    return ctx_omni ? ctx_omni->fc_protocol_error_code : empty;
+}
+
+const std::string & omni_fc_protocol_error_detail(const struct omni_context * ctx_omni) {
+    static const std::string empty;
+    return ctx_omni ? ctx_omni->fc_protocol_error_detail : empty;
+}
+
+const std::string & omni_fc_protocol_error_state(const struct omni_context * ctx_omni) {
+    static const std::string empty;
+    return ctx_omni ? ctx_omni->fc_protocol_error_state : empty;
+}
+
+int omni_fc_protocol_error_unit(const struct omni_context * ctx_omni) {
+    return ctx_omni ? ctx_omni->fc_protocol_error_unit : -1;
+}
+
+bool omni_fc_protocol_error_is_model(const struct omni_context * ctx_omni) {
+    return ctx_omni && ctx_omni->fc_protocol_error_is_model;
 }
 
 
@@ -6901,6 +6980,7 @@ void omni_prepare_for_reuse(struct omni_context * ctx_omni) {
     // Per-session callbacks capture the WS handler / transport state; they must
     // not survive into the next session on a reused context.
     ctx_omni->audio_output_cb = nullptr;
+    ctx_omni->unit_timing_cb = nullptr;
     ctx_omni->fc_event_cb = nullptr;
     omni_fc_reset_session(ctx_omni);
 
@@ -8437,6 +8517,7 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
         }
         if (!ok) {
             LOG_ERR("TTS O5 duplex: failed to voice unit %d\n", unit_idx);
+            ctx_omni->audio_failed.store(true);
             if (ctx_omni->duplex_unit_cb) {
                 ctx_omni->duplex_unit_cb(-1, {}, false);
                 pop_item();
@@ -10953,6 +11034,7 @@ static void t2w_thread_func_o5(omni_context * ctx) {
     session.set_fc_turn_start(ctx->fc_mode);
     if (!session.begin_turn()) {
         LOG_ERR("O5 T2W initial turn reset failed\n");
+        ctx->audio_failed.store(true);
         if (ctx->duplex_unit_cb) ctx->duplex_unit_cb(-1, {}, false);
         return;
     }
@@ -10979,6 +11061,7 @@ static void t2w_thread_func_o5(omni_context * ctx) {
                 lock.unlock();
                 if (!session.abort_turn()) {
                     LOG_ERR("O5 T2W abort failed\n");
+                    ctx->audio_failed.store(true);
                     break;
                 }
                 unit_pcm.clear();
@@ -10997,6 +11080,7 @@ static void t2w_thread_func_o5(omni_context * ctx) {
         if (new_turn || (!ctx->duplex_mode && round >= 0 && event->round_idx != round)) {
             if (!session.begin_turn()) {
                 LOG_ERR("O5 T2W begin failed\n");
+                ctx->audio_failed.store(true);
                 if (ctx->duplex_unit_cb) ctx->duplex_unit_cb(-1, {}, false);
                 info.processing.store(false);
                 break;
@@ -11015,9 +11099,9 @@ static void t2w_thread_func_o5(omni_context * ctx) {
             session.feed_unit(event->audio_tokens,
                               event->flush_mode >= 0 ? event->flush_mode == 1 : (ctx->duplex_mode && event->is_chunk_end),
                               event->is_final, pcm);
+        const double t2w_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::high_resolution_clock::now() - t_feed0).count();
         {
-            const double t2w_ms = std::chrono::duration<double, std::milli>(
-                std::chrono::high_resolution_clock::now() - t_feed0).count();
             const double audio_s = (double) pcm.size() / 24000.0;
             print_with_timestamp("[prof] t2w tok_in=%d audio=%.3fs t2w_ms=%.1f rtf=%.2f flush=%d final=%d\n",
                                  (int) event->audio_tokens.size(), audio_s, t2w_ms,
@@ -11026,6 +11110,7 @@ static void t2w_thread_func_o5(omni_context * ctx) {
         }
         if (!success) {
             LOG_ERR("O5 T2W inference failed\n");
+            ctx->audio_failed.store(true);
             if (ctx->duplex_unit_cb) ctx->duplex_unit_cb(-1, {}, false);
             session.abort_turn();
             unit_pcm.clear();
@@ -11094,6 +11179,10 @@ static void t2w_thread_func_o5(omni_context * ctx) {
                 }
             }
             new_turn = event->is_final;
+        }
+        if (ctx->unit_timing_cb) {
+            const double t2w_unit_ms = (success && !event->audio_tokens.empty()) ? t2w_ms : -1.0;
+            ctx->unit_timing_cb(event->unit_index, event->tts_prep_ms, event->tts_ms, t2w_unit_ms);
         }
         info.processing.store(false);
         info.cv.notify_all();
@@ -11567,9 +11656,12 @@ static void duplex_encoder_thread_func(omni_context * ctx_omni, common_params * 
         auto t_enc_begin = std::chrono::high_resolution_clock::now();
 
         static const int slice_cap = std::getenv("OMNI_SLICE_CAP") ? std::atoi(std::getenv("OMNI_SLICE_CAP")) : 1;
+        int effective_slices = req->max_slice_nums;
         if (has_img && req->max_slice_nums >= 1) {
-            vision_set_max_slice_nums(ctx_omni->ctx_vision, std::min(req->max_slice_nums, slice_cap));
+            effective_slices = std::min(req->max_slice_nums, slice_cap);
+            vision_set_max_slice_nums(ctx_omni->ctx_vision, effective_slices);
         } else if (has_img && ctx_omni->version == omni::OmniVersion::O5) {
+            effective_slices = 1;
             vision_set_max_slice_nums(ctx_omni->ctx_vision, 1);
         }
 
@@ -11650,6 +11742,13 @@ static void duplex_encoder_thread_func(omni_context * ctx_omni, common_params * 
 
         packet->failed = ctx_omni->duplex_unit_cb && (packet->audio_embed.empty() ||
                          ((req->decoded_image || req->image_bytes) && packet->vision_embed.empty()));
+        if (ctx_omni->version == omni::OmniVersion::O5 && has_img) {
+            std::lock_guard<std::mutex> lk(ctx_omni->frame_vision_mtx);
+            ctx_omni->frame_vision[req->index] = {(int) packet->vision_embed.size(), effective_slices};
+            while (ctx_omni->frame_vision.size() > 64) {
+                ctx_omni->frame_vision.erase(ctx_omni->frame_vision.begin());
+            }
+        }
         auto t_enc_end = std::chrono::high_resolution_clock::now();
         double enc_wall_ms = std::chrono::duration<double, std::milli>(t_enc_end - t_enc_begin).count();
         duplex_phase::log("encoder id=%d vpm=%.2f apm=%.2f wall=%.2f", req->index, vpm_ms, apm_ms, enc_wall_ms);
@@ -12527,8 +12626,10 @@ static bool fc_next_token(omni_context * ctx_omni, common_params * params,
         }
     }
     if (options.model_count == 0) {
-        ctx_omni->fc_protocol_error =
-            std::string("no model token allowed at ") + what + " (" + ctx_omni->fc_fsm->state_label() + ")";
+        fc_set_protocol_error(ctx_omni, "no_model_token_allowed",
+                              std::string("no model token allowed at ") + what
+                                  + " (" + ctx_omni->fc_fsm->state_label() + ")",
+                              /*model_side=*/false);
         LOG_ERR("O5 FC: %s\n", ctx_omni->fc_protocol_error.c_str());
         return false;
     }
@@ -12551,8 +12652,10 @@ static bool fc_close_spoken_tail(omni_context * ctx_omni, common_params * params
     auto feed_model = [&](omni::fc::Sym symbol) {
         const int32_t id = omni::fc::token_id(ctx_omni->fc_token_ids, symbol);
         if (id < 0) {
-            ctx_omni->fc_protocol_error =
-                std::string("unresolved protocol token: ") + omni::fc::symbol_name(symbol);
+            fc_set_protocol_error(ctx_omni, "unresolved_protocol_token",
+                                  std::string("unresolved protocol token: ")
+                                      + omni::fc::symbol_name(symbol),
+                                  /*model_side=*/false);
             return false;
         }
         if (!eval_tokens(ctx_omni, params, {id}, params->n_batch, &ctx_omni->n_past)) {
@@ -12577,9 +12680,11 @@ static bool fc_close_spoken_tail(omni_context * ctx_omni, common_params * params
             return feed_model(omni::fc::Sym::SpokenSlotEos);
         }
     }
-    ctx_omni->fc_protocol_error =
-        std::string("cannot close the spoken slot at ") + ctx_omni->fc_fsm->state_label()
-        + (turn_eos_sampled ? " (after turn_eos)" : "");
+    fc_set_protocol_error(ctx_omni, "spoken_slot_close_failed",
+                          std::string("cannot close the spoken slot at ")
+                              + ctx_omni->fc_fsm->state_label()
+                              + (turn_eos_sampled ? " (after turn_eos)" : ""),
+                          /*model_side=*/false);
     LOG_ERR("O5 FC: %s\n", ctx_omni->fc_protocol_error.c_str());
     return false;
 }
@@ -13002,6 +13107,9 @@ static bool duplex_decode_non_spoken_o5(omni_context * ctx_omni, common_params *
             return false;
         }
     }
+
+    // publish non-spoken step count for FC per-Unit metrics
+    ctx_omni->fc_last_non_spoken_steps.store(used, std::memory_order_relaxed);
 
     {
         omni::fc::FcOutputEvent ev;
@@ -13971,8 +14079,10 @@ bool stream_prefill(struct omni_context * ctx_omni, std::string aud_fname, std::
                 if (!ok) return;
                 const int32_t id = omni::fc::token_id(ctx_omni->fc_token_ids, sym);
                 if (id < 0) {
-                    ctx_omni->fc_protocol_error =
-                        std::string("unresolved protocol token: ") + omni::fc::symbol_name(sym);
+                    fc_set_protocol_error(ctx_omni, "unresolved_protocol_token",
+                                          std::string("unresolved protocol token: ")
+                                              + omni::fc::symbol_name(sym),
+                                          /*model_side=*/false);
                     LOG_ERR("O5 FC: %s\n", ctx_omni->fc_protocol_error.c_str());
                     ok = false;
                     return;

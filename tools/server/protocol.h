@@ -26,8 +26,15 @@ struct ProtocolMetrics {
     double cost_token2wav_ms = 0.0;
     int n_tokens = 0;
     int n_tts_tokens = 0;
+    // non-spoken slot decode steps of the current FC Unit (< 0 = not reported)
+    int n_non_spoken_steps = -1;
     int vision_slices = 0;
     int vision_tokens = 0;
+    // max_slice_nums the frame's image was actually encoded with (O5)
+    int effective_max_slice_nums = 0;
+    // O5 listen/speak decision of the current unit (only when reported)
+    double p_speak = -1.0;
+    std::string ls_decision;
 
     json to_json() const;
 };
@@ -68,10 +75,19 @@ json make_response_done(const std::string & session_id,
                         const std::string & reason = "turn_end",
                         const ProtocolMetrics & metrics = {});
 
+// Echo the input.append that produced an event: input_id (when present) and
+// unit_index (0-based frame ordinal).
+void add_unit_ref(json & ev, const std::string & input_id, int unit_index);
+
 // session.closed — session ended
 json make_session_closed(const std::string & session_id,
                          const std::string & reason = "client_closed",
                          const std::string & diagnostic_message = "");
+
+// session.closed with a structured diagnostic object (model_protocol_error)
+json make_session_closed_with_diagnostic(const std::string & session_id,
+                                         const std::string & reason,
+                                         const json & diagnostic);
 
 // ============================================================================
 // Upstream message parsers
@@ -91,9 +107,15 @@ struct ParsedSessionInit {
     std::string tts_ref_audio_b64;
 
     std::string system_prompt;
+    bool has_system_prompt = false;
+    std::string instructions;
+    bool has_instructions = false;
 
     // opaque pass-through config (sampling params)
     json config;
+
+    // payload.max_slice_nums: session default for frames that carry none
+    int max_slice_nums = -1;
 
     // ---- O5 FC (Semantic Realtime API v5) ----
     // protocol_version is not parsed: this backend does not branch on the

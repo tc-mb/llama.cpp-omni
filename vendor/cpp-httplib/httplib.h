@@ -4809,12 +4809,26 @@ inline bool write_websocket_frame(Stream &strm, ws::Opcode opcode,
 namespace ws {
 namespace impl {
 
+// Stream::read may return fewer bytes than asked: SocketStream serves reads
+// from its 4096-byte buffer and returns only what is left there. When several
+// frames are queued on the socket, a frame header, extended length or mask key
+// can straddle the end of that buffer, so read until all n bytes are in.
+inline bool read_exact(Stream &strm, char *buf, size_t n) {
+  size_t got = 0;
+  while (got < n) {
+    auto r = strm.read(buf + got, n - got);
+    if (r <= 0) { return false; }
+    got += static_cast<size_t>(r);
+  }
+  return true;
+}
+
 inline bool read_websocket_frame(Stream &strm, Opcode &opcode,
                                  std::string &payload, bool &fin,
                                  bool expect_masked, size_t max_len) {
   // Read first 2 bytes
   uint8_t header[2];
-  if (strm.read(reinterpret_cast<char *>(header), 2) != 2) { return false; }
+  if (!read_exact(strm, reinterpret_cast<char *>(header), 2)) { return false; }
 
   fin = (header[0] & 0x80) != 0;
 
@@ -4838,11 +4852,11 @@ inline bool read_websocket_frame(Stream &strm, Opcode &opcode,
   // Extended payload length
   if (payload_len == 126) {
     uint8_t ext[2];
-    if (strm.read(reinterpret_cast<char *>(ext), 2) != 2) { return false; }
+    if (!read_exact(strm, reinterpret_cast<char *>(ext), 2)) { return false; }
     payload_len = (static_cast<uint64_t>(ext[0]) << 8) | ext[1];
   } else if (payload_len == 127) {
     uint8_t ext[8];
-    if (strm.read(reinterpret_cast<char *>(ext), 8) != 8) { return false; }
+    if (!read_exact(strm, reinterpret_cast<char *>(ext), 8)) { return false; }
     // RFC 6455 Section 5.2: the most significant bit MUST be 0
     if (ext[0] & 0x80) { return false; }
     payload_len = 0;
@@ -4856,7 +4870,7 @@ inline bool read_websocket_frame(Stream &strm, Opcode &opcode,
   // Read mask key if present
   uint8_t mask_key[4] = {0};
   if (masked) {
-    if (strm.read(reinterpret_cast<char *>(mask_key), 4) != 4) { return false; }
+    if (!read_exact(strm, reinterpret_cast<char *>(mask_key), 4)) { return false; }
   }
 
   // Read payload
