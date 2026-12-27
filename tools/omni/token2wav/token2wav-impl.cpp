@@ -1197,6 +1197,34 @@ bool fmCausalConditionalCFM::run_o5_chunk_coreml(const float * mu_bct,
     return true;
 }
 
+#else
+
+bool fmCausalConditionalCFM::run_o5_chunk_coreml(const float * mu_bct,
+                                                 int64_t       T,
+                                                 const float * spk_b80,
+                                                 int           n_timesteps,
+                                                 float         temperature,
+                                                 int64_t       valid_frames,
+                                                 int64_t       prompt_frames,
+                                                 ggml_tensor * att_packed,
+                                                 ggml_tensor * cnn_packed,
+                                                 const float * x_init_bct,
+                                                 std::vector<float> & mel_bct_out, bool paired) const {
+    (void) mu_bct;
+    (void) T;
+    (void) spk_b80;
+    (void) n_timesteps;
+    (void) temperature;
+    (void) valid_frames;
+    (void) prompt_frames;
+    (void) att_packed;
+    (void) cnn_packed;
+    (void) x_init_bct;
+    (void) mel_bct_out;
+    (void) paired;
+    return false;
+}
+
 #endif  // OMNI_HAVE_T2W_DIT_COREML
 
 fmCausalConditionalCFM::~fmCausalConditionalCFM() {
