@@ -1,165 +1,165 @@
 ---
-name: llama-cpp-omni-o5-deploy
-description: 在 Apple Silicon Mac 上部署 llama.cpp-omni 公开版推理引擎并跑通 MiniCPM-o 5.5(o5.5)全栈:下载与校验 GGUF 权重、编译引擎、启动引擎/网关/前端三层服务,以及 FC 模式选择、健康检查与常见问题排错。
+name: llama-cpp-omni-minicpmo-5-5-deploy
+description: Deploy the public llama.cpp-omni inference engine on Apple Silicon Macs and run the full MiniCPM-o 5.5 stack — download and verify GGUF weights, build the engine, start the engine/gateway/frontend layers, choose the FC mode, run health checks and troubleshoot common issues.
 ---
 
-# llama.cpp-omni 公开版部署与运行 MiniCPM-o 5.5
+# llama.cpp-omni public deployment — running MiniCPM-o 5.5
 
-[English](./SKILL_en.md)
+[中文](./SKILL_cn.md) · [Back to README](../README.md)
 
-推理链路三层,**按顺序部署**:
+The inference path has three layers, **deployed in order**:
 
 ```
-浏览器 → o5.5 前端(页面+代理) → 网关/worker(调度) → llama-omni-server(引擎)
+Browser → MiniCPM-o 5.5 frontend (page + proxy) → gateway/worker (scheduling) → llama-omni-server (engine)
 ```
 
-| 层 | 来源 | 默认端口 |
+| Layer | Source | Default port |
 |---|---|---|
-| 引擎 | 本仓库,编译出 `llama-omni-server` | 19095 |
-| 网关+worker | ModelScope web 的 `o5-web-stack`(gateway.py + worker.py) | 8066/8067, 22465 |
-| 前端 | `OpenBMB/MiniCPM-o-Demo` 的 `o5.5` 分支,`app/start.sh` | 9529(可指定) |
+| Engine | This repository, built into `llama-omni-server` | 19095 |
+| Gateway + worker | MiniCPM-o 5.5 web stack (`gateway.py` + `worker.py`, see section 5) | 8066/8067, 22465 |
+| Frontend | `OpenBMB/MiniCPM-o-Demo`, `o5.5` branch, `app/start.sh` | 9529 (configurable) |
 
-约定:示例命令以 `<work>` 为部署工作目录,引擎仓库在本仓库根目录。三层的实际端口可改,但要互相一致。
+Convention: examples use `<work>` as the deployment working directory, with this repository at its root. Ports can be changed, but keep the three layers consistent.
 
-## 1. 前置条件
+## 1. Prerequisites
 
-- Apple Silicon Mac(实测 M5 32GB;模型约 17GB,内存建议 ≥32GB,**同时只能跑一个引擎实例**)。
-- Xcode Command Line Tools、CMake+Ninja、Node.js ≥24。
-- 磁盘 ≥25GB(权重 20.5GB + 构建)。
-- Python 3.12 venv(网关/worker 与前端场景服务共用一个即可)。
+- Apple Silicon Mac (tested on M5 32GB; the Q4_K_M weights are ~20GB, ≥32GB RAM recommended, **one engine instance at a time**).
+- Xcode Command Line Tools, CMake + Ninja, Node.js ≥24.
+- ≥35GB disk (weights + build).
+- A Python 3.12 venv (shared by gateway/worker and the frontend scene service).
 
-版本对齐(部署前核对,以仓库实际声明为准):
+Version alignment (verify before deploying; the repository's own declarations take precedence):
 
-| 组件 | 当前来源 / 版本 |
+| Component | Current source / version |
 |---|---|
-| 引擎 | 本仓库(含 LES 跨帧缓存复用、duplex 语音优先与 KV surgery token 阈值补丁) |
-| 前端 | `MiniCPM-o-Demo` `o5.5` 分支 `37bbb9c`(含 `--disable-fc` 启动项) |
-| 权重 | ModelScope `zerg13/temp`(临时共享仓库,非官方发布页),布局见第 2 节 |
+| Engine | This repository (includes decode expert-cache reuse, duplex speech priority and KV surgery token thresholds) |
+| Frontend | `MiniCPM-o-Demo` `o5.5` branch `37bbb9c` (includes the `--disable-fc` startup option) |
+| Weights | MiniCPM-o 5.5 GGUF release (ModelScope / HuggingFace), layout in section 2 |
 
-## 2. 权重:下载、校验与目录布局
+## 2. Weights: download, verify and layout
 
-从 ModelScope `zerg13/temp` 下载(需要读令牌,匿名 404;该仓库是临时共享目录而非官方发布页,正式发布后请改用官方源),按下述布局放到 `<work>/models/`。**目录名必须是 `token2wav-gguf/`**;`prompt_cache.gguf` 必须用 `mac-m5/` 下的 5-step 版(`o5/` 下同名文件是 10-step,会报 `incompatible prompt cache for 5 DiT steps`):
+Download the MiniCPM-o 5.5 GGUF weights from the official ModelScope / HuggingFace release page into `<work>/models/` with the layout below. **The directory must be named `token2wav-gguf/`**; `prompt_cache.gguf` must match the 5-step DiT configuration (a 10-step cache fails with `incompatible prompt cache for 5 DiT steps`):
 
 ```
 <work>/models/
-├── MiniCPM-o-5-Q3mix-p45-LES.gguf      # 单文件 LES(内嵌专家),约 17GB
-├── audio/MiniCPM-o-5-audio-F16.gguf
-├── vision/MiniCPM-o-5-vision-F16.gguf
-├── tts/MiniCPM-o-5-tts-F16.gguf
-├── tts/MiniCPM-o-5-projector-F16.gguf
+├── MiniCPM-o-5_5-Q4_K_M.gguf           # LLM weights (~20GB; Q8_0 / BF16 also available)
+├── audio/MiniCPM-o-5_5-audio-F16.gguf
+├── vision/MiniCPM-o-5_5-vision-F16.gguf
+├── tts/MiniCPM-o-5_5-tts-F16.gguf
+├── tts/MiniCPM-o-5_5-projector-F16.gguf
 └── token2wav-gguf/
     ├── encoder.gguf
     ├── flow_matching.gguf
     ├── flow_extra.gguf
     ├── causal_hift.gguf
-    └── prompt_cache.gguf               # 5-step defvoice 音色缓存
+    └── prompt_cache.gguf               # 5-step default voice cache
 ```
 
-视觉直接用 GGUF + Metal;ModelScope 的 CoreML/ANE 包在本机实测更慢且 ANE 编译失败,不必使用。
+Use GGUF + Metal for vision. The CoreML/ANE packages on ModelScope measured slower on this machine and ANE compilation fails — not needed.
 
-关键校验值(与 ModelScope 一致):5-step `prompt_cache.gguf` SHA-256 前缀 `419aeed1`(211,612,928 字节);若拿到的是 `3f45ea08` 开头(207,434,976 字节)说明用了旧 5-step 文件,音色不同但能跑;`o5/` 下的 10-step 版(约 1088MiB)会直接初始化失败。
+Use the 5-step `prompt_cache.gguf` that matches the 5-step DiT model. A 10-step cache fails at initialization with `incompatible prompt cache for 5 DiT steps`.
 
-## 3. 编译引擎
+## 3. Build the engine
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build          # 产物: build/bin/llama-omni-server, libomni.dylib 等
+cmake --build build          # artifacts: build/bin/llama-omni-server, libomni.dylib, ...
 ```
 
-## 4. 启动引擎(19095)
+## 4. Start the engine (19095)
 
 ```bash
-./build/bin/llama-omni-server -m <work>/models/MiniCPM-o-5-Q3mix-p45-LES.gguf \
+./build/bin/llama-omni-server -m <work>/models/MiniCPM-o-5_5-Q4_K_M.gguf \
   --moe-slot-bank 256 --moe-decode-window 48 -ngl 99 -c 16384 -b 2048 -ub 512 \
   -t 4 --seed 123 --host 127.0.0.1 --port 19095
 ```
 
-关键环境变量(实测调优,缺一会影响流畅度):
+Key environment variables (measured tuning; missing any of them hurts fluency):
 
-| 变量 | 值 | 作用 |
+| Variable | Value | Purpose |
 |---|---|---|
-| `OMNI_TTS_RETRY_FIRST` | 1 | 首音优化:首个语音单元 token 不足时在第二单元边界提前开窗,首音 2.1s→0.9s,**勿关** |
-| `LLAMA_MOE_KEEP_DECODE` | 1 | LES 解码专家跨帧缓存复用(命中率 77%→93%) |
-| `LLAMA_MOE_LOOKAHEAD_PREFETCH` / `LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH` | 1 / 8 | 专家跨层预测预取(深度变量名带 `_PREFETCH_`) |
-| `LLAMA_MOE_IO_THREADS` | 8 | 专家读取线程 |
-| `LLAMA_MOE_F_NOCACHE` | 0 | 配合缓存复用 |
-| `OMNI_O5_WINDOW_MODE` | capacity | 滑窗模式;需要按 token 阈值触发时设 `kv_surgery` 并配合下面两个变量(跨会话残留已修复) |
-| `OMNI_O5_CONTEXT_MAX_TOKENS` / `OMNI_O5_CONTEXT_LOW_TOKENS` | 均默认 0(= 用 unit 计数) | `kv_surgery` 的 token 触发阈值:存活 KV cells 超过 MAX 时触发滑动并降到 LOW,按 `n_ctx` 留足余量 |
-| `OMNI_O5_EAGER_PCM` | 1 | 整秒 PCM 提前发送 |
-| `OMNI_O5_AUDIO_GRACE_MS` | 120 | 音频宽限期 |
-| `OMNI_O5_REQUIRE_PROMPT_CACHE` | 1 | 强制使用 5-step 音色缓存 |
+| `OMNI_TTS_RETRY_FIRST` | 1 | First-voice optimization: flush a short first window at the second unit boundary; first voice 2.1s→0.9s, **do not disable** |
+| `LLAMA_MOE_KEEP_DECODE` | 1 | Decode-expert cross-frame cache reuse (hit rate 77%→93%) |
+| `LLAMA_MOE_LOOKAHEAD_PREFETCH` / `LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH` | 1 / 8 | Cross-layer expert prediction and prefetch (the depth variable keeps `_PREFETCH_` in its name) |
+| `LLAMA_MOE_IO_THREADS` | 8 | Expert read threads |
+| `LLAMA_MOE_F_NOCACHE` | 0 | Pairs with the cache reuse above |
+| `OMNI_O5_WINDOW_MODE` | capacity | Sliding-window mode; set `kv_surgery` with the two variables below for token-threshold triggering (the cross-session residue is fixed) |
+| `OMNI_O5_CONTEXT_MAX_TOKENS` / `OMNI_O5_CONTEXT_LOW_TOKENS` | both default 0 (= unit-count trigger) | Token thresholds for `kv_surgery`: slide when live KV cells exceed MAX and drop down to LOW; leave room in `n_ctx` |
+| `OMNI_O5_EAGER_PCM` | 1 | Send full-second PCM early |
+| `OMNI_O5_AUDIO_GRACE_MS` | 120 | Audio grace period |
+| `OMNI_O5_REQUIRE_PROMPT_CACHE` | 1 | Require the 5-step voice cache |
 
-服务起来后**必须显式发一次 omni_init**,否则引擎不会创建推理上下文(模型加载约 1-2 分钟,返回 `"success": true`):
+Once the server is up you **must POST omni_init once** — the engine does not create its inference context otherwise (model loading takes 1-2 minutes; the call returns `"success": true`):
 
 ```bash
 curl -fsS --max-time 300 -H 'Content-Type: application/json' \
   -d '{"media_type":2,"duplex_mode":true,"use_tts":true,"fc_mode":false,"vision_backend":"metal","vision_coreml_model_path":"","output_dir":"<work>/output"}' \
   http://127.0.0.1:19095/v1/stream/omni_init
-# 成功标志: 日志出现 "=== omni_init success"
+# success marker: "=== omni_init success" in the log
 ```
 
-## 5. 启动网关/worker(8066/8067 + 22465)
+## 5. Start the gateway/worker (8066/8067 + 22465)
 
-用 ModelScope web 的 `o5-web-stack`(Python 3.12 venv):
+Use the MiniCPM-o 5.5 web stack (`gateway.py` + `worker.py`, Python 3.12 venv):
 
 ```bash
-export O5_DEMO_CONFIG_PATH=<o5-web-stack>/config.json
+export O5_DEMO_CONFIG_PATH=<web-stack>/config.json
 python gateway.py --host 127.0.0.1 --port 8066 --internal-host 127.0.0.1 --internal-port 8067 --http &
 python worker.py  --host 127.0.0.1 --port 22465 --backend-server-url http://127.0.0.1:19095 &
 ```
 
-然后把 worker 注册到网关内部口。注册要点:
+Then register the worker with the gateway's internal port. Registration essentials:
 
-- **`model_id` 用 `MiniCPM-o-5.5`**——前端写死这个模型名,网关目录里的名字必须一致,否则 WS 被拒。
-- **`capabilities` 显式声明**(本机无 FC 时不含 `omni_fc`),前端据此隐藏工具场景;能跑 FC 的设备加上 `omni_fc` 即可,前端零改动。
+- **Use `MiniCPM-o-5.5` as the `model_id`** — the frontend hard-codes this model name; the gateway catalog must match or the WS is rejected.
+- **Declare `capabilities` explicitly** (no `omni_fc` on machines that cannot run FC); the frontend hides tool scenes accordingly. FC-capable deployments just add `omni_fc` — no frontend change needed.
 
 ```bash
-# 注册示例(worker 起在 127.0.0.1:22465,引擎 19095)
+# registration example (worker on 127.0.0.1:22465, engine on 19095)
 curl -fsS -X PUT -H 'Content-Type: application/json' -d '{
-  "endpoint":"127.0.0.1:22465","gpu_group":"m5-metal",
+  "endpoint":"127.0.0.1:22465","gpu_group":"metal",
   "labels":{"model":"MiniCPM-o-5.5","runtime":"cpp"},
   "model_id":"MiniCPM-o-5.5",
-  "model_info":{"model_id":"MiniCPM-o-5.5","runtime":"cpp","precision":"q3mix-p45"},
+  "model_info":{"model_id":"MiniCPM-o-5.5","runtime":"cpp","precision":"Q4_K_M"},
   "capabilities":["chat","streaming","half_duplex_audio","audio_duplex","omni_duplex"]
-}' http://127.0.0.1:8067/internal/workers/<worker名>
+}' http://127.0.0.1:8067/internal/workers/<worker-name>
 ```
 
-worker 是单会话:同一时刻只服务一路通话;浏览器标签页不关会一直占用。
+The worker is single-session: it serves one call at a time; an open browser tab keeps it occupied.
 
-## 6. 启动前端(o5.5,FC 选择在这里)
+## 6. Start the frontend (MiniCPM-o 5.5; the FC choice lives here)
 
 ```bash
 git clone -b o5.5 https://github.com/OpenBMB/MiniCPM-o-Demo.git
 cd MiniCPM-o-Demo/app
-bash scripts/prepare-gallery.sh        # 场景服务依赖(建 .venv)
+bash scripts/prepare-gallery.sh        # scene-service deps (creates .venv)
 cd playground && npm ci && cd ..
-./start.sh local 9529 ws://127.0.0.1:8066/v1/realtime            # 完整模式
-./start.sh local 9529 ws://127.0.0.1:8066/v1/realtime --disable-fc   # 无 FC 模式
+./start.sh local 9529 ws://127.0.0.1:8066/v1/realtime              # full mode
+./start.sh local 9529 ws://127.0.0.1:8066/v1/realtime --disable-fc  # no-FC mode
 ```
 
-- `--disable-fc` 是**命令行参数**(构建时注入 `VITE_PLAYGROUND_ALLOW_FC=0`):工具开关和 Gallery 的 FC 场景不显示,只保留自然对话/视频双工。
-- **本机 Mac 必须用 `--disable-fc`**:FC 会话每秒计算约 1.25s,超实时预算 25%,语音必卡;普通 duplex 路径约 0.8s/秒,流畅。
-- 不传网关地址时可在页面"连接设置"里填;传了则页面代理到该网关(页面可以 https,网关是 ws 也行)。
-- 启动器会自动:选端口(占用时递增)、起场景服务(默认 10032)、`vite build`、`vite preview`。
+- `--disable-fc` is a **command-line option** (injected at build time as `VITE_PLAYGROUND_ALLOW_FC=0`): the tools toggle and the FC gallery scenes are hidden; only natural conversation / video duplex remain.
+- **On this Mac you must use `--disable-fc`**: an FC session needs ~1.25s of compute per second — 25% over the realtime budget, speech stutters; the plain duplex path costs ~0.8s/s and stays smooth.
+- Without a gateway URL, fill it in the page's connection settings; with one, the page proxies to that gateway (the page can be https even if the gateway is ws).
+- The launcher handles: port selection (increments when busy), the scene service (default 10032), `vite build`, `vite preview`.
 
-## 7. 验证
+## 7. Verification
 
 ```bash
 curl -s http://127.0.0.1:19095/health    # {"engine":"comni","status":"ok"}
 curl -s http://127.0.0.1:22465/health   # "worker_status":"idle"
 curl -s http://127.0.0.1:8066/v1/models # id=MiniCPM-o-5.5, capabilities.request_types
-curl -s http://127.0.0.1:9529/          # 页面可打开
+curl -s http://127.0.0.1:9529/          # page loads
 ```
 
-浏览器打开前端,开始对话后引擎日志应显示 `create_session_octx: ... duplex=1, fc=0`;模型回复带音频(`response.output.delta` kind=audio)。
+After starting a conversation in the browser, the engine log should show `create_session_octx: ... duplex=1, fc=0`; model replies carry audio (`response.output.delta` kind=audio).
 
-## 8. 常见问题
+## 8. Troubleshooting
 
-| 现象 | 原因与处理 |
+| Symptom | Cause and fix |
 |---|---|
-| `incompatible prompt cache for 5 DiT steps` | 用了 `o5/` 下的 10-step 缓存;换 `mac-m5/` 的 5-step 版 |
-| 前端报"当前只支持 MiniCPM-o-5.5" | 网关注册的 `model_id` 不是 `MiniCPM-o-5.5`;改注册(第 5 节) |
-| 语音卡顿 | ①会话是否走了 FC(引擎日志 `fc=1`→用 `--disable-fc` 前端)②引擎环境变量缺项(第 4 节)③prompt cache 是否 5-step |
-| 新会话一直排队 | worker 被占用:`curl :22465/health` 看 `duplex_active`;让占用方关页,或重启网关栈 |
-| `ps eww` 看不到引擎环境变量 | macOS 会截断显示;以启动脚本/plist 为准 |
-| 内存不够起第二个引擎 | 32GB 只能跑一个引擎实例 |
+| `incompatible prompt cache for 5 DiT steps` | 10-step cache; use the 5-step version (section 2) |
+| Frontend: "当前只支持 MiniCPM-o-5.5" (only MiniCPM-o-5.5 supported) | The gateway's registered `model_id` is not `MiniCPM-o-5.5`; fix the registration (section 5) |
+| Speech stutters | ① Is the session on FC? (engine log `fc=1` → use the `--disable-fc` frontend) ② Missing engine env vars (section 4) ③ Is the prompt cache 5-step? |
+| New sessions queue forever | Worker occupied: `curl :22465/health` shows `duplex_active`; have the occupant close the tab, or restart the gateway stack |
+| Engine env vars invisible in `ps eww` | macOS truncates the display; trust the launch script/plist |
+| Not enough memory for a second engine | A 32GB machine runs one engine instance |
