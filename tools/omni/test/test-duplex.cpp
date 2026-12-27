@@ -128,7 +128,7 @@ static int duplex_drain_llm_to_end_of_turn(struct omni_context * ctx_omni,
 
         if (!ok) {
             fprintf(stderr, "[错误] drain decode %d failed\n", i + 1);
-            break;
+            return -1;
         }
 
         drained++;
@@ -150,8 +150,9 @@ static int duplex_drain_llm_to_end_of_turn(struct omni_context * ctx_omni,
         }
     }
 
-    if (!reached_end && !g_is_interrupted) {
-        fprintf(stderr, "[警告] drain reached max decode chunks before end-of-turn\n");
+    if (!reached_end) {
+        fprintf(stderr, "[错误] drain stopped before end-of-turn\n");
+        return -1;
     }
     return drained;
 }
@@ -172,7 +173,7 @@ static TestModelPaths resolve_model_paths(const std::string & llm_path) {
 
 static int g_slice_nums = -1;
 
-static void duplex_test_case(struct omni_context * ctx_omni,
+static bool duplex_test_case(struct omni_context * ctx_omni,
                              const std::string & data_path_prefix,
                              int cnt,
                              int stream_interval_ms,
@@ -191,13 +192,13 @@ static void duplex_test_case(struct omni_context * ctx_omni,
         frames[il].max_slice_nums = g_slice_nums;
         if (!file_exists(frames[il].aud_fname)) {
             fprintf(stderr, "[错误] 音频不存在: %s\n", frames[il].aud_fname.c_str());
-            return;
+            return false;
         }
         if (pcm_push) {
             std::vector<float> pcm;
             if (!omni_decode_audio_file_to_pcm(frames[il].aud_fname.c_str(), pcm) || pcm.empty()) {
                 fprintf(stderr, "PCM decode failed: %s\n", frames[il].aud_fname.c_str());
-                return;
+                return false;
             }
             frames[il].pcm = std::make_shared<std::vector<float>>(std::move(pcm));
             frames[il].aud_fname.clear();
@@ -206,7 +207,7 @@ static void duplex_test_case(struct omni_context * ctx_omni,
 
     if (!omni_duplex_session_begin(ctx_omni, /*voice_audio=*/"", /*debug_dir=*/"./")) {
         fprintf(stderr, "[错误] omni_duplex_session_begin failed\n");
-        return;
+        return false;
     }
 
     auto total_t0 = std::chrono::high_resolution_clock::now();
@@ -237,6 +238,10 @@ static void duplex_test_case(struct omni_context * ctx_omni,
             fprintf(stderr, "[错误] frame %d 处理失败/超时\n", il + 1);
             break;
         }
+        if (r.user_seq != il + 1) {
+            fprintf(stderr, "[错误] expected sequence %d, got %lld\n", il + 1, (long long) r.user_seq);
+            break;
+        }
         (r.is_speak ? speak : listen)++;
         sum_decode  += r.ms_decode;
         sum_e2e     += r.ms_total;
@@ -261,10 +266,15 @@ static void duplex_test_case(struct omni_context * ctx_omni,
 
     if (producer.joinable()) producer.join();
 
+    if (completed != cnt || g_is_interrupted) {
+        omni_duplex_session_end(ctx_omni);
+        return false;
+    }
     int drain_completed = duplex_drain_llm_to_end_of_turn(ctx_omni, "./", 8,
                                                           speak, listen, sum_decode);
     omni_duplex_session_end(ctx_omni);
-    if (completed == cnt && cnt > 0 && ctx_omni->version == omni::OmniVersion::O5) {
+    if (drain_completed < 0) return false;
+    if (ctx_omni->version == omni::OmniVersion::O5) {
         GGML_ASSERT(llama_get_logits_ith(ctx_omni->ctx_llama, -1) != nullptr);
     }
 
@@ -289,6 +299,7 @@ static void duplex_test_case(struct omni_context * ctx_omni,
            speak ? speak_sum_e2e     / speak : 0);
     printf("    Listen chunks (n=%d)\n", listen);
     printf("    speak %d | listen %d\n", speak, listen);
+    return true;
 }
 
 
@@ -304,6 +315,8 @@ static void show_usage(const char * prog_name) {
         "  --audio <path>      覆盖 audio 模型路径\n"
         "  --tts <path>        覆盖 TTS 模型路径\n"
         "  --projector <path>  覆盖 projector 模型路径\n"
+        "  --t2w-dir <path>    Token2Wav GGUF 和 prompt_cache.gguf 所在目录\n"
+        "  --t2w-steps <5|10>  与 prompt cache 配套的推理步数\n"
         "  --ref-audio <path>  参考音频路径 (默认: tools/omni/assets/default_ref_audio/default_ref_audio.wav)\n"
         "  -c, --ctx-size <n>  上下文大小 (默认: 4096)\n"
         "  -ngl <n>            GPU 层数 (默认: 99)\n"
@@ -342,6 +355,8 @@ int main(int argc, char ** argv) {
     std::string audio_path_override;
     std::string tts_path_override;
     std::string projector_path_override;
+    std::string t2w_dir;
+    int t2w_steps = 0;
     std::string ref_audio_path = "tools/omni/assets/default_ref_audio/default_ref_audio.wav";
     std::string output_dir = "./tools/omni/output";
     std::string vision_backend = "metal";  // 'metal' or 'coreml'
@@ -379,6 +394,15 @@ int main(int argc, char ** argv) {
         else if (arg == "--audio" && i + 1 < argc) { audio_path_override = argv[++i]; }
         else if (arg == "--tts" && i + 1 < argc) { tts_path_override = argv[++i]; }
         else if (arg == "--projector" && i + 1 < argc) { projector_path_override = argv[++i]; }
+        else if (arg == "--t2w-dir" && i + 1 < argc) { t2w_dir = argv[++i]; }
+        else if (arg == "--t2w-steps" && i + 1 < argc) {
+            const std::string steps = argv[++i];
+            if (steps != "5" && steps != "10") {
+                fprintf(stderr, "Error: --t2w-steps must be 5 or 10\n");
+                return 1;
+            }
+            t2w_steps = std::atoi(steps.c_str());
+        }
         else if (arg == "--ref-audio" && i + 1 < argc) { ref_audio_path = argv[++i]; }
         else if ((arg == "-c" || arg == "--ctx-size") && i + 1 < argc) { n_ctx = std::atoi(argv[++i]); }
         else if (arg == "-ngl" && i + 1 < argc) { n_gpu_layers = std::atoi(argv[++i]); }
@@ -428,6 +452,10 @@ int main(int argc, char ** argv) {
         }
     }
 
+    if (run_test && test_count <= 0) {
+        fprintf(stderr, "Error: --test requires a positive chunk count\n");
+        return 1;
+    }
     if (llm_path.empty()) {
         fprintf(stderr, "Error: -m <llm_model_path> is required\n\n");
         show_usage(argv[0]);
@@ -464,9 +492,17 @@ int main(int argc, char ** argv) {
 
     if (!file_exists(paths.llm))   { fprintf(stderr, "Error: LLM not found\n");   return 1; }
     if (!file_exists(paths.audio)) { fprintf(stderr, "Error: Audio not found\n"); return 1; }
+    if (media_type == 2 && !file_exists(paths.vision)) {
+        fprintf(stderr, "Error: Vision model not found: %s\n", paths.vision.c_str());
+        return 1;
+    }
     if (use_tts && !file_exists(paths.tts)) {
-        fprintf(stderr, "Warning: TTS not found, disabling TTS\n");
-        use_tts = false;
+        fprintf(stderr, "Error: TTS not found: %s (use --no-tts for text only)\n", paths.tts.c_str());
+        return 1;
+    }
+    if (use_tts && !projector_path_override.empty() && !file_exists(paths.projector)) {
+        fprintf(stderr, "Error: Projector not found: %s\n", paths.projector.c_str());
+        return 1;
     }
 
 
@@ -475,6 +511,7 @@ int main(int argc, char ** argv) {
     params.vpm_model = paths.vision;
     params.apm_model = paths.audio;
     params.tts_model = paths.tts;
+    params.projector_model = projector_path_override;
     params.n_ctx = n_ctx;
     params.n_gpu_layers = n_gpu_layers;
     if (moe_slot_bank > 0) {
@@ -525,7 +562,8 @@ int main(int argc, char ** argv) {
                               /*tts_gpu_layers=*/-1, /*token2wav_device=*/token2wav_device,
                               /*duplex_mode=*/true,
                               /*existing_model=*/nullptr, /*existing_ctx=*/nullptr,
-                              /*base_output_dir=*/output_dir);
+                              /*base_output_dir=*/output_dir, omni::OmniVersion::Auto,
+                              /*fc_mode=*/false, t2w_dir, t2w_steps);
     if (ctx_omni == nullptr) {
         fprintf(stderr, "Error: Failed to initialize omni context\n");
         return 1;
@@ -543,17 +581,17 @@ int main(int argc, char ** argv) {
     if (max_speak_tokens >= 2) ctx_omni->max_new_speak_tokens_per_chunk = max_speak_tokens;
 
     const std::string default_prefix = "tools/omni/assets/test_case/audio_test_case/audio_test_case_";
-    duplex_test_case(ctx_omni,
-                     run_test ? test_prefix : default_prefix,
-                     run_test ? test_count  : 2,
-                     stream_interval_ms,
-                     g_pcm_push);
+    bool ok = duplex_test_case(ctx_omni, run_test ? test_prefix : default_prefix,
+                               run_test ? test_count : 2, stream_interval_ms, g_pcm_push);
 
 
-    omni_duplex_drain_tts_audio(ctx_omni);
+    if (ok && !omni_duplex_drain_tts_audio(ctx_omni)) {
+        fprintf(stderr, "Error: timed out draining TTS audio\n");
+        ok = false;
+    }
     llama_perf_context_print(ctx_omni->ctx_llama);
     omni_free(ctx_omni);
 
-    printf("\n=== Duplex test finished ===\n");
-    return 0;
+    printf("\n=== Duplex test %s ===\n", ok ? "finished" : "failed");
+    return ok ? 0 : 1;
 }

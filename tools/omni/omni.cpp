@@ -6389,11 +6389,17 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
                             version_request != omni::OmniVersion::Auto ? "forced" : "detected");
         
         // Load Projector Semantic from GGUF file
-        std::string projector_path = omni_resolve_model_file(tts_bin_dir, "MiniCPM-o-4_5-projector-F16.gguf", /*want_projector=*/true);
+        const std::string projector_path = params->projector_model.empty()
+            ? omni_resolve_model_file(tts_bin_dir, "MiniCPM-o-4_5-projector-F16.gguf", /*want_projector=*/true)
+            : params->projector_model;
         print_with_timestamp("Projector: loading from %s\n", projector_path.c_str());
         if (projector_init(ctx_omni->projector, projector_path, true)) {
             print_with_timestamp("Projector: loaded successfully\n");
             omni_mem_mark("after tts_init+projector");
+        } else if (!params->projector_model.empty()) {
+            LOG_ERR("Projector: failed to load requested model '%s'\n", projector_path.c_str());
+            omni_free(ctx_omni);
+            return nullptr;
         } else {
             print_with_timestamp("Projector: failed to load, will use fallback implementation\n");
         }

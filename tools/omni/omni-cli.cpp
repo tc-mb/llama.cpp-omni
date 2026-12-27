@@ -426,6 +426,7 @@ int main(int argc, char ** argv) {
     params.vpm_model = paths.vision;
     params.apm_model = paths.audio;
     params.tts_model = paths.tts;
+    params.projector_model = projector_path_override;
     // 只有显式选择 coreml 后端时才设置 CoreML 模型路径
     if (vision_backend == "coreml") {
         if (vision_coreml_model_path.empty()) {
@@ -461,12 +462,6 @@ int main(int argc, char ** argv) {
     if (moe_prefill_resident > 0) params.moe_prefill_resident = moe_prefill_resident;
     if (n_ubatch > 0)      params.n_ubatch    = n_ubatch;
     
-    // Projector 路径需要通过 tts_bin_dir 传递
-    // omni.cpp 中 projector 路径计算: gguf_root_dir + "/projector.gguf"
-    // 其中 gguf_root_dir = tts_bin_dir 的父目录
-    // 但我们的结构是 projector 在 tts/ 目录下
-    // 所以需要修改 omni.cpp 或者创建符号链接
-    // 这里暂时使用 tts 目录作为 tts_bin_dir
     std::string tts_bin_dir = get_parent_dir(paths.tts);
     
     common_init();
