@@ -155,6 +155,12 @@ struct O5WindowConfig {
     int text_sink                   = 512;
     int text_sliding_window         = 512;
     int kv_surgery_batch_units      = 1;
+    // Token-threshold trigger for kv_surgery (aligned with the showcase build):
+    // slide when live KV cells exceed context_max_tokens, drop units down to
+    // context_low_tokens. When context_max_tokens == 0 the unit-count trigger
+    // (context_max_units + kv_surgery_batch_units) is used instead.
+    int context_max_tokens          = 0;
+    int context_low_tokens          = 0;
 };
 
 struct O5WindowUnit {

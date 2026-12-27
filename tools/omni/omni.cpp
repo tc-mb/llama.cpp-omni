@@ -1266,15 +1266,35 @@ bool omni_o5_window_configure(struct omni_context * c, const O5WindowConfig & cf
             use.mode = O5WindowMode::CAPACITY;
         }
     }
-    c->o5_window.cfg = use;
-    char detail[160] = "";
+    char detail[224] = "";
     switch (use.mode) {
         case O5WindowMode::BASIC:
             snprintf(detail, sizeof(detail), " high=%d low=%d", use.basic_window_high_tokens, use.basic_window_low_tokens);
             break;
         case O5WindowMode::KV_SURGERY:
-            snprintf(detail, sizeof(detail), " max_units=%d sink=%d window=%d batch=%d", use.context_max_units,
-                     use.text_sink, use.text_sliding_window, use.kv_surgery_batch_units);
+            if (use.context_max_tokens < 0) {
+                LOG_WRN("o5 window: invalid context_max_tokens=%d, using unit thresholds\n", use.context_max_tokens);
+                use.context_max_tokens = 0;
+            }
+            if (use.context_low_tokens < 0 ||
+                (use.context_low_tokens > 0 && use.context_low_tokens >= use.context_max_tokens)) {
+                LOG_WRN("o5 window: ignoring context_low_tokens=%d with context_max_tokens=%d\n",
+                        use.context_low_tokens, use.context_max_tokens);
+                use.context_low_tokens = 0;
+            }
+            if (use.context_max_tokens > 0) {
+                if (use.context_low_tokens == 0) use.context_low_tokens = use.context_max_tokens;
+                if (use.context_max_tokens >= c->n_ctx_llm - 2048) {
+                    LOG_WRN("o5 window: context_max_tokens=%d leaves too little room in n_ctx=%d, capacity sliding "
+                            "may run first. Reserve 2048 cells plus the largest unit\n",
+                            use.context_max_tokens, c->n_ctx_llm);
+                }
+                snprintf(detail, sizeof(detail), " max_tokens=%d low_tokens=%d sink=%d window=%d (max_units and batch ignored)",
+                         use.context_max_tokens, use.context_low_tokens, use.text_sink, use.text_sliding_window);
+            } else {
+                snprintf(detail, sizeof(detail), " max_units=%d sink=%d window=%d batch=%d", use.context_max_units,
+                         use.text_sink, use.text_sliding_window, use.kv_surgery_batch_units);
+            }
             break;
         case O5WindowMode::CONTEXT:
             snprintf(detail, sizeof(detail), " max_units=%d previous_max=%d", use.context_max_units,
@@ -1283,6 +1303,7 @@ bool omni_o5_window_configure(struct omni_context * c, const O5WindowConfig & cf
         default:
             break;
     }
+    c->o5_window.cfg = use;
     print_with_timestamp("[o5-window] mode=%s%s\n", o5_window_mode_name(use.mode), detail);
     return use.mode == cfg.mode;
 }
@@ -1498,18 +1519,24 @@ static void o5_window_kv_surgery(omni_context * c) {
     auto & w = c->o5_window;
     const int max_units = std::max(0, w.cfg.context_max_units);
     const int batch     = std::max(1, w.cfg.kv_surgery_batch_units);
-    if ((int) w.units.size() < max_units + batch) return;
+    const int max_tokens = w.cfg.context_max_tokens;
+    const int low_tokens = w.cfg.context_low_tokens;
+    const bool by_tokens = max_tokens > 0;
+    if (!by_tokens && (int) w.units.size() < max_units + batch) return;
     if (!o5_window_layout_ready(c)) return;
     const auto t0 = std::chrono::steady_clock::now();
     const int cells0 = o5_window_live_cells(c);
+    if (by_tokens && cells0 <= max_tokens) return;
     const size_t units0 = w.units.size();
     const int n_past0 = c->n_past;
     std::vector<O5Piece> prev;
     if (w.prev_len > 0) prev.push_back({ w.prefix_end, w.prefix_end + w.prev_len });
     const O5Piece suffix = { w.prefix_end + w.prev_len, w.prefix_end + w.prev_len + w.suffix_len };
     int dropped = 0, reused = 0, reused_tokens = 0;
-    while ((int) w.units.size() > max_units && w.units.size() > 1) {
+    int cells = cells0;
+    while (w.units.size() > 1 && (by_tokens ? cells > low_tokens : (int) w.units.size() > max_units)) {
         O5WindowUnit & u = w.units.front();
+        cells -= u.cells;
         const int gen_len   = (int) u.gen_tokens.size();
         const int gen_start = u.gen_p0;
         if (gen_len > 0 && u.gen_p0 < 0) {
@@ -4258,6 +4285,10 @@ void sliding_window_reset(struct omni_context * ctx_omni) {
     ctx_omni->o5_window.prev_tokens.clear();
     ctx_omni->o5_window.has_previous = false;
     ctx_omni->o5_window.suffix_len = 0;
+    ctx_omni->o5_window.prefix_end = -1;
+    ctx_omni->o5_window.suffix_text.clear();
+    ctx_omni->o5_window.events = 0;
+    ctx_omni->o5_window.dropped_units = 0;
 
     ctx_omni->sliding_event_count = 0;
     ctx_omni->total_dropped_tokens = 0;
@@ -14171,6 +14202,8 @@ bool stream_prefill(struct omni_context * ctx_omni, std::string aud_fname, std::
             wc.text_sink                   = env_int("OMNI_O5_TEXT_SINK", wc.text_sink);
             wc.text_sliding_window         = env_int("OMNI_O5_TEXT_WINDOW", wc.text_sliding_window);
             wc.kv_surgery_batch_units      = env_int("OMNI_O5_BATCH_UNITS", wc.kv_surgery_batch_units);
+            wc.context_max_tokens          = env_int("OMNI_O5_CONTEXT_MAX_TOKENS", wc.context_max_tokens);
+            wc.context_low_tokens          = env_int("OMNI_O5_CONTEXT_LOW_TOKENS", wc.context_low_tokens);
             omni_o5_window_configure(ctx_omni, wc);
         }
 
