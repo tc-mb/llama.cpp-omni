@@ -1458,13 +1458,20 @@ void ggml_cann_im2col(ggml_backend_cann_context & ctx, ggml_tensor * dst) {
 
     GGML_TENSOR_BINARY_OP_LOCALS;
 
-    // aclnnIm2col only works on 2D. set s1, p1, d1 to 1 to perform 2D
-    // im2col and do post-processing to restore it to 1D.
-    const bool    is_2D = ((const int32_t *) (dst->op_params))[6] == 1;
+    // aclnnIm2col takes a 2D input. For 1D, the kernel covers the entire
+    // channel axis (H), so no vertical padding gives exactly one output row.
+    const bool is_2D = ggml_get_op_params_i32(dst, 6) == 1;
+#ifdef ASCEND_950PR
+    // With a single signal, permuting this row directly gives GGML's layout.
+    // Batched 1D inputs still need the channel-to-batch rearrangement below.
+    const bool direct_output = is_2D || (ne12 == 1 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
+#else
+    const bool direct_output = is_2D;
+#endif
     const int32_t s0    = ((const int32_t *) (dst->op_params))[0];
     const int32_t s1    = is_2D ? ((const int32_t *) (dst->op_params))[1] : 1;
     const int32_t p0    = ((const int32_t *) (dst->op_params))[2];
-    const int32_t p1    = is_2D ? ((const int32_t *) (dst->op_params))[3] : 1;
+    const int32_t p1    = is_2D ? ((const int32_t *) (dst->op_params))[3] : (direct_output ? 0 : 1);
     const int32_t d0    = ((const int32_t *) (dst->op_params))[4];
     const int32_t d1    = is_2D ? ((const int32_t *) (dst->op_params))[5] : 1;
 
@@ -1477,8 +1484,8 @@ void ggml_cann_im2col(ggml_backend_cann_context & ctx, ggml_tensor * dst) {
     const int64_t OH = is_2D ? ne2 : 1;
     const int64_t OW = ne1;
 
-    // memory allocated increased to 3x when is_2D == false
-    const int64_t n_bytes_factor = is_2D ? 1 : 3;
+    // The padded 1D path extracts the middle of three rows.
+    const int64_t n_bytes_factor = direct_output ? 1 : 3;
 
     // im2col: [N,C,H,W] -> [N, IC * KH * KW, OW * OH * n_bytes_factor]
     acl_tensor_ptr acl_src1        = ggml_cann_create_tensor(src1);
@@ -1531,7 +1538,7 @@ void ggml_cann_im2col(ggml_backend_cann_context & ctx, ggml_tensor * dst) {
     }
 
     // post-processing
-    if (is_2D) {
+    if (direct_output) {
         ggml_cann_im2col_2d_post_process(ctx, dst, src1, tmp_cast_tensor.get(), tmp_im2col_tensor.get());
     } else {
         std::vector<int64_t> im2col_op_params = { KH, KW, IW, IC, N, OH, OW, s0, p0, d0, n_bytes_factor };

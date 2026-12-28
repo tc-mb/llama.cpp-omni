@@ -8925,6 +8925,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_im2col_matmul(65, 1, 1, true, true));
 
     // im2col 1D
+    test_cases.emplace_back(new test_im2col(GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_F32, {16, 80, 1, 1},
+                                            {4, 80, 512, 1}, 1, 0, 0, 0, 1, 0, false));
+    test_cases.emplace_back(new test_im2col(GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_F32, {37, 39, 1, 1},
+                                            {7, 39, 11, 1}, 2, 0, 5, 0, 3, 0, false));
     // Channel and kernel rows spanning one full threadgroup and a partial group.
     for (ggml_type dst : {GGML_TYPE_F32, GGML_TYPE_F16}) {
         test_cases.emplace_back(new test_im2col(GGML_TYPE_F32, dst, dst, {37, 39, 2, 1},
