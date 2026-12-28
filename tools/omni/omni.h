@@ -103,6 +103,9 @@ struct T2WOut {
     // FC: the duplex unit this audio belongs to (TTS worker's per-unit counter).
     int unit_index = -1;
     std::chrono::steady_clock::time_point enqueue_time = std::chrono::steady_clock::now();
+    // FC unit TTS timings (ms), -1 = not measured (listen / non-FC)
+    double tts_prep_ms = -1.0;
+    double tts_ms = -1.0;
 };
 
 struct T2WThreadInfo {
@@ -286,6 +289,8 @@ struct projector_model {
 // is_final: true if this is the last chunk of the current generation
 // ============================================================================
 using audio_output_cb_t = std::function<void(const float * samples, int n_samples, int sample_rate, bool is_final)>;
+// FC: called by the T2W thread after each unit (including listen units); -1 = not measured
+using unit_timing_cb_t = std::function<void(int unit_index, double tts_prep_ms, double tts_ms, double token2wav_ms)>;
 
 // Resolve a component GGUF inside `dir` (canonical name first, then any *.gguf).
 inline std::string omni_resolve_model_file(const std::string & dir, const std::string & canonical_name, bool want_projector) {
@@ -663,6 +668,14 @@ struct omni_context {
     // FC: unit index of the audio currently handed to audio_output_cb (T2W thread
     // writes it immediately before the call; the callback runs synchronously).
     std::atomic<int> audio_output_unit_index{-1};
+    // T2W thread calls this after each unit (FC metrics timing)
+    unit_timing_cb_t unit_timing_cb;
+    // O5: TTS/T2W inference failure; session audio is incomplete -> server closes session
+    std::atomic<bool> audio_failed{false};
+    // O5: set when the LLM thread could not write a unit/decode step into the KV
+    // ("context_full" / "prefill_failed" / "decode_failed"). KV is untrustworthy
+    // afterwards; the server closes the session with this reason.
+    std::atomic<const char *> llm_fail_reason{nullptr};
     std::string python_t2w_script_dir;
     std::string python_t2w_model_dir;
     
@@ -711,6 +724,25 @@ struct omni_context {
     llama_token special_token_ai_spoken_slot_start  = -1;  // <ai_spoken_slot>
     llama_token special_token_ai_spoken_slot_end    = -1;  // </ai_spoken_slot>
     bool duplex_spoken_slot_open = false;
+
+    // O5 listen/speak decision policy (per session, from session.init config;
+    // defaults keep the legacy sampling path):
+    //   ls_binary      : decide at j == 0 by P(speak | listen, speak) > ls_speak_threshold
+    //   ls_fix         : control tokens stay out of the repetition history
+    //   ls_strict_unit : no chunk_eos pre-sample at j == 0, listen/speak masked at j >= 1
+    //   ls_log_prob    : compute p_speak at j == 0 and report it (never changes the decision)
+    bool  ls_binary          = false;
+    bool  ls_fix             = false;
+    bool  ls_strict_unit     = false;
+    bool  ls_log_prob        = false;
+    float ls_speak_threshold = 0.5f;
+    // Last unit's p_speak (< 0 when not computed) and decision kind
+    // (0 none, 1 forced_listen, 2 binary_locked_speak, 3 binary_speak, 4 binary_listen,
+    //  5 sampled_speak, 6 sampled_listen); written by the llm thread, read by the server.
+    std::atomic<float> ls_last_p_speak{-1.0f};
+    std::atomic<int>   ls_last_decision{0};
+    // O5 duplex control tokens present in the vocabulary (resolved at init)
+    std::vector<llama_token> duplex_control_tokens;
 
     // Duplex decoder state.
     std::vector<llama_token> duplex_generated_tokens;
@@ -784,6 +816,19 @@ struct omni_context {
     std::string fc_ns_utf8_pending;
     std::atomic<bool> fc_non_spoken_slot_open{false};
     std::string fc_protocol_error;
+    // structured diagnostic (code/detail/state/unit/is_model) for session.closed
+    std::string fc_protocol_error_code;
+    std::string fc_protocol_error_detail;
+    std::string fc_protocol_error_state;
+    int         fc_protocol_error_unit = -1;
+    bool        fc_protocol_error_is_model = false;
+    // decode steps of the most recent non-spoken slot (< 0 = none yet)
+    std::atomic<int> fc_last_non_spoken_steps{-1};
+
+    // O5 duplex: what the encoder actually did with each frame's image, keyed by
+    // prefill index: {encoded image chunks, max_slice_nums used}. Only recent frames kept.
+    std::mutex                          frame_vision_mtx;
+    std::map<int, std::pair<int, int>>  frame_vision;
 
     omni::fc::FcOutputEventCb fc_event_cb;
 };
@@ -877,9 +922,16 @@ void omni_fc_queue_standalone_event(struct omni_context * ctx_omni,
 
 void omni_fc_set_event_callback(struct omni_context * ctx_omni,
                                 omni::fc::FcOutputEventCb cb);
+void omni_set_unit_timing_callback(struct omni_context * ctx_omni, unit_timing_cb_t cb);
 void omni_fc_set_input_id(struct omni_context * ctx_omni, const std::string & input_id);
 bool omni_fc_enabled(const struct omni_context * ctx_omni);
 const std::string & omni_fc_protocol_error(const struct omni_context * ctx_omni);
+const char * omni_llm_fail_reason(const struct omni_context * ctx_omni);
+const std::string & omni_fc_protocol_error_code(const struct omni_context * ctx_omni);
+const std::string & omni_fc_protocol_error_detail(const struct omni_context * ctx_omni);
+const std::string & omni_fc_protocol_error_state(const struct omni_context * ctx_omni);
+int omni_fc_protocol_error_unit(const struct omni_context * ctx_omni);
+bool omni_fc_protocol_error_is_model(const struct omni_context * ctx_omni);
 
 void omni_fc_reset_session(struct omni_context * ctx_omni);
 
