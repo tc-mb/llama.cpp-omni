@@ -12054,15 +12054,47 @@ static inline void append_raw_emb(std::vector<float> & fused,
     fused_ntok += n_tokens;
 }
 
+// A unit's prefill must leave at least this many KV cells free, the same
+// margin at which kv_cache_slide_window_o5 forces a slide (n_ctx - 512).
+static constexpr int O5_UNIT_DECODE_RESERVE = 512;
+
+// O5: reserve the cells for a unit's prefill. Slide first if needed (the slide
+// inside prefill_with_emb then finds nothing to do); if it still does not fit,
+// write nothing and record llm_fail_reason = "context_full".
+static bool o5_unit_reserve_cells(omni_context * ctx_omni, common_params * params, int n) {
+    kv_cache_slide_window(ctx_omni, params, n);
+    const int fill = ctx_omni->n_past - omni_kv_gap(ctx_omni);
+    if (fill + n > ctx_omni->n_ctx_llm - O5_UNIT_DECODE_RESERVE) {
+        LOG_ERR("O5 prefill: unit of %d tokens does not fit after slide (fill %d, n_ctx %d, reserve %d)\n",
+                n, fill, ctx_omni->n_ctx_llm, O5_UNIT_DECODE_RESERVE);
+        ctx_omni->llm_fail_reason.store("context_full");
+        return false;
+    }
+    return true;
+}
+
+// A failed prefill may have written part of the KV already; the unit must not
+// be rewritten through another path.
+static void o5_prefill_failed(omni_context * ctx_omni) {
+    const char * expected = nullptr;
+    ctx_omni->llm_fail_reason.compare_exchange_strong(expected, "prefill_failed");
+}
+
+enum class O5FusedPrefill {
+    DONE,     // written
+    NOT_USED, // nothing written (e.g. cache miss); multi-step fallback may run
+    FAILED,   // does not fit or the write failed; reason in llm_fail_reason
+};
+
 // ---------------------------------------------------------------------------
 //
 // ---------------------------------------------------------------------------
-static bool duplex_do_prefill_one_fused(omni_context * ctx_omni, common_params * params,
-                                        DuplexPrefillPacket * packet,
-                                        int hidden_size, FcUnitInput & fc_prepared) {
+static O5FusedPrefill duplex_do_prefill_one_fused(omni_context * ctx_omni, common_params * params,
+                                                  DuplexPrefillPacket * packet,
+                                                  int hidden_size, FcUnitInput & fc_prepared) {
     DuplexPipeline * dup = ctx_omni->duplex;
-    if (!dup->emb_cache.initialized) return false;
-    if (dup->emb_cache.hidden_size != hidden_size) return false;
+    if (!dup->emb_cache.initialized) return O5FusedPrefill::NOT_USED;
+    if (dup->emb_cache.hidden_size != hidden_size) return O5FusedPrefill::NOT_USED;
 
 #if defined(__APPLE__) && defined(__arm64__) && TARGET_OS_IPHONE
     const bool profile_energy = std::getenv("OMNI_PF_METRICS") != nullptr;
@@ -12111,7 +12143,7 @@ static bool duplex_do_prefill_one_fused(omni_context * ctx_omni, common_params *
         auto it = dup->emb_cache.token_emb.find(id);
         if (it == dup->emb_cache.token_emb.end()) {
             dup->deferred_tokens.clear();
-            return false; // unexpected; fallback path evaluates them directly
+            return O5FusedPrefill::NOT_USED; // unexpected; fallback path evaluates them directly
         }
         append_raw_emb(fused, fused_ntok, it->second.data(), 1, hidden_size);
     }
@@ -12187,12 +12219,16 @@ static bool duplex_do_prefill_one_fused(omni_context * ctx_omni, common_params *
 
     if (!build_ok) {
         LOG_WRN("duplex_fused: cache miss, fallback to multi-step prefill\n");
-        return false;
+        return O5FusedPrefill::NOT_USED;
     }
 
     if (n_deferred > 0) {
         ctx_omni->n_past -= n_deferred;
         dup->deferred_tokens.clear();
+    }
+    if (ctx_omni->version == omni::OmniVersion::O5 &&
+        !o5_unit_reserve_cells(ctx_omni, params, fused_ntok)) {
+        return O5FusedPrefill::FAILED;
     }
     const int nvg = (int) packet->vision_grid.size();
     const std::pair<int, int> cgrid = (has_vision && nvg > 0) ? packet->vision_grid[0] : std::pair<int, int>{0, 0};
@@ -12254,7 +12290,8 @@ static bool duplex_do_prefill_one_fused(omni_context * ctx_omni, common_params *
         if ((int) pt.size() != fused_ntok ||
             !prefill_with_emb_pos(ctx_omni, params, fused.data(), fused_ntok, pt, py, px, /*do_slide=*/false)) {
             LOG_ERR("duplex_fused: canvas prefill failed\n");
-            return false;
+            o5_prefill_failed(ctx_omni);
+            return O5FusedPrefill::FAILED;
         }
         ctx_omni->n_past = cursor;
         const int unit_ntok = fused_ntok - n_deferred;
@@ -12306,7 +12343,11 @@ static bool duplex_do_prefill_one_fused(omni_context * ctx_omni, common_params *
         if (!prefill_with_emb(ctx_omni, params, fused.data(),
                               fused_ntok, params->n_batch, &ctx_omni->n_past)) {
             LOG_ERR("duplex_fused: prefill_with_emb failed\n");
-            return false;
+            if (ctx_omni->version == omni::OmniVersion::O5) {
+                o5_prefill_failed(ctx_omni);
+                return O5FusedPrefill::FAILED;
+            }
+            return O5FusedPrefill::NOT_USED;
         }
         if (ctx_omni->version == omni::OmniVersion::O5) {
             ctx_omni->duplex_unit_positions.push_back(unit_start_pos);
@@ -12366,10 +12407,13 @@ static bool duplex_do_prefill_one_fused(omni_context * ctx_omni, common_params *
             fflush(stderr);
         }
     }
-    return true;
+    return O5FusedPrefill::DONE;
 }
 
-static void duplex_do_prefill_one(omni_context * ctx_omni, common_params * params,
+// Multi-step fallback for when the fused path cannot be used. Returns false
+// when the unit does not fit or any write fails; the O5 reason is in
+// llm_fail_reason.
+static bool duplex_do_prefill_one(omni_context * ctx_omni, common_params * params,
                                   DuplexPrefillPacket * packet,
                                   int hidden_size, FcUnitInput * fc_prepared) {
     auto t_begin   = std::chrono::high_resolution_clock::now();
@@ -12381,7 +12425,11 @@ static void duplex_do_prefill_one(omni_context * ctx_omni, common_params * param
     if (n_deferred > 0) {
         ctx_omni->n_past -= n_deferred;
         for (llama_token id : dup->deferred_tokens) {
-            eval_id(ctx_omni, params, id, &ctx_omni->n_past, false);
+            if (!eval_id(ctx_omni, params, id, &ctx_omni->n_past, false)) {
+                LOG_ERR("O5 prefill: deferred token write failed\n");
+                if (ctx_omni->version == omni::OmniVersion::O5) o5_prefill_failed(ctx_omni);
+                return false;
+            }
         }
         dup->deferred_tokens.clear();
     }
@@ -12411,14 +12459,32 @@ static void duplex_do_prefill_one(omni_context * ctx_omni, common_params * param
         bool has_vision = !packet->vision_embed.empty();
 
         const bool slot = ctx_omni->duplex_slot_protocol;
+        // Reserve cells for the whole unit first (special tokens estimated at 64).
+        if (ctx_omni->version == omni::OmniVersion::O5) {
+            int n_unit = n_audio_tokens + 64 + (ctx_omni->fc_mode ? (int) fc_in.encoded.size() : 0);
+            for (const auto & v : packet->vision_embed) {
+                n_unit += (int) v.size() / hidden_size;
+            }
+            if (!o5_unit_reserve_cells(ctx_omni, params, n_unit)) {
+                return false;
+            }
+        }
+        bool ok = true;
         auto feed_token = [&](llama_token t) {
-            if (t >= 0) {
+            if (ok && t >= 0) {
                 std::vector<llama_token> v = {t};
-                eval_tokens(ctx_omni, params, v, params->n_batch, &ctx_omni->n_past);
+                ok = eval_tokens(ctx_omni, params, v, params->n_batch, &ctx_omni->n_past);
             }
         };
         auto feed_text = [&](const char * text) {
-            eval_string(ctx_omni, params, text, params->n_batch, &ctx_omni->n_past, false);
+            if (ok) {
+                ok = eval_string(ctx_omni, params, text, params->n_batch, &ctx_omni->n_past, false);
+            }
+        };
+        auto feed_emb = [&](std::vector<float> & emb, int n) {
+            if (ok) {
+                ok = prefill_with_emb(ctx_omni, params, emb.data(), n, params->n_batch, &ctx_omni->n_past);
+            }
         };
         if (has_vision) {
             int n_chunks    = (int)packet->vision_embed.size();
@@ -12431,16 +12497,12 @@ static void duplex_do_prefill_one(omni_context * ctx_omni, common_params * param
             } else {
                 feed_text("<unit><image>");
             }
-            prefill_with_emb(ctx_omni, params, packet->vision_embed[0].data(),
-                             (int)packet->vision_embed[0].size() / hidden_size,
-                             params->n_batch, &ctx_omni->n_past);
+            feed_emb(packet->vision_embed[0], (int)packet->vision_embed[0].size() / hidden_size);
             feed_text("</image>");
             if (has_slices) {
                 for (int i = 1; i < n_chunks; i++) {
                     feed_text("<slice>");
-                    prefill_with_emb(ctx_omni, params, packet->vision_embed[i].data(),
-                                     (int)packet->vision_embed[i].size() / hidden_size,
-                                     params->n_batch, &ctx_omni->n_past);
+                    feed_emb(packet->vision_embed[i], (int)packet->vision_embed[i].size() / hidden_size);
                     feed_text("</slice>");
                 }
                 feed_text("\n");
@@ -12451,16 +12513,21 @@ static void duplex_do_prefill_one(omni_context * ctx_omni, common_params * param
         }
         if (has_audio) {
             if (slot) feed_token(ctx_omni->special_token_user_audio_slot_start);
-            prefill_with_emb(ctx_omni, params, packet->audio_embed.data(),
-                             n_audio_tokens, params->n_batch, &ctx_omni->n_past);
+            feed_emb(packet->audio_embed, n_audio_tokens);
             if (slot) feed_token(ctx_omni->special_token_user_audio_slot_end);
         }
-        if (ctx_omni->fc_mode && !fc_in.encoded.empty()) {
+        if (ok && ctx_omni->fc_mode && !fc_in.encoded.empty()) {
             std::vector<llama_token> event_tokens(fc_in.encoded.begin(), fc_in.encoded.end());
-            eval_tokens(ctx_omni, params, event_tokens, params->n_batch, &ctx_omni->n_past);
+            ok = eval_tokens(ctx_omni, params, event_tokens, params->n_batch, &ctx_omni->n_past);
         }
         if (slot && ctx_omni->live_user_text.empty()) {
             feed_token(ctx_omni->special_token_ai_spoken_slot_start);
+        }
+        if (!ok) {
+            LOG_ERR("O5 prefill: multi-step unit prefill failed (n_past %d->%d)\n",
+                    n_past_0, ctx_omni->n_past);
+            if (ctx_omni->version == omni::OmniVersion::O5) o5_prefill_failed(ctx_omni);
+            return false;
         }
         ctx_omni->duplex_spoken_slot_open = slot && ctx_omni->live_user_text.empty();
 
@@ -12483,6 +12550,7 @@ static void duplex_do_prefill_one(omni_context * ctx_omni, common_params * param
         "[prof] llm prefill n_past=%d->%d tokens=%d ms=%.1f\n",
         n_past_0, ctx_omni->n_past,
         ctx_omni->n_past - n_past_0, ms);
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -13289,8 +13357,7 @@ static bool duplex_prefill_user_text(omni_context * c, common_params * params) {
 static bool duplex_decode_unit_o5(omni_context * ctx_omni, common_params * params, const std::string & debug_dir, int round_idx) {
     if (ctx_omni->fc_mode) {
         ctx_omni->fc_unit_decode_start_pos = ctx_omni->n_past;
-        duplex_decode_spoken_fc_o5(ctx_omni, params, debug_dir, round_idx);
-        return true;
+        return duplex_decode_spoken_fc_o5(ctx_omni, params, debug_dir, round_idx);
     }
     const bool text_only = ctx_omni->live_text_output;
     const bool has_talker = !text_only && ctx_omni->use_tts && ctx_omni->tts_thread_info;
@@ -13386,8 +13453,12 @@ static bool duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
         ctx_omni->current_turn_ended = false;
         float * hidden = nullptr;
         if (text_only) {
-            if (!eval_id(ctx_omni, params, id, &ctx_omni->n_past)) return false;
+            if (!eval_id(ctx_omni, params, id, &ctx_omni->n_past)) {
+                o5_decode_failed(ctx_omni);
+                return false;
+            }
         } else if (!eval_id_with_hidden(ctx_omni, params, id, &ctx_omni->n_past, hidden)) {
+            o5_decode_failed(ctx_omni);
             return false;
         }
         end_of_turn = (id == ctx_omni->special_token_turn_eos);
@@ -13468,7 +13539,10 @@ static bool duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
             dup->deferred_tokens.push_back(id);
             ctx_omni->n_past++;
         } else {
-            if (!eval_id(ctx_omni, params, id, &ctx_omni->n_past, it + 1 == end)) return false;
+            if (!eval_id(ctx_omni, params, id, &ctx_omni->n_past, it + 1 == end)) {
+                o5_decode_failed(ctx_omni);
+                return false;
+            }
         }
     }
 
@@ -13547,6 +13621,10 @@ static bool duplex_do_decode(omni_context * ctx_omni, common_params * params,
         const auto t_fc_dec0 = std::chrono::high_resolution_clock::now();
         if (!ctx_omni->live_user_text.empty() && !duplex_prefill_user_text(ctx_omni, params)) return fail_text_stream();
         if (!duplex_decode_unit_o5(ctx_omni, params, debug_dir, round_idx >= 0 ? round_idx : ctx_omni->simplex_round_idx.load())) return fail_text_stream();
+        if (const char * reason = ctx_omni->llm_fail_reason.load()) {
+            print_with_timestamp("Duplex decode: failed (%s), n_past=%d\n", reason, ctx_omni->n_past);
+            return fail_text_stream();
+        }
         if (ctx_omni->fc_mode) {
             const double fc_ms = std::chrono::duration<double, std::milli>(
                 std::chrono::high_resolution_clock::now() - t_fc_dec0).count();
@@ -13942,6 +14020,14 @@ static void duplex_llm_thread_func(omni_context * ctx_omni, common_params * para
                 dup->decode_done_cv.notify_all();
                 continue;
             }
+            // A previous unit could not be written into the KV (llm_fail_reason):
+            // the KV is untrusted, so drop the rest of the packets without writing.
+            if (packet && ctx_omni->llm_fail_reason.load() != nullptr) {
+                delete packet;
+                packet = nullptr;
+                dup->in_flight_prefill.fetch_sub(1);
+                dup->in_flight_cv.notify_all();
+            }
             if (packet) {
                 const int trace_n_past0 = ctx_omni->n_past;
                 if (duplex_trace_on()) {
@@ -13957,7 +14043,10 @@ static void duplex_llm_thread_func(omni_context * ctx_omni, common_params * para
                 duplex_phase::Slot pf(0);
                 pf.enter(0);
                 const double start_pf = duplex_phase::now();
-                if (!duplex_do_prefill_one_fused(ctx_omni, params, packet, hidden_size, fc_prepared)) {
+                // Only fall back when the fused path wrote nothing; a failed
+                // fused write must not be repeated.
+                if (duplex_do_prefill_one_fused(ctx_omni, params, packet, hidden_size, fc_prepared)
+                        == O5FusedPrefill::NOT_USED) {
                     duplex_do_prefill_one(ctx_omni, params, packet, hidden_size,
                                           fc_prepared.prepared ? &fc_prepared : nullptr);
                 }
@@ -13979,13 +14068,24 @@ static void duplex_llm_thread_func(omni_context * ctx_omni, common_params * para
         }
 
         // ---- Phase 2: decode ----
-        if (!ctx_omni->break_event.load()) {
+        if (const char * reason = ctx_omni->llm_fail_reason.load()) {
+            // The unit never reached the KV: skip decoding, end the frame as
+            // failed, and let callers waiting on the text queue receive done.
+            print_with_timestamp("Duplex decode: skipped, session failed (%s)\n", reason);
+            {
+                std::lock_guard<std::mutex> tl(ctx_omni->text_mtx);
+                ctx_omni->text_done_flag = true;
+                ctx_omni->text_streaming = false;
+            }
+            ctx_omni->text_cv.notify_all();
+            decode_req->ok.store(false);
+        } else if (!ctx_omni->break_event.load()) {
             const double begin_decode = duplex_phase::now();
             bool ok = decode_req->non_spoken
                 ? duplex_decode_non_spoken_o5(ctx_omni, params, decode_req->debug_dir)
                 : duplex_do_decode(ctx_omni, params, decode_req->debug_dir, decode_req->round_idx);
             duplex_phase::log("decode id=%d work=%.2f", int(decode_req->round_idx), duplex_phase::now()-begin_decode);
-            decode_req->ok.store(ok);
+            decode_req->ok.store(ok && ctx_omni->llm_fail_reason.load() == nullptr);
         } else {
             decode_req->ok.store(false);
         }

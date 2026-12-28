@@ -2384,6 +2384,14 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
             if (decode_thread.joinable()) {
                 decode_thread.join();
             }
+            // The unit never reached the KV (or a KV write failed): the KV is
+            // untrusted, so close the session instead of emitting response.done.
+            if (const char * reason = omni_llm_fail_reason(octx)) {
+                LOG_ERR("WS /backend: duplex unit failed for session %s: %s\n",
+                        session_id.c_str(), reason);
+                fail_fast(session_id, reason);
+                return;
+            }
             double generate_ms = elapsed_ms(t_generate_start);
             {
                 const std::string text = sanitize_utf8_stream(utf8_pending, "", true);
