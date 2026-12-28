@@ -301,7 +301,11 @@ static void reset_octx_for_session(omni_context * octx, const ParsedSessionInit 
         vision_set_max_slice_nums(octx->ctx_vision, -1);
     }
 
-    if (!init.system_prompt.empty()) {
+    if (duplex_mode && !init.system_prompt.empty()) {
+        // Replace only the system text; keep the reference-audio slot and
+        // <|audio_end|><|im_end|> suffix of the duplex system turn.
+        octx->omni_voice_clone_prompt = "<|im_start|>system\n" + init.system_prompt + "\n<|audio_start|>";
+    } else if (!init.system_prompt.empty()) {
         octx->omni_assistant_prompt = init.system_prompt;
     }
 }
@@ -687,6 +691,36 @@ static void configure_turn_based_prompt(omni_context * octx,
     octx->audio_assistant_prompt = octx->omni_assistant_prompt;
 }
 
+// Defaults for O5 duplex sessions, aligned with the HF MiniCPMODuplex defaults.
+// FC sessions take their own sampling path and skip this.
+static void apply_o5_duplex_defaults(common_params & params, omni_context * octx,
+                                     const ParsedSessionInit & init) {
+    if (!octx || octx->version != omni::OmniVersion::O5 || octx->fc_mode) {
+        return;
+    }
+    const common_params_sampling defaults;
+    common_params_sampling & sp = params.sampling;
+    if (sp.temp == defaults.temp)                     sp.temp = 0.7f;
+    if (sp.top_k == defaults.top_k)                   sp.top_k = 100;
+    if (sp.top_p == defaults.top_p)                   sp.top_p = 0.8f;
+    if (sp.penalty_repeat == defaults.penalty_repeat) sp.penalty_repeat = 1.05f;
+    if (sp.penalty_last_n == defaults.penalty_last_n) sp.penalty_last_n = 512;
+    if (!octx->duplex_mode) {
+        return;
+    }
+    octx->max_new_speak_tokens_per_chunk = 20;
+    octx->force_listen_count = 0;
+    octx->force_listen_used = 0;
+
+    std::string sys_text = "Streaming Omni Conversation.";
+    if (init.has_system_prompt && !init.system_prompt.empty()) {
+        sys_text = init.system_prompt;
+    } else if (init.has_instructions && !init.instructions.empty()) {
+        sys_text = init.instructions;
+    }
+    octx->omni_voice_clone_prompt = "<|im_start|>system\n" + sys_text + "\n<|audio_start|>";
+}
+
 // ============================================================================
 // Session-level omni init helper
 // ============================================================================
@@ -714,6 +748,7 @@ static omni_context * create_session_octx(common_params & params, const ParsedSe
         && shared_octx->duplex_mode == duplex_mode && shared_octx->use_tts == use_tts
         && shared_octx->fc_mode == fc_mode) {
         reset_octx_for_session(shared_octx, init, output_dir);
+        apply_o5_duplex_defaults(p, shared_octx, init);
         apply_session_config(p, shared_octx, init);
         LOG_INF("create_session_octx: reused shared octx, duplex=%d, fc=%d, output_dir=%s\n",
                 duplex_mode, (int) fc_mode, output_dir.c_str());
@@ -737,10 +772,13 @@ static omni_context * create_session_octx(common_params & params, const ParsedSe
 
     octx->async = true;
     octx->duplex_mode = duplex_mode;
+    apply_o5_duplex_defaults(p, octx, init);
     apply_session_config(p, octx, init);
 
     // Voice clone / system prompt
-    if (!init.system_prompt.empty()) {
+    if (duplex_mode && !init.system_prompt.empty()) {
+        octx->omni_voice_clone_prompt = "<|im_start|>system\n" + init.system_prompt + "\n<|audio_start|>";
+    } else if (!init.system_prompt.empty()) {
         octx->omni_assistant_prompt = init.system_prompt;
     }
     shared_octx = octx;
