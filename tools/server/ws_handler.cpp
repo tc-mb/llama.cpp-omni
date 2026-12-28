@@ -11,6 +11,13 @@
 #include <thread>
 #include <vector>
 
+#include <fcntl.h>
+#include <unistd.h>
+#if defined(__APPLE__) && defined(__MACH__)
+#include <limits.h>
+#include <mach-o/dyld.h>
+#endif
+
 #include <cpp-httplib/httplib.h>
 
 #include "ws_handler.h"
@@ -24,6 +31,88 @@
 #include "vision.h"
 
 namespace fs = std::filesystem;
+
+// tools/omni/assets/default_ref_audio/default_ref_audio.wav, generated at build
+// time by scripts/xxd.cmake (default_ref_audio_wav[] / default_ref_audio_wav_len).
+namespace {
+#include "default_ref_audio.wav.hpp"
+}
+
+// Resolve the O5 default reference audio: env, cwd-relative path, paths
+// relative to the executable, then the copy embedded at build time (written
+// once to a temporary file) so a server started outside the repository still
+// has one.
+static std::string o5_default_ref_audio_path() {
+    static const char * const kRel = "tools/omni/assets/default_ref_audio/default_ref_audio.wav";
+    auto usable = [](const std::string & p) {
+        return !p.empty() && fs::is_regular_file(p);
+    };
+    if (const char * env = std::getenv("OMNI_O5_DEFAULT_REF_AUDIO")) {
+        if (usable(env)) {
+            return env;
+        }
+    }
+    if (usable(kRel)) {
+        return kRel;
+    }
+    std::string exe_dir;
+#if defined(__APPLE__) && defined(__MACH__)
+    {
+        char buf[PATH_MAX];
+        uint32_t size = sizeof(buf);
+        if (_NSGetExecutablePath(buf, &size) == 0) {
+            std::error_code ec;
+            const fs::path p = fs::weakly_canonical(fs::path(buf), ec);
+            exe_dir = (ec ? fs::path(buf) : p).parent_path().string();
+        }
+    }
+#else
+    {
+        char buf[FILENAME_MAX];
+        const ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+        if (n > 0) {
+            buf[n] = 0;
+            exe_dir = fs::path(buf).parent_path().string();
+        }
+    }
+#endif
+    if (!exe_dir.empty()) {
+        for (const std::string & cand : {
+                 (fs::path(exe_dir) / "default_ref_audio.wav").string(),
+                 (fs::path(exe_dir) / kRel).string(),
+                 (fs::path(exe_dir) / ".." / ".." / kRel).string()}) {
+            if (usable(cand)) {
+                return cand;
+            }
+        }
+    }
+    static const std::string embedded = []() -> std::string {
+        const char * tmp = std::getenv("TMPDIR");
+        std::string pattern = std::string(tmp && *tmp ? tmp : "/tmp") +
+                              "/omni-o5-default-ref-audio-XXXXXX";
+        std::vector<char> path(pattern.begin(), pattern.end());
+        path.push_back('\0');
+        const int fd = mkstemp(path.data());
+        if (fd < 0) {
+            return "";
+        }
+        const unsigned char * data = default_ref_audio_wav;
+        const size_t len = default_ref_audio_wav_len;
+        size_t off = 0;
+        while (off < len) {
+            const ssize_t w = write(fd, data + off, len - off);
+            if (w <= 0) {
+                close(fd);
+                unlink(path.data());
+                return "";
+            }
+            off += (size_t) w;
+        }
+        close(fd);
+        return std::string(path.data());
+    }();
+    return embedded;
+}
 
 static double elapsed_ms(std::chrono::steady_clock::time_point start,
                          std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now()) {
@@ -214,6 +303,7 @@ static void reset_octx_for_session(omni_context * octx, const ParsedSessionInit 
     octx->n_past = 0;
     octx->n_keep = 0;
     octx->system_prompt_initialized = false;
+    octx->ref_audio_path.clear();
     octx->simplex_round_idx = 0;
     octx->wav_turn_base = 0;
     octx->round_start_positions.clear();
@@ -262,6 +352,14 @@ static void reset_octx_for_session(omni_context * octx, const ParsedSessionInit 
     octx->ls_speak_threshold = 0.5f;
     octx->ls_last_p_speak.store(-1.0f);
     octx->ls_last_decision.store(0);
+    octx->strategy_hd = false;
+    octx->strategy_hd_max_slice_nums = 4;
+    {
+        std::lock_guard<std::mutex> lk(octx->hd_mtx);
+        octx->hd_frames_submitted = 0;
+        octx->hd_units_decoded = 0;
+        octx->hd_next_slices = 1;
+    }
     octx->llm_fail_reason.store(nullptr);
     octx->audio_failed.store(false);
 
@@ -301,7 +399,11 @@ static void reset_octx_for_session(omni_context * octx, const ParsedSessionInit 
         vision_set_max_slice_nums(octx->ctx_vision, -1);
     }
 
-    if (!init.system_prompt.empty()) {
+    if (duplex_mode && !init.system_prompt.empty()) {
+        // Replace only the system text; keep the reference-audio slot and
+        // <|audio_end|><|im_end|> suffix of the duplex system turn.
+        octx->omni_voice_clone_prompt = "<|im_start|>system\n" + init.system_prompt + "\n<|audio_start|>";
+    } else if (!init.system_prompt.empty()) {
         octx->omni_assistant_prompt = init.system_prompt;
     }
 }
@@ -429,9 +531,25 @@ static void apply_session_config(common_params & params, omni_context * octx, co
     if (init.config.contains("text_repetition_window_size") && init.config.at("text_repetition_window_size").is_number_integer()) {
         params.sampling.penalty_last_n = std::max(0, init.config.at("text_repetition_window_size").get<int>());
     }
-    // LS decision policy is not used by FC sessions (FC samples through its FSM)
+    // LS decision policy and strategy_hd are duplex options ignored by FC sessions
+    // (FC samples through its FSM and always feeds one unsliced frame per unit).
     if (!octx->fc_mode) {
         apply_ls_decision_config(octx, init.config);
+        octx->strategy_hd = ws_config_bool(init.config, "strategy_hd", false);
+        if (init.config.contains("strategy_hd_max_slice_nums") &&
+            init.config.at("strategy_hd_max_slice_nums").is_number_integer()) {
+            const int v = init.config.at("strategy_hd_max_slice_nums").get<int>();
+            if (v >= 1 && v <= 9) {
+                octx->strategy_hd_max_slice_nums = v;
+            } else {
+                LOG_WRN("WS /backend: strategy_hd_max_slice_nums=%d out of [1, 9], keeping %d\n",
+                        v, octx->strategy_hd_max_slice_nums);
+            }
+        }
+        if (octx->strategy_hd) {
+            LOG_INF("WS /backend: strategy_hd on, %d slices after a speak unit\n",
+                    octx->strategy_hd_max_slice_nums);
+        }
     }
 }
 
@@ -687,6 +805,36 @@ static void configure_turn_based_prompt(omni_context * octx,
     octx->audio_assistant_prompt = octx->omni_assistant_prompt;
 }
 
+// Defaults for O5 duplex sessions, aligned with the HF MiniCPMODuplex defaults.
+// FC sessions take their own sampling path and skip this.
+static void apply_o5_duplex_defaults(common_params & params, omni_context * octx,
+                                     const ParsedSessionInit & init) {
+    if (!octx || octx->version != omni::OmniVersion::O5 || octx->fc_mode) {
+        return;
+    }
+    const common_params_sampling defaults;
+    common_params_sampling & sp = params.sampling;
+    if (sp.temp == defaults.temp)                     sp.temp = 0.7f;
+    if (sp.top_k == defaults.top_k)                   sp.top_k = 100;
+    if (sp.top_p == defaults.top_p)                   sp.top_p = 0.8f;
+    if (sp.penalty_repeat == defaults.penalty_repeat) sp.penalty_repeat = 1.05f;
+    if (sp.penalty_last_n == defaults.penalty_last_n) sp.penalty_last_n = 512;
+    if (!octx->duplex_mode) {
+        return;
+    }
+    octx->max_new_speak_tokens_per_chunk = 20;
+    octx->force_listen_count = 0;
+    octx->force_listen_used = 0;
+
+    std::string sys_text = "Streaming Omni Conversation.";
+    if (init.has_system_prompt && !init.system_prompt.empty()) {
+        sys_text = init.system_prompt;
+    } else if (init.has_instructions && !init.instructions.empty()) {
+        sys_text = init.instructions;
+    }
+    octx->omni_voice_clone_prompt = "<|im_start|>system\n" + sys_text + "\n<|audio_start|>";
+}
+
 // ============================================================================
 // Session-level omni init helper
 // ============================================================================
@@ -714,7 +862,11 @@ static omni_context * create_session_octx(common_params & params, const ParsedSe
         && shared_octx->duplex_mode == duplex_mode && shared_octx->use_tts == use_tts
         && shared_octx->fc_mode == fc_mode) {
         reset_octx_for_session(shared_octx, init, output_dir);
+        apply_o5_duplex_defaults(p, shared_octx, init);
         apply_session_config(p, shared_octx, init);
+        if (shared_octx->version == omni::OmniVersion::O5 && duplex_mode && init.ref_audio_b64.empty()) {
+            shared_octx->ref_audio_path = o5_default_ref_audio_path();
+        }
         LOG_INF("create_session_octx: reused shared octx, duplex=%d, fc=%d, output_dir=%s\n",
                 duplex_mode, (int) fc_mode, output_dir.c_str());
         return shared_octx;
@@ -737,10 +889,16 @@ static omni_context * create_session_octx(common_params & params, const ParsedSe
 
     octx->async = true;
     octx->duplex_mode = duplex_mode;
+    apply_o5_duplex_defaults(p, octx, init);
     apply_session_config(p, octx, init);
+    if (octx->version == omni::OmniVersion::O5 && duplex_mode && init.ref_audio_b64.empty()) {
+        octx->ref_audio_path = o5_default_ref_audio_path();
+    }
 
     // Voice clone / system prompt
-    if (!init.system_prompt.empty()) {
+    if (duplex_mode && !init.system_prompt.empty()) {
+        octx->omni_voice_clone_prompt = "<|im_start|>system\n" + init.system_prompt + "\n<|audio_start|>";
+    } else if (!init.system_prompt.empty()) {
         octx->omni_assistant_prompt = init.system_prompt;
     }
     shared_octx = octx;
@@ -1590,12 +1748,18 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
         bool accumulate = false;
         std::vector<float> accum;
         bool emitted_audio = false;
+        // O5 duplex: tag audio deltas with the unit that produced them, mapped
+        // back to that frame's input_id / response_id.
+        bool echo_unit_ref = false;
+        std::map<int, std::pair<std::string, std::string>> units;
     };
     auto audio_state = std::make_shared<AudioCbState>();
     audio_state->session_id = session_id;
     audio_state->ws = &ws;
     audio_state->sender = send_state;
     audio_state->octx = octx;
+    audio_state->echo_unit_ref = octx->version == omni::OmniVersion::O5 &&
+                                 parsed_init.mode == "full_duplex" && !parsed_init.fc_duplex;
 
     octx->audio_output_cb = [audio_state](const float * samples, int n_samples, int /*sample_rate*/, bool /*is_final*/) {
         {
@@ -1612,17 +1776,32 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
         }
         if (audio_state->ws && audio_state->ws->is_open()) {
             std::string response_id;
+            std::string input_id;
+            int unit_index = -1;
             std::chrono::steady_clock::time_point response_start;
             {
                 std::lock_guard<std::mutex> lk(audio_state->mtx);
                 response_id = audio_state->response_id;
                 response_start = audio_state->response_start;
                 audio_state->emitted_audio = true;
+                if (audio_state->echo_unit_ref) {
+                    // The T2W thread stores the producing unit right before
+                    // calling this callback (same thread, synchronous).
+                    unit_index = audio_state->octx->audio_output_unit_index.load();
+                    auto it = audio_state->units.find(unit_index);
+                    if (it != audio_state->units.end()) {
+                        input_id = it->second.first;
+                        response_id = it->second.second;
+                    }
+                }
             }
             std::string b64 = float32_pcm_to_b64(samples, n_samples);
             ProtocolMetrics metrics = make_runtime_metrics(
                 audio_state->octx, 0.0, 0.0, elapsed_ms(response_start));
             json ev = make_audio_delta(audio_state->session_id, response_id, b64, metrics);
+            if (audio_state->echo_unit_ref) {
+                add_unit_ref(ev, input_id, unit_index);
+            }
             if (audio_state->sender) {
                 audio_state->sender->send(ev);
             }
@@ -1670,6 +1849,7 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
     std::string raw;
     std::string close_reason = "client_disconnected";
     int response_seq = 0;
+    int duplex_unit_seq = 0; // committed duplex frames, i.e. the next frame's unit_index
     std::map<std::string, std::string> fc_tool_deltas;  // tool_call_id -> accumulated deltas
 
     while (true) {
@@ -2262,6 +2442,24 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
             int input_index = ++msg_counter;
             double prefill_ms = 0.0;
             int turn_vision_slices = parsed_input.video_frames_b64.empty() ? 0 : 1;
+            const std::string frame_input_id = parsed_input.input_id;
+            const int unit_index = duplex_unit_seq++;
+            if (audio_state->echo_unit_ref) {
+                std::lock_guard<std::mutex> lk(audio_state->mtx);
+                // Audio lags the text and may be emitted by a later frame's
+                // decode; keep the recent 64 frames.
+                audio_state->units[unit_index] = {frame_input_id, response_id};
+                while (!audio_state->units.empty() &&
+                       audio_state->units.begin()->first < unit_index - 64) {
+                    audio_state->units.erase(audio_state->units.begin());
+                }
+            }
+            auto tag = [&](json ev) {
+                if (audio_state->echo_unit_ref) {
+                    add_unit_ref(ev, frame_input_id, unit_index);
+                }
+                return ev;
+            };
 
             // Write audio to temp WAV
             if (!parsed_input.audio_b64.empty()) {
@@ -2293,15 +2491,12 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
             tmp_files.audio_path.clear();
             tmp_files.image_path.clear();
 
-            // force_listen: caller forces this step to LISTEN — skip decoding
-            // and immediately report a listen delta, then wait for next input.
+            // force_listen: caller forces this frame to LISTEN. It still goes
+            // through stream_decode: the duplex LLM thread pairs every prefill
+            // with one decode, and the forced LISTEN is applied there after the
+            // frame's prefill lands in the KV cache.
             if (parsed_input.force_listen) {
-                send_event(make_listen_delta(
-                    session_id, response_id,
-                    make_runtime_metrics(octx, prefill_ms, 0.0,
-                                         elapsed_ms(t_request_start), 0,
-                                         turn_vision_slices)));
-                continue;
+                octx->force_listen_next.store(true);
             }
 
             // Decode: start background thread, poll text_queue on this thread
@@ -2346,12 +2541,12 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                 if (!frag.empty()) {
                     if (frag == "__IS_LISTEN__") {
                         // Model switched to listen
-                        send_event(make_listen_delta(
+                        send_event(tag(make_listen_delta(
                             session_id, response_id,
                             make_runtime_metrics(octx, prefill_ms,
                                                  elapsed_ms(t_generate_start),
                                                  elapsed_ms(t_request_start), 0,
-                                                 turn_vision_slices)));
+                                                 turn_vision_slices))));
                         break; // Done for this input
                     } else if (frag == "__END_OF_TURN__") {
                         // Turn ended — will be handled by response.done
@@ -2360,12 +2555,12 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                         const std::string text = sanitize_utf8_stream(utf8_pending, frag);
                         full_text += text;
                         if (!text.empty()) {
-                            send_event(make_text_delta(
+                            send_event(tag(make_text_delta(
                                 session_id, response_id, text,
                                 make_runtime_metrics(octx, prefill_ms,
                                                      elapsed_ms(t_generate_start),
                                                      elapsed_ms(t_request_start), 0,
-                                                     turn_vision_slices)));
+                                                     turn_vision_slices))));
                         }
                     }
                 }
@@ -2384,17 +2579,25 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
             if (decode_thread.joinable()) {
                 decode_thread.join();
             }
+            // The unit never reached the KV (or a KV write failed): the KV is
+            // untrusted, so close the session instead of emitting response.done.
+            if (const char * reason = omni_llm_fail_reason(octx)) {
+                LOG_ERR("WS /backend: duplex unit failed for session %s: %s\n",
+                        session_id.c_str(), reason);
+                fail_fast(session_id, reason);
+                return;
+            }
             double generate_ms = elapsed_ms(t_generate_start);
             {
                 const std::string text = sanitize_utf8_stream(utf8_pending, "", true);
                 if (!text.empty()) {
                     full_text += text;
-                    send_event(make_text_delta(
+                    send_event(tag(make_text_delta(
                         session_id, response_id, text,
                         make_runtime_metrics(octx, prefill_ms,
                                              elapsed_ms(t_generate_start),
                                              elapsed_ms(t_request_start), 0,
-                                             turn_vision_slices)));
+                                             turn_vision_slices))));
                 }
             }
             bool emitted_audio = false;
@@ -2405,12 +2608,12 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
             if (!full_text.empty() || emitted_audio) {
                 // Full-duplex speak responses also need an explicit completion
                 // boundary; pure listen steps are represented by listen delta only.
-                send_event(make_response_done(
+                send_event(tag(make_response_done(
                     session_id, response_id, full_text, /*audio_base64*/"",
                     "turn_end",
                     make_runtime_metrics(octx, prefill_ms, generate_ms,
                                          elapsed_ms(t_request_start), 0,
-                                         turn_vision_slices)));
+                                         turn_vision_slices))));
             }
         }
     }

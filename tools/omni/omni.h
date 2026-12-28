@@ -530,6 +530,11 @@ struct omni_context {
 
     int force_listen_count = 3;
     int force_listen_used  = 0;
+    // Caller forces LISTEN for a single frame (WS input.append.force_listen):
+    // set before stream_decode. Duplex decode consumes the frame's prefill
+    // first, then takes the same branch as the startup force_listen. Skipping
+    // the decode would desync the 1:1 prefill/decode pairing of the LLM thread.
+    std::atomic<bool> force_listen_next{false};
 
 
 
@@ -743,6 +748,18 @@ struct omni_context {
     std::atomic<int>   ls_last_decision{0};
     // O5 duplex control tokens present in the vocabulary (resolved at init)
     std::vector<llama_token> duplex_control_tokens;
+
+    // O5 strategy_hd (HF duplex_prefill / duplex_generate): the per-frame
+    // max_slice_nums is ignored; a frame is sliced with strategy_hd_max_slice_nums
+    // when the unit before it spoke, else 1. Frame k's vision encode waits until
+    // unit k-1 is decoded. FC sessions ignore this option.
+    bool strategy_hd                = false;
+    int  strategy_hd_max_slice_nums = 4;
+    std::mutex              hd_mtx;
+    std::condition_variable hd_cv;
+    int  hd_frames_submitted = 0;
+    int  hd_units_decoded    = 0;
+    int  hd_next_slices      = 1;
 
     // Duplex decoder state.
     std::vector<llama_token> duplex_generated_tokens;
