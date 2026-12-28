@@ -1652,12 +1652,18 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
         bool accumulate = false;
         std::vector<float> accum;
         bool emitted_audio = false;
+        // O5 duplex: tag audio deltas with the unit that produced them, mapped
+        // back to that frame's input_id / response_id.
+        bool echo_unit_ref = false;
+        std::map<int, std::pair<std::string, std::string>> units;
     };
     auto audio_state = std::make_shared<AudioCbState>();
     audio_state->session_id = session_id;
     audio_state->ws = &ws;
     audio_state->sender = send_state;
     audio_state->octx = octx;
+    audio_state->echo_unit_ref = octx->version == omni::OmniVersion::O5 &&
+                                 parsed_init.mode == "full_duplex" && !parsed_init.fc_duplex;
 
     octx->audio_output_cb = [audio_state](const float * samples, int n_samples, int /*sample_rate*/, bool /*is_final*/) {
         {
@@ -1674,17 +1680,32 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
         }
         if (audio_state->ws && audio_state->ws->is_open()) {
             std::string response_id;
+            std::string input_id;
+            int unit_index = -1;
             std::chrono::steady_clock::time_point response_start;
             {
                 std::lock_guard<std::mutex> lk(audio_state->mtx);
                 response_id = audio_state->response_id;
                 response_start = audio_state->response_start;
                 audio_state->emitted_audio = true;
+                if (audio_state->echo_unit_ref) {
+                    // The T2W thread stores the producing unit right before
+                    // calling this callback (same thread, synchronous).
+                    unit_index = audio_state->octx->audio_output_unit_index.load();
+                    auto it = audio_state->units.find(unit_index);
+                    if (it != audio_state->units.end()) {
+                        input_id = it->second.first;
+                        response_id = it->second.second;
+                    }
+                }
             }
             std::string b64 = float32_pcm_to_b64(samples, n_samples);
             ProtocolMetrics metrics = make_runtime_metrics(
                 audio_state->octx, 0.0, 0.0, elapsed_ms(response_start));
             json ev = make_audio_delta(audio_state->session_id, response_id, b64, metrics);
+            if (audio_state->echo_unit_ref) {
+                add_unit_ref(ev, input_id, unit_index);
+            }
             if (audio_state->sender) {
                 audio_state->sender->send(ev);
             }
@@ -1732,6 +1753,7 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
     std::string raw;
     std::string close_reason = "client_disconnected";
     int response_seq = 0;
+    int duplex_unit_seq = 0; // committed duplex frames, i.e. the next frame's unit_index
     std::map<std::string, std::string> fc_tool_deltas;  // tool_call_id -> accumulated deltas
 
     while (true) {
@@ -2324,6 +2346,24 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
             int input_index = ++msg_counter;
             double prefill_ms = 0.0;
             int turn_vision_slices = parsed_input.video_frames_b64.empty() ? 0 : 1;
+            const std::string frame_input_id = parsed_input.input_id;
+            const int unit_index = duplex_unit_seq++;
+            if (audio_state->echo_unit_ref) {
+                std::lock_guard<std::mutex> lk(audio_state->mtx);
+                // Audio lags the text and may be emitted by a later frame's
+                // decode; keep the recent 64 frames.
+                audio_state->units[unit_index] = {frame_input_id, response_id};
+                while (!audio_state->units.empty() &&
+                       audio_state->units.begin()->first < unit_index - 64) {
+                    audio_state->units.erase(audio_state->units.begin());
+                }
+            }
+            auto tag = [&](json ev) {
+                if (audio_state->echo_unit_ref) {
+                    add_unit_ref(ev, frame_input_id, unit_index);
+                }
+                return ev;
+            };
 
             // Write audio to temp WAV
             if (!parsed_input.audio_b64.empty()) {
@@ -2405,12 +2445,12 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                 if (!frag.empty()) {
                     if (frag == "__IS_LISTEN__") {
                         // Model switched to listen
-                        send_event(make_listen_delta(
+                        send_event(tag(make_listen_delta(
                             session_id, response_id,
                             make_runtime_metrics(octx, prefill_ms,
                                                  elapsed_ms(t_generate_start),
                                                  elapsed_ms(t_request_start), 0,
-                                                 turn_vision_slices)));
+                                                 turn_vision_slices))));
                         break; // Done for this input
                     } else if (frag == "__END_OF_TURN__") {
                         // Turn ended — will be handled by response.done
@@ -2419,12 +2459,12 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                         const std::string text = sanitize_utf8_stream(utf8_pending, frag);
                         full_text += text;
                         if (!text.empty()) {
-                            send_event(make_text_delta(
+                            send_event(tag(make_text_delta(
                                 session_id, response_id, text,
                                 make_runtime_metrics(octx, prefill_ms,
                                                      elapsed_ms(t_generate_start),
                                                      elapsed_ms(t_request_start), 0,
-                                                     turn_vision_slices)));
+                                                     turn_vision_slices))));
                         }
                     }
                 }
@@ -2456,12 +2496,12 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                 const std::string text = sanitize_utf8_stream(utf8_pending, "", true);
                 if (!text.empty()) {
                     full_text += text;
-                    send_event(make_text_delta(
+                    send_event(tag(make_text_delta(
                         session_id, response_id, text,
                         make_runtime_metrics(octx, prefill_ms,
                                              elapsed_ms(t_generate_start),
                                              elapsed_ms(t_request_start), 0,
-                                             turn_vision_slices)));
+                                             turn_vision_slices))));
                 }
             }
             bool emitted_audio = false;
@@ -2472,12 +2512,12 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
             if (!full_text.empty() || emitted_audio) {
                 // Full-duplex speak responses also need an explicit completion
                 // boundary; pure listen steps are represented by listen delta only.
-                send_event(make_response_done(
+                send_event(tag(make_response_done(
                     session_id, response_id, full_text, /*audio_base64*/"",
                     "turn_end",
                     make_runtime_metrics(octx, prefill_ms, generate_ms,
                                          elapsed_ms(t_request_start), 0,
-                                         turn_vision_slices)));
+                                         turn_vision_slices))));
             }
         }
     }
