@@ -11,6 +11,13 @@
 #include <thread>
 #include <vector>
 
+#include <fcntl.h>
+#include <unistd.h>
+#if defined(__APPLE__) && defined(__MACH__)
+#include <limits.h>
+#include <mach-o/dyld.h>
+#endif
+
 #include <cpp-httplib/httplib.h>
 
 #include "ws_handler.h"
@@ -24,6 +31,88 @@
 #include "vision.h"
 
 namespace fs = std::filesystem;
+
+// tools/omni/assets/default_ref_audio/default_ref_audio.wav, generated at build
+// time by scripts/xxd.cmake (default_ref_audio_wav[] / default_ref_audio_wav_len).
+namespace {
+#include "default_ref_audio.wav.hpp"
+}
+
+// Resolve the O5 default reference audio: env, cwd-relative path, paths
+// relative to the executable, then the copy embedded at build time (written
+// once to a temporary file) so a server started outside the repository still
+// has one.
+static std::string o5_default_ref_audio_path() {
+    static const char * const kRel = "tools/omni/assets/default_ref_audio/default_ref_audio.wav";
+    auto usable = [](const std::string & p) {
+        return !p.empty() && fs::is_regular_file(p);
+    };
+    if (const char * env = std::getenv("OMNI_O5_DEFAULT_REF_AUDIO")) {
+        if (usable(env)) {
+            return env;
+        }
+    }
+    if (usable(kRel)) {
+        return kRel;
+    }
+    std::string exe_dir;
+#if defined(__APPLE__) && defined(__MACH__)
+    {
+        char buf[PATH_MAX];
+        uint32_t size = sizeof(buf);
+        if (_NSGetExecutablePath(buf, &size) == 0) {
+            std::error_code ec;
+            const fs::path p = fs::weakly_canonical(fs::path(buf), ec);
+            exe_dir = (ec ? fs::path(buf) : p).parent_path().string();
+        }
+    }
+#else
+    {
+        char buf[FILENAME_MAX];
+        const ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+        if (n > 0) {
+            buf[n] = 0;
+            exe_dir = fs::path(buf).parent_path().string();
+        }
+    }
+#endif
+    if (!exe_dir.empty()) {
+        for (const std::string & cand : {
+                 (fs::path(exe_dir) / "default_ref_audio.wav").string(),
+                 (fs::path(exe_dir) / kRel).string(),
+                 (fs::path(exe_dir) / ".." / ".." / kRel).string()}) {
+            if (usable(cand)) {
+                return cand;
+            }
+        }
+    }
+    static const std::string embedded = []() -> std::string {
+        const char * tmp = std::getenv("TMPDIR");
+        std::string pattern = std::string(tmp && *tmp ? tmp : "/tmp") +
+                              "/omni-o5-default-ref-audio-XXXXXX";
+        std::vector<char> path(pattern.begin(), pattern.end());
+        path.push_back('\0');
+        const int fd = mkstemp(path.data());
+        if (fd < 0) {
+            return "";
+        }
+        const unsigned char * data = default_ref_audio_wav;
+        const size_t len = default_ref_audio_wav_len;
+        size_t off = 0;
+        while (off < len) {
+            const ssize_t w = write(fd, data + off, len - off);
+            if (w <= 0) {
+                close(fd);
+                unlink(path.data());
+                return "";
+            }
+            off += (size_t) w;
+        }
+        close(fd);
+        return std::string(path.data());
+    }();
+    return embedded;
+}
 
 static double elapsed_ms(std::chrono::steady_clock::time_point start,
                          std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now()) {
@@ -214,6 +303,7 @@ static void reset_octx_for_session(omni_context * octx, const ParsedSessionInit 
     octx->n_past = 0;
     octx->n_keep = 0;
     octx->system_prompt_initialized = false;
+    octx->ref_audio_path.clear();
     octx->simplex_round_idx = 0;
     octx->wav_turn_base = 0;
     octx->round_start_positions.clear();
@@ -774,6 +864,9 @@ static omni_context * create_session_octx(common_params & params, const ParsedSe
         reset_octx_for_session(shared_octx, init, output_dir);
         apply_o5_duplex_defaults(p, shared_octx, init);
         apply_session_config(p, shared_octx, init);
+        if (shared_octx->version == omni::OmniVersion::O5 && duplex_mode && init.ref_audio_b64.empty()) {
+            shared_octx->ref_audio_path = o5_default_ref_audio_path();
+        }
         LOG_INF("create_session_octx: reused shared octx, duplex=%d, fc=%d, output_dir=%s\n",
                 duplex_mode, (int) fc_mode, output_dir.c_str());
         return shared_octx;
@@ -798,6 +891,9 @@ static omni_context * create_session_octx(common_params & params, const ParsedSe
     octx->duplex_mode = duplex_mode;
     apply_o5_duplex_defaults(p, octx, init);
     apply_session_config(p, octx, init);
+    if (octx->version == omni::OmniVersion::O5 && duplex_mode && init.ref_audio_b64.empty()) {
+        octx->ref_audio_path = o5_default_ref_audio_path();
+    }
 
     // Voice clone / system prompt
     if (duplex_mode && !init.system_prompt.empty()) {
