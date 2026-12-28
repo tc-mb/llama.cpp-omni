@@ -31,6 +31,7 @@
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#include "llama-win-pread.h"
 #else
 #include <fcntl.h>
 #include <sys/uio.h>

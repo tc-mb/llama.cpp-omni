@@ -12,13 +12,21 @@
 #include <vector>
 
 #include <fcntl.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 #if defined(__APPLE__) && defined(__MACH__)
 #include <limits.h>
 #include <mach-o/dyld.h>
 #endif
 
 #include <cpp-httplib/httplib.h>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 #include "ws_handler.h"
 #include "session.h"
@@ -66,6 +74,14 @@ static std::string o5_default_ref_audio_path() {
             exe_dir = (ec ? fs::path(buf) : p).parent_path().string();
         }
     }
+#elif defined(_WIN32)
+    {
+        wchar_t buf[MAX_PATH];
+        const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) {
+            exe_dir = fs::path(buf).parent_path().string();
+        }
+    }
 #else
     {
         char buf[FILENAME_MAX];
@@ -87,6 +103,22 @@ static std::string o5_default_ref_audio_path() {
         }
     }
     static const std::string embedded = []() -> std::string {
+#ifdef _WIN32
+        std::error_code ec;
+        const fs::path dir = fs::temp_directory_path(ec);
+        if (ec) {
+            return "";
+        }
+        const fs::path path = dir / ("omni-o5-default-ref-audio-" + std::to_string(GetCurrentProcessId()) + ".wav");
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char *>(default_ref_audio_wav), (std::streamsize) default_ref_audio_wav_len);
+        out.close();
+        if (!out) {
+            fs::remove(path, ec);
+            return "";
+        }
+        return path.string();
+#else
         const char * tmp = std::getenv("TMPDIR");
         std::string pattern = std::string(tmp && *tmp ? tmp : "/tmp") +
                               "/omni-o5-default-ref-audio-XXXXXX";
@@ -110,6 +142,7 @@ static std::string o5_default_ref_audio_path() {
         }
         close(fd);
         return std::string(path.data());
+#endif
     }();
     return embedded;
 }
