@@ -36,20 +36,29 @@ extern "C" void ggml_cann_unpack_k(void * stream, void * map, void * weights, vo
 namespace cann_kquant::few_row {
 constexpr uint32_t experts    = 256;
 constexpr uint32_t top_k      = 8;
-constexpr uint32_t max_tokens = 32;
+constexpr uint32_t max_tokens = 128;
 constexpr uint32_t entries    = top_k * max_tokens;
 constexpr uint32_t rows       = 8; // activations per group
 constexpr uint32_t batch      = 8; // groups per BatchMatMul
 
+// Each nonempty bucket has at most rows-1 padding entries, including the invalid bucket.
+constexpr uint32_t capacity(uint32_t n) {
+    const uint32_t limit = (n + (rows - 1) * (experts + 1)) / rows;
+    return ((limit < n ? limit : n) + batch - 1) / batch * batch;
+}
+static_assert(capacity(32 * top_k) == 256 && capacity(64 * top_k) == 288 && capacity(entries) == 352);
+
 // Offsets in int32_t elements. The first 32-byte block holds the live
 // group count. All following arrays start on a DMA block boundary.
 constexpr uint32_t ids     = 8;
-constexpr uint32_t restore = ids + entries;
+constexpr uint32_t restore = ids + capacity(entries);
 constexpr uint32_t gather  = restore + entries;
-constexpr uint32_t words   = gather + entries * rows;
+constexpr uint32_t words   = gather + capacity(entries) * rows;
 static_assert(top_k == batch && top_k * sizeof(int32_t) == 32);
 } // namespace cann_kquant::few_row
 
+extern "C" void ggml_cann_unpack_selected_k(void * stream, void * map, void * weights, void * ids, void * output,
+                                            uint32_t bytes, uint32_t tiles, uint64_t stride, uint32_t cores);
 extern "C" void ggml_cann_route_k(void * stream, void * ids, void * plan, uint32_t tokens,
                                   uint32_t row_bytes, bool down);
 extern "C" void ggml_cann_unpack_grouped_k(void * stream, void * map, void * weights, void * plan, void * output,

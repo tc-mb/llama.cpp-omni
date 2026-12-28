@@ -303,7 +303,7 @@ Check actual device placement and nonzero test counts; an unsupported test may b
 `-DSOC_TYPE=Ascend950PR_9579` (or your exact `Ascend950PR_95xx` variant) and a
 separate `build-950pr` directory. The three commands above should run 6, 5 and 2
 tests respectively on CANN0. This target does not enable K-quants on 950DT.
-For optional grouped MoE prefill on `Ascend950PR_9579`, see
+For optional MoE prefill and decode kernels on `Ascend950PR_9579`, see
 [`GGML_CANN_KQUANT_FEW_ROW`](#ggml_cann_kquant_few_row).
 Ascend 950 rejects the backend's `aclnnFusedInferAttentionScoreV2` interface,
 so CANN reports Flash Attention as unsupported even with K-quants disabled.
@@ -434,24 +434,36 @@ on an idle device. The test uses two backends on device 0 and synthetic weights.
 ### GGML_CANN_KQUANT_FEW_ROW
 
 Experimental, **off by default**. Set `GGML_CANN_KQUANT_FEW_ROW=on` before
-creating a backend to group routed `MUL_MAT_ID` projections on `Ascend950PR_9579`.
-Requires `GGML_CANN_KQUANTS=ON` in eager mode. This is independent of the
-F32 weight cache and does not change GGUF or quantize activations.
+creating a backend to accelerate routed `MUL_MAT_ID` projections on
+`Ascend950PR_9579`. Requires `GGML_CANN_KQUANTS=ON` in eager mode. The kernels
+keep the original GGUF layout and F32 activations and work independently of
+the F32 weight cache.
 
-The grouped path handles 8–32 tokens, 8 selections out of 256 experts, and
-F32 activations with broadcast 2048 → 512 or per-slot 512 → 2048 projections.
-The I32 routing table must be 32-byte aligned with a row stride of 8 or 256
-elements. Other supported layouts, including single-token decode and other
-Top-K values, keep the original per-token path. Changing the matmul shape
-can affect rounding, notably for Top-6 and Top-7.
+Each eligible operation selects 8 of 256 experts and uses either a broadcast
+2048 → 512 projection or a per-slot 512 → 2048 projection. The I32 routing
+table must be 32-byte aligned with a row stride of 8 or 256 elements. Q4_K and
+Q6_K use register-based unpacking; Q3_K uses the generic unpacker.
 
-Each group reuses an unpacked expert for up to eight rows. The device skips
-unpacking empty groups, but batched matmul still computes padded rows. This
-can slow down workloads with little expert reuse. Each backend lazily allocates
-20 MiB plus a small routing table outside the weight cache budget, in addition
-to the normal temporary weights and ACLNN workspace. If this allocation would
-leave less than 2 GiB of free HBM or fails for lack of resources, that backend
-keeps the per-token path until recreated.
+- **1 token:** unpack the selected experts directly, keeping the original
+  matmul shapes. No grouping or routing scratch is needed.
+- **8–128 tokens:** group up to eight rows per expert and use batched matmul.
+  At 128 tokens the backend reserves at most 352 groups for 1,024 selections.
+  Empty groups skip unpacking, but matmul still computes padded rows, so
+  workloads with little expert reuse may be slower.
+- **Other token counts, Top-K values or supported layouts:** keep the original
+  per-token path. Eligibility is checked per operation, including when the
+  model varies Top-K by layer or phase. Changing the matmul shape can affect
+  rounding, notably for Top-6 and Top-7.
+
+Use `-b 128 -ub 128` to allow a full 128-token microbatch. When comparing
+outputs with the option off and on, keep the microbatch size fixed: changing
+it can change floating-point results even with the option off.
+
+The first grouped operation on each backend allocates about 27.52 MiB of
+scratch outside the weight cache budget, in addition to the normal temporary
+weights and ACLNN workspace. If this allocation would leave less than 2 GiB
+of free HBM or fails for lack of resources, the backend disables both fast
+paths until recreated.
 
 With tests enabled and `GGML_BACKEND_DL=OFF`, compare both paths on an idle
 device 0 with at least 3 GiB free. Check that the test runs rather than skips:

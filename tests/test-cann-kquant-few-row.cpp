@@ -40,7 +40,7 @@ static void check(ggml_backend_t reference, ggml_backend_t candidate, ggml_type 
     ggml_backend_tensor_set(x, input.data(), 0, ggml_nbytes(x));
     // Mix rows from a quantized bank to distinguish experts and output rows
     // without quantizing a full 256-expert layer on the CPU.
-    const bool all_experts = grouped && tokens == 32;
+    const bool all_experts = grouped && tokens >= 32;
     std::vector<float> rows(k * 256);
     std::generate(rows.begin(), rows.end(), sample);
     std::vector<uint8_t> bank(256 * storage->nb[1]);
@@ -66,7 +66,7 @@ static void check(ggml_backend_t reference, ggml_backend_t candidate, ggml_type 
             for (int s = 0; s < slots; ++s) {
                 int e = s == 0 ? 255 : (t * 3 + 5 * s) % 16;
                 if (all_experts) {
-                    e = t * slots + s;
+                    e = std::min(255, t * slots + s);
                 }
                 routes[t * stride + s] = pass ? (s < 3 ? 255 : 0) : e;
             }
@@ -115,8 +115,9 @@ int main() {
     check(ref.get(), a.get(), GGML_TYPE_Q4_K, false, 32, 6, 256, false);
     check(ref.get(), a.get(), GGML_TYPE_Q4_K, false, 32, 7, 256, false);
     check(ref.get(), a.get(), GGML_TYPE_Q4_K, false,  1, 8,   8, false);
+    check(ref.get(), a.get(), GGML_TYPE_Q6_K, true,   1, 8, 256, false);
     check(ref.get(), a.get(), GGML_TYPE_Q4_K, false,  7, 8,   8, false);
-    check(ref.get(), a.get(), GGML_TYPE_Q4_K, false, 33, 8,   8, false);
+    check(ref.get(), a.get(), GGML_TYPE_Q4_K, false, 129, 8,   8, false);
     check(ref.get(), a.get(), GGML_TYPE_Q4_K, false,  8, 8,  16, false);
     check(ref.get(), a.get(), GGML_TYPE_Q4_K, false, 32, 8, 256, true);
     check(ref.get(), b.get(), GGML_TYPE_Q6_K, true,  31, 8, 256, true);
@@ -124,5 +125,15 @@ int main() {
     ggml_backend_ptr c(ggml_backend_cann_init(0));
     GGML_ASSERT(c);
     check(ref.get(), c.get(), GGML_TYPE_Q3_K, true,   8, 8,   8, true);
+    // At 128 tokens the first 256 entries open distinct groups. Sending all
+    // remaining entries to expert 255 attains the 352-group bound.
+    for (int tokens : {33, 63, 64, 65, 127, 128}) {
+        for (bool down : {false, true}) {
+            ggml_backend_ptr extra(ggml_backend_cann_init(0));
+            GGML_ASSERT(extra);
+            check(ref.get(), extra.get(), down ? GGML_TYPE_Q6_K : GGML_TYPE_Q4_K, down, tokens, 8,
+                  tokens % 2 ? 8 : 256, true);
+        }
+    }
     return 0;
 }

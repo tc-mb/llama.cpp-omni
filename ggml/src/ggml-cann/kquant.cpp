@@ -134,16 +134,26 @@ bool try_few_row(ggml_backend_cann_context & ctx, ggml_tensor * dst, void * map,
     const bool down = x->ne[1] == few::top_k;
     // BatchMatMul and the flattened Mm are not bitwise interchangeable for
     // arbitrary shapes (notably Top-6/7). Keep the token path for those.
-    if (ids->ne[0] != few::top_k || ids->ne[1] < 8 || ids->ne[1] > few::max_tokens || w->ne[2] != few::experts ||
+    const bool single = ids->ne[1] == 1;
+    if (ids->ne[0] != few::top_k || (!single && ids->ne[1] < 8) ||
+        ids->ne[1] > few::max_tokens || w->ne[2] != few::experts ||
         !((k == hidden && m == intermediate && x->ne[1] == 1) || (k == intermediate && m == hidden && down)) ||
         (ids->nb[1] != few::top_k * sizeof(int32_t) && ids->nb[1] != few::experts * sizeof(int32_t)) ||
         uintptr_t(ids->data) % 32 != 0) {
         return false;
     }
 
-    // At most one group per entry. Both projections have K + M = 2560.
+    if (single) {
+        ggml_cann_unpack_selected_k(ctx.stream(), map, w->data, ids->data, work.get(), ggml_type_size(w->type),
+                                    k * m / tile, w->nb[2], ctx.kquant_cores);
+        multiply(ctx, work.get(), x->data, dst->data, k, down ? m : few::top_k * m, 1, down ? few::top_k : 1,
+                 x->nb[1], down ? dst->nb[1] : few::top_k * dst->nb[1]);
+        return true;
+    }
+
+    // Reserve only the worst-case live groups, rounded to a full batch.
     // Only the storage is reused: IDs at the same address may change on every call.
-    constexpr size_t max_values = few::entries * few::rows * (hidden + intermediate);
+    constexpr size_t max_values = few::capacity(few::entries) * few::rows * (hidden + intermediate);
     constexpr size_t bytes = max_values * sizeof(float) + few::words * sizeof(int32_t);
     auto & scratch = ctx.kquant_few_row_scratch;
     if (!scratch.cache) {
@@ -159,7 +169,8 @@ bool try_few_row(ggml_backend_cann_context & ctx, ggml_tensor * dst, void * map,
     }
 
     const int64_t entries = ids->ne[1] * few::top_k;
-    const int64_t padded  = entries * few::rows;
+    const int64_t groups  = few::capacity(entries);
+    const int64_t padded  = groups * few::rows;
     auto * expanded = static_cast<float *>(scratch.cache);
     auto * sorted   = expanded + padded * k;
     auto * routes   = reinterpret_cast<int32_t *>(expanded + max_values);
@@ -167,12 +178,12 @@ bool try_few_row(ggml_backend_cann_context & ctx, ggml_tensor * dst, void * map,
     select_rows(ctx, work, static_cast<float *>(x->data), routes + few::gather, expanded,
                 k, down ? entries : ids->ne[1], padded);
 
-    // The device knows the actual group count. Submit the worst-case batch
-    // count without reading it back. Even the first batch may have empty slots.
+    // At least ceil(entries/rows) groups, including invalid IDs. The first
+    // batch therefore overwrites every slot before any padded batch can read it.
+    GGML_ASSERT(entries >= few::batch * few::rows);
     const size_t decoded = few::batch * k * m * sizeof(float);
     GGML_ASSERT(decoded <= work.actual_size);
-    ACL_CHECK(aclrtMemsetAsync(work.get(), decoded, 0, decoded, ctx.stream()));
-    for (int64_t first = 0; first < entries; first += few::batch) {
+    for (int64_t first = 0; first < groups; first += few::batch) {
         ggml_cann_unpack_grouped_k(ctx.stream(), map, w->data, routes, work.get(), ggml_type_size(w->type),
                                    k * m / tile, first, w->nb[2], ctx.kquant_cores);
         multiply(ctx, work.get(), expanded + first * few::rows * k, sorted + first * few::rows * m,
