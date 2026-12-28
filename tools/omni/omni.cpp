@@ -1256,6 +1256,13 @@ bool omni_o5_window_mode_parse(const std::string & name, O5WindowMode * mode) {
 bool omni_o5_window_configure(struct omni_context * c, const O5WindowConfig & cfg) {
     if (!c || c->version != omni::OmniVersion::O5 || !c->ctx_llama) return false;
     O5WindowConfig use = cfg;
+    // FC sessions only accept kv_surgery (basic/context FC semantics are unverified,
+    // and "off" would drop the capacity fallback).
+    if (c->fc_mode && use.mode != O5WindowMode::KV_SURGERY && use.mode != O5WindowMode::CAPACITY) {
+        LOG_WRN("o5 window: FC sessions only support kv_surgery; mode %s -> capacity\n",
+                o5_window_mode_name(use.mode));
+        use.mode = O5WindowMode::CAPACITY;
+    }
     if (o5_window_is_unit_mode(use.mode)) {
         llama_memory_t mem = llama_get_memory(c->ctx_llama);
         llama_memory_set_mrope_shift(mem, true);
@@ -1527,6 +1534,14 @@ static void o5_window_kv_surgery(omni_context * c) {
     const auto t0 = std::chrono::steady_clock::now();
     const int cells0 = o5_window_live_cells(c);
     if (by_tokens && cells0 <= max_tokens) return;
+    // FC non-spoken streams may span units (budget reached -> continued next unit).
+    // While a stream is open, defer sliding: relayout under it could cut the context
+    // a tool call is still generating against. Capacity sliding remains the fallback.
+    if (c->fc_mode && c->fc_ns_block != omni_context::FcBlock::None) {
+        print_with_timestamp("[o5-window] FC stream open, defer sliding (cells=%d units=%zu max=%d batch=%d)\n",
+                             cells0, w.units.size(), max_units, batch);
+        return;
+    }
     const size_t units0 = w.units.size();
     const int n_past0 = c->n_past;
     std::vector<O5Piece> prev;
@@ -1552,7 +1567,8 @@ static void o5_window_kv_surgery(omni_context * c) {
             LOG_ERR("o5 window: unit [%d, %d) has %d generated tokens but no marked generation end; "
                     "dropping it without reusing its KV\n", u.p0, u.p1, gen_len);
         }
-        const bool resort = !u.is_listen && gen_len > 0 && u.gen_p0 >= 0 &&
+        // FC listen units may also carry generated tool_call spans; rescue them too
+        const bool resort = (!u.is_listen || c->fc_mode) && gen_len > 0 && u.gen_p0 >= 0 &&
                             u.gen_p1 >= 0 && u.p1 - u.gen_p1 > 0 && u.gen_p0 > u.p0 && u.gen_p1 > u.gen_p0;
         if (resort) {
             // The generated span is moved into `previous` and stays live in the KV,
@@ -2222,6 +2238,20 @@ static void fc_emit_warning(omni_context * ctx_omni, const std::string & code,
     fc_emit(ctx_omni, std::move(ev));
 }
 
+// O5: a decode-step KV write failed (sampled tokens, slot / Unit boundaries).
+// n_past, KV and fc_history are out of sync afterwards; set llm_fail_reason
+// ("context_full" if the KV is full even after the slide, else "decode_failed")
+// so the server closes the session instead of decoding on garbage.
+static void o5_decode_failed(omni_context * ctx_omni) {
+    const int fill = ctx_omni->n_past - omni_kv_gap(ctx_omni);
+    const char * reason = fill + 1 > ctx_omni->n_ctx_llm ? "context_full" : "decode_failed";
+    const char * expected = nullptr;
+    if (ctx_omni->llm_fail_reason.compare_exchange_strong(expected, reason)) {
+        LOG_ERR("O5 decode: KV write failed (fill %d, n_ctx %d): %s\n",
+                fill, ctx_omni->n_ctx_llm, reason);
+    }
+}
+
 // Record the first protocol violation (model-side violation -> model_protocol_error,
 // framework/constrained-decoding inconsistency -> backend_error).
 static void fc_set_protocol_error(omni_context * ctx_omni,
@@ -2287,6 +2317,7 @@ static bool fc_eval_ids(omni_context * ctx_omni, common_params * params,
     std::vector<llama_token> toks(ids.begin(), ids.end());
     if (!eval_tokens(ctx_omni, params, toks, params->n_batch, &ctx_omni->n_past)) {
         LOG_ERR("O5 FC: eval_tokens failed for %zu tokens\n", ids.size());
+        o5_decode_failed(ctx_omni);
         return false;
     }
     ctx_omni->fc_history.insert(ctx_omni->fc_history.end(), ids.begin(), ids.end());
@@ -2648,6 +2679,10 @@ bool omni_fc_enabled(const struct omni_context * ctx_omni) {
 const std::string & omni_fc_protocol_error(const struct omni_context * ctx_omni) {
     static const std::string empty;
     return ctx_omni ? ctx_omni->fc_protocol_error : empty;
+}
+
+const char * omni_llm_fail_reason(const struct omni_context * ctx_omni) {
+    return ctx_omni ? ctx_omni->llm_fail_reason.load() : nullptr;
 }
 
 const std::string & omni_fc_protocol_error_code(const struct omni_context * ctx_omni) {
@@ -6796,6 +6831,20 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
                 LOG_WRN("OMNI_DUPLEX_SLOT_PROTOCOL=1 ignored: the LLM vocabulary has no slot boundary tokens\n");
             }
         }
+        // Python StreamDecoder.DUPLEX_CONTROL_TOKENS: kept out of the repetition
+        // history under ls_fix. Tokens the vocabulary lacks drop out.
+        ctx_omni->duplex_control_tokens.clear();
+        for (const char * text : {"<|listen|>", "<|speak|>", "<|tts_bos|>", "<|tts_eos|>", "<|tts_pad|>",
+                                  "<|chunk_eos|>", "<|chunk_tts_eos|>", "<|turn_eos|>", "<|interrupt|>",
+                                  "<|draft|>", "<|spk_bos|>", "<unit>", "</unit>",
+                                  "<user_video_slot>", "</user_video_slot>", "<user_audio_slot>",
+                                  "</user_audio_slot>", "<ai_spoken_slot>", "</ai_spoken_slot>"}) {
+            llama_token tok[4];
+            if (llama_tokenize(vocab, text, strlen(text), tok, 4, false, true) == 1 &&
+                (llama_vocab_get_attr(vocab, tok[0]) & (LLAMA_TOKEN_ATTR_CONTROL | LLAMA_TOKEN_ATTR_USER_DEFINED))) {
+                ctx_omni->duplex_control_tokens.push_back(tok[0]);
+            }
+        }
         if (duplex_mode) {
             print_with_timestamp("duplex slot protocol: %s (audio_slot=%d/%d video_slot=%d/%d ai_spoken_slot=%d/%d)\n",
                                  ctx_omni->duplex_slot_protocol ? "on" : "off",
@@ -6982,6 +7031,8 @@ void omni_prepare_for_reuse(struct omni_context * ctx_omni) {
     ctx_omni->audio_output_cb = nullptr;
     ctx_omni->unit_timing_cb = nullptr;
     ctx_omni->fc_event_cb = nullptr;
+    ctx_omni->llm_fail_reason.store(nullptr);
+    ctx_omni->audio_failed.store(false);
     omni_fc_reset_session(ctx_omni);
 
     print_with_timestamp("omni_prepare_for_reuse: inference threads stopped and queues cleared\n");
@@ -12442,7 +12493,9 @@ static llama_token duplex_take_spoken_slot_end(omni_context * ctx_omni) {
     return ctx_omni->special_token_ai_spoken_slot_end;
 }
 
-static void duplex_close_spoken_slot(omni_context * ctx_omni, common_params * params) {
+// Returns false when the closing token could not be written (KV write failure:
+// llm_fail_reason is set; FC protocol error: fc_protocol_error is set).
+static bool duplex_close_spoken_slot(omni_context * ctx_omni, common_params * params) {
     const llama_token id = duplex_take_spoken_slot_end(ctx_omni);
     if (id >= 0) {
         if (ctx_omni->fc_mode) {
@@ -12450,11 +12503,16 @@ static void duplex_close_spoken_slot(omni_context * ctx_omni, common_params * pa
             if (!fc_feed_framework_token(ctx_omni, params, omni::fc::Sym::AiSpokenSlotEnd)) {
                 LOG_ERR("O5 FC: closing spoken slot failed: %s\n",
                         ctx_omni->fc_protocol_error.c_str());
+                return false;
             }
-            return;
+            return true;
         }
-        eval_id(ctx_omni, params, id, &ctx_omni->n_past);
+        if (!eval_id(ctx_omni, params, id, &ctx_omni->n_past)) {
+            o5_decode_failed(ctx_omni);
+            return false;
+        }
     }
+    return true;
 }
 
 
@@ -12478,25 +12536,18 @@ static llama_token duplex_sample_o5(struct omni_context * ctx_omni, common_param
 
     const auto & sp     = params->sampling;
     const bool   greedy = sp.temp <= 0.0f;
-    // Opt-in duplex experiment: reserve listen/speak for position zero.
-    // Keep text sampling independent of control-token history.
-    static const bool binary = [] {
-        const char * v = std::getenv("OMNI_O5_BINARY_LS");
-        return v && std::strcmp(v, "1") == 0;
-    }();
     const llama_token listen = ctx_omni->special_token_listen;
     const llama_token speak = ctx_omni->special_token_speak;
-    const bool use_binary = binary && listen >= 0 && listen < n_vocab && speak >= 0 && speak < n_vocab;
-    if (use_binary) {
-        if (decision) {
-            return !ctx_omni->current_turn_ended || lg[speak] > lg[listen] ? speak : listen;
-        }
+
+    // <|listen|>/<|speak|> only ever follow the decision position in training
+    if (ctx_omni->ls_strict_unit && !decision) {
         mask(listen);
         mask(speak);
     }
     const llama_token chunk_eos = ctx_omni->special_token_chunk_eos;
-    if (chunk_eos >= 0 && (greedy ? argmax(lg) == chunk_eos :
-                           omni::o5_sampling::draw_selects(lg, chunk_eos, ctx_omni->duplex_rng))) {
+    if (!(ctx_omni->ls_strict_unit && decision) && chunk_eos >= 0 &&
+        (greedy ? argmax(lg) == chunk_eos :
+                  omni::o5_sampling::draw_selects(lg, chunk_eos, ctx_omni->duplex_rng))) {
         return chunk_eos;
     }
 
@@ -12542,10 +12593,8 @@ static llama_token duplex_sample_o5(struct omni_context * ctx_omni, common_param
         probs.resize(keep);
         id = cand[omni::o5_sampling::multinomial(probs, ctx_omni->duplex_rng)];
     }
-    if (!use_binary || (id != ctx_omni->special_token_turn_eos &&
-                        id != ctx_omni->special_token_chunk_tts_eos &&
-                        !(llama_vocab_get_attr(llama_model_get_vocab(llama_get_model(ctx_omni->ctx_llama)), id) &
-                          (LLAMA_TOKEN_ATTR_CONTROL | LLAMA_TOKEN_ATTR_USER_DEFINED)))) {
+    const auto & ctl = ctx_omni->duplex_control_tokens;
+    if (!ctx_omni->ls_fix || std::find(ctl.begin(), ctl.end(), id) == ctl.end()) {
         ctx_omni->duplex_generated_tokens.push_back(id);
     }
     return id;
@@ -12659,6 +12708,7 @@ static bool fc_close_spoken_tail(omni_context * ctx_omni, common_params * params
             return false;
         }
         if (!eval_tokens(ctx_omni, params, {id}, params->n_batch, &ctx_omni->n_past)) {
+            o5_decode_failed(ctx_omni);
             return false;
         }
         ctx_omni->fc_history.push_back(id);
@@ -12714,6 +12764,9 @@ static bool duplex_decode_spoken_fc_o5(omni_context * ctx_omni, common_params * 
     bool pad         = false;
     bool terminated  = false;
 
+    // start this unit's generated span; clear half-done state from a failed prior unit
+    o5_window_reset_gen(ctx_omni);
+
     for (int j = 0; j < max_new; j++) {
         if (ctx_omni->break_event.load()) break;
         if (!ctx_omni->fc_protocol_error.empty()) return false;
@@ -12740,16 +12793,24 @@ static bool duplex_decode_spoken_fc_o5(omni_context * ctx_omni, common_params * 
                            symbol == omni::fc::Sym::SpokenTurnEos);
         if (collect) {
             float * hidden = nullptr;
-            eval_id_with_hidden(ctx_omni, params, id, &ctx_omni->n_past, hidden);
+            if (!eval_id_with_hidden(ctx_omni, params, id, &ctx_omni->n_past, hidden)) {
+                o5_decode_failed(ctx_omni);
+                return false;
+            }
             if (hidden != nullptr) {
                 tts_ids.push_back(id);
                 tts_hidden.insert(tts_hidden.end(), hidden, hidden + n_embd);
             }
             free(hidden);
-        } else {
-            eval_id(ctx_omni, params, id, &ctx_omni->n_past);
+        } else if (!eval_id(ctx_omni, params, id, &ctx_omni->n_past)) {
+            o5_decode_failed(ctx_omni);
+            return false;
         }
         ctx_omni->fc_history.push_back(id);
+        // kv_surgery bookkeeping: j == 0 is the listen/speak decision token
+        if (j > 0) {
+            o5_window_note_gen(ctx_omni, id);
+        }
         if (symbol == omni::fc::Sym::Ordinary) {
             text_ids.push_back(id);
         }
@@ -12794,7 +12855,9 @@ static bool duplex_decode_spoken_fc_o5(omni_context * ctx_omni, common_params * 
     }
     ctx_omni->fc_unit_speaking = is_speaking || pad;
 
-    duplex_close_spoken_slot(ctx_omni, params);
+    if (!duplex_close_spoken_slot(ctx_omni, params)) {
+        return false;
+    }
     if (!fc_open_non_spoken_slot(ctx_omni, params)) {
         return false;
     }
@@ -13084,9 +13147,11 @@ static bool duplex_decode_non_spoken_o5(omni_context * ctx_omni, common_params *
             [ctx_omni](int32_t t) { return fc_symbol_is_ordinary(ctx_omni, t); });
         if (!eval_id(ctx_omni, params, id, &ctx_omni->n_past)) {
             LOG_ERR("O5 FC: eval failed for non-spoken token %d\n", (int) id);
+            o5_decode_failed(ctx_omni);
             return false;
         }
         ctx_omni->fc_history.push_back(id);
+        o5_window_note_gen(ctx_omni, id);   // every sampled non-spoken token counts as generated
         used += 1;
         if (std::getenv("OMNI_FC_TRACE")) {
             fprintf(stderr, "[fc-trace] non-spoken: tok %d -> sym %d (%s)\n", (int) id,
@@ -13125,6 +13190,9 @@ static bool duplex_decode_non_spoken_o5(omni_context * ctx_omni, common_params *
     if (!fc_close_unit(ctx_omni, params)) {
         return false;
     }
+
+    // an FC unit is complete once </unit> is written (spoken + non-spoken slots)
+    o5_window_unit_end(ctx_omni);
 
     omni::fc::FcOutputEvent ev;
     ev.type = omni::fc::FcOutputEventType::UnitCommitted;
@@ -13253,6 +13321,17 @@ static bool duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
     bool is_listen   = false;
     bool end_of_turn = false;
 
+    // Python streaming_generate: binary needs both decision tokens in the vocabulary
+    const llama_token speak = ctx_omni->special_token_speak;
+    const bool ls_available = listen >= 0 && speak >= 0;
+    static const bool env_binary = [] {
+        const char * v = std::getenv("OMNI_O5_BINARY_LS");
+        return v && std::strcmp(v, "1") == 0;
+    }();
+    const bool ls_binary = (ctx_omni->ls_binary || env_binary) && ls_available;
+    float p_speak  = -1.0f;
+    int   decision = 0;
+
     o5_window_reset_gen(ctx_omni);
 
     for (int j = 0; j < max_new; j++) {
@@ -13261,9 +13340,28 @@ static bool duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
             stop = ctx_omni->special_token_chunk_eos;
             break;
         }
+        const bool decision_step = (j == 0);
+        if (decision_step && (ctx_omni->ls_log_prob || ls_binary) && ls_available) {
+            // StreamDecoder.speak_probability: softmax over {<|listen|>, <|speak|>} of raw logits
+            const float * lg = llama_get_logits_ith(ctx_omni->ctx_llama, -1);
+            p_speak = 1.0f / (1.0f + std::exp(lg[listen] - lg[speak]));
+        }
         llama_token id;
         if (force_listen) {
             id = listen;
+            decision = 1;
+        } else if (decision_step && ls_binary) {
+            // binary decision head: no sampling, no RNG draw, nothing enters the
+            // repetition history; an unfinished turn stays locked on speak
+            bool speak_now;
+            if (!ctx_omni->current_turn_ended) {
+                speak_now = true;
+                decision  = 2;
+            } else {
+                speak_now = p_speak > ctx_omni->ls_speak_threshold;
+                decision  = speak_now ? 3 : 4;
+            }
+            id = speak_now ? speak : listen;
         } else {
             if (duplex_trace_on()) {
                 step_trace += std::string(step_trace.empty() ? "" : ",") + "{" + duplex_trace_logits(ctx_omni) + "}";
@@ -13272,6 +13370,7 @@ static bool duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
             if (id == listen && !ctx_omni->current_turn_ended && ctx_omni->tts_bos_token_id >= 0) {
                 id = ctx_omni->tts_bos_token_id;
             }
+            if (decision_step) decision = id == listen ? 6 : 5;
         }
         sampled.push_back(id);
         is_listen = (id == listen);
@@ -13308,6 +13407,13 @@ static bool duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
     for (llama_token t : unit_ids) {
         if (llama_vocab_get_attr(vocab, t) & (LLAMA_TOKEN_ATTR_CONTROL | LLAMA_TOKEN_ATTR_USER_DEFINED)) continue;
         text += common_token_to_piece(ctx_omni->ctx_llama, t, false);
+    }
+
+    ctx_omni->ls_last_p_speak.store(p_speak);
+    ctx_omni->ls_last_decision.store(decision);
+    if (p_speak >= 0.0f) {
+        print_with_timestamp("Duplex LS: p_speak=%.4f decision=%d threshold=%.3f\n", p_speak, decision,
+                             ls_binary ? ctx_omni->ls_speak_threshold : -1.0f);
     }
 
     // The TTS side reads these after the worker consumed the vectors below.

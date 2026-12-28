@@ -672,6 +672,10 @@ struct omni_context {
     unit_timing_cb_t unit_timing_cb;
     // O5: TTS/T2W inference failure; session audio is incomplete -> server closes session
     std::atomic<bool> audio_failed{false};
+    // O5: set when the LLM thread could not write a unit/decode step into the KV
+    // ("context_full" / "prefill_failed" / "decode_failed"). KV is untrustworthy
+    // afterwards; the server closes the session with this reason.
+    std::atomic<const char *> llm_fail_reason{nullptr};
     std::string python_t2w_script_dir;
     std::string python_t2w_model_dir;
     
@@ -720,6 +724,25 @@ struct omni_context {
     llama_token special_token_ai_spoken_slot_start  = -1;  // <ai_spoken_slot>
     llama_token special_token_ai_spoken_slot_end    = -1;  // </ai_spoken_slot>
     bool duplex_spoken_slot_open = false;
+
+    // O5 listen/speak decision policy (per session, from session.init config;
+    // defaults keep the legacy sampling path):
+    //   ls_binary      : decide at j == 0 by P(speak | listen, speak) > ls_speak_threshold
+    //   ls_fix         : control tokens stay out of the repetition history
+    //   ls_strict_unit : no chunk_eos pre-sample at j == 0, listen/speak masked at j >= 1
+    //   ls_log_prob    : compute p_speak at j == 0 and report it (never changes the decision)
+    bool  ls_binary          = false;
+    bool  ls_fix             = false;
+    bool  ls_strict_unit     = false;
+    bool  ls_log_prob        = false;
+    float ls_speak_threshold = 0.5f;
+    // Last unit's p_speak (< 0 when not computed) and decision kind
+    // (0 none, 1 forced_listen, 2 binary_locked_speak, 3 binary_speak, 4 binary_listen,
+    //  5 sampled_speak, 6 sampled_listen); written by the llm thread, read by the server.
+    std::atomic<float> ls_last_p_speak{-1.0f};
+    std::atomic<int>   ls_last_decision{0};
+    // O5 duplex control tokens present in the vocabulary (resolved at init)
+    std::vector<llama_token> duplex_control_tokens;
 
     // Duplex decoder state.
     std::vector<llama_token> duplex_generated_tokens;
@@ -903,6 +926,7 @@ void omni_set_unit_timing_callback(struct omni_context * ctx_omni, unit_timing_c
 void omni_fc_set_input_id(struct omni_context * ctx_omni, const std::string & input_id);
 bool omni_fc_enabled(const struct omni_context * ctx_omni);
 const std::string & omni_fc_protocol_error(const struct omni_context * ctx_omni);
+const char * omni_llm_fail_reason(const struct omni_context * ctx_omni);
 const std::string & omni_fc_protocol_error_code(const struct omni_context * ctx_omni);
 const std::string & omni_fc_protocol_error_detail(const struct omni_context * ctx_omni);
 const std::string & omni_fc_protocol_error_state(const struct omni_context * ctx_omni);
