@@ -262,6 +262,14 @@ static void reset_octx_for_session(omni_context * octx, const ParsedSessionInit 
     octx->ls_speak_threshold = 0.5f;
     octx->ls_last_p_speak.store(-1.0f);
     octx->ls_last_decision.store(0);
+    octx->strategy_hd = false;
+    octx->strategy_hd_max_slice_nums = 4;
+    {
+        std::lock_guard<std::mutex> lk(octx->hd_mtx);
+        octx->hd_frames_submitted = 0;
+        octx->hd_units_decoded = 0;
+        octx->hd_next_slices = 1;
+    }
     octx->llm_fail_reason.store(nullptr);
     octx->audio_failed.store(false);
 
@@ -433,9 +441,25 @@ static void apply_session_config(common_params & params, omni_context * octx, co
     if (init.config.contains("text_repetition_window_size") && init.config.at("text_repetition_window_size").is_number_integer()) {
         params.sampling.penalty_last_n = std::max(0, init.config.at("text_repetition_window_size").get<int>());
     }
-    // LS decision policy is not used by FC sessions (FC samples through its FSM)
+    // LS decision policy and strategy_hd are duplex options ignored by FC sessions
+    // (FC samples through its FSM and always feeds one unsliced frame per unit).
     if (!octx->fc_mode) {
         apply_ls_decision_config(octx, init.config);
+        octx->strategy_hd = ws_config_bool(init.config, "strategy_hd", false);
+        if (init.config.contains("strategy_hd_max_slice_nums") &&
+            init.config.at("strategy_hd_max_slice_nums").is_number_integer()) {
+            const int v = init.config.at("strategy_hd_max_slice_nums").get<int>();
+            if (v >= 1 && v <= 9) {
+                octx->strategy_hd_max_slice_nums = v;
+            } else {
+                LOG_WRN("WS /backend: strategy_hd_max_slice_nums=%d out of [1, 9], keeping %d\n",
+                        v, octx->strategy_hd_max_slice_nums);
+            }
+        }
+        if (octx->strategy_hd) {
+            LOG_INF("WS /backend: strategy_hd on, %d slices after a speak unit\n",
+                    octx->strategy_hd_max_slice_nums);
+        }
     }
 }
 
@@ -2331,15 +2355,12 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
             tmp_files.audio_path.clear();
             tmp_files.image_path.clear();
 
-            // force_listen: caller forces this step to LISTEN — skip decoding
-            // and immediately report a listen delta, then wait for next input.
+            // force_listen: caller forces this frame to LISTEN. It still goes
+            // through stream_decode: the duplex LLM thread pairs every prefill
+            // with one decode, and the forced LISTEN is applied there after the
+            // frame's prefill lands in the KV cache.
             if (parsed_input.force_listen) {
-                send_event(make_listen_delta(
-                    session_id, response_id,
-                    make_runtime_metrics(octx, prefill_ms, 0.0,
-                                         elapsed_ms(t_request_start), 0,
-                                         turn_vision_slices)));
-                continue;
+                octx->force_listen_next.store(true);
             }
 
             // Decode: start background thread, poll text_queue on this thread

@@ -5993,6 +5993,7 @@ struct DuplexEncodeReq {
     std::string img_fname;
     int         index;
     int         max_slice_nums;
+    int         hd_seq = -1;  // O5 strategy_hd: position among the session's frames
     std::shared_ptr<std::vector<float>> pcm;
     std::shared_ptr<const std::vector<uint8_t>> image_bytes;
     std::shared_ptr<const vision_image_u8> decoded_image;
@@ -7033,6 +7034,15 @@ void omni_prepare_for_reuse(struct omni_context * ctx_omni) {
     ctx_omni->fc_event_cb = nullptr;
     ctx_omni->llm_fail_reason.store(nullptr);
     ctx_omni->audio_failed.store(false);
+    ctx_omni->force_listen_next.store(false);
+    ctx_omni->strategy_hd = false;
+    ctx_omni->strategy_hd_max_slice_nums = 4;
+    {
+        std::lock_guard<std::mutex> lock(ctx_omni->hd_mtx);
+        ctx_omni->hd_frames_submitted = 0;
+        ctx_omni->hd_units_decoded = 0;
+        ctx_omni->hd_next_slices = 1;
+    }
     omni_fc_reset_session(ctx_omni);
 
     print_with_timestamp("omni_prepare_for_reuse: inference threads stopped and queues cleared\n");
@@ -11708,7 +11718,21 @@ static void duplex_encoder_thread_func(omni_context * ctx_omni, common_params * 
 
         static const int slice_cap = std::getenv("OMNI_SLICE_CAP") ? std::atoi(std::getenv("OMNI_SLICE_CAP")) : 1;
         int effective_slices = req->max_slice_nums;
-        if (has_img && req->max_slice_nums >= 1) {
+        if (has_img && ctx_omni->version == omni::OmniVersion::O5 && req->hd_seq >= 0) {
+            // strategy_hd: the slice count follows the previous unit's listen/speak result
+            int slices = 1;
+            {
+                std::unique_lock<std::mutex> lk(ctx_omni->hd_mtx);
+                while (ctx_omni->hd_units_decoded < req->hd_seq && dup->running.load()) {
+                    ctx_omni->hd_cv.wait_for(lk, std::chrono::milliseconds(50));
+                }
+                slices = ctx_omni->hd_next_slices;
+            }
+            print_with_timestamp("Duplex encoder: strategy_hd frame %d -> max_slice_nums=%d\n",
+                                 req->index, slices);
+            vision_set_max_slice_nums(ctx_omni->ctx_vision, slices);
+            effective_slices = slices;
+        } else if (has_img && req->max_slice_nums >= 1) {
             effective_slices = std::min(req->max_slice_nums, slice_cap);
             vision_set_max_slice_nums(ctx_omni->ctx_vision, effective_slices);
         } else if (has_img && ctx_omni->version == omni::OmniVersion::O5) {
@@ -13372,10 +13396,13 @@ static bool duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
                 ctx_omni->special_token_speak, listen);
     }
     const bool continuing_turn = !ctx_omni->current_turn_ended;
+    const bool forced_by_caller = ctx_omni->force_listen_next.exchange(false);
     const bool startup = !ctx_omni->live_skip_startup && (!ctx_omni->duplex_unit_cb || !continuing_turn) &&
                          ctx_omni->force_listen_used < ctx_omni->force_listen_count;
-    if (startup) ctx_omni->force_listen_used++;
-    const bool force_listen = startup || ctx_omni->live_listen_only;
+    if (startup || (forced_by_caller && ctx_omni->force_listen_used < ctx_omni->force_listen_count)) {
+        ctx_omni->force_listen_used++;
+    }
+    const bool force_listen = startup || forced_by_caller || ctx_omni->live_listen_only;
     const auto start_rng = ctx_omni->duplex_rng;
     const size_t start_sampled = ctx_omni->duplex_generated_tokens.size();
 
@@ -13485,6 +13512,16 @@ static bool duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
     if (p_speak >= 0.0f) {
         print_with_timestamp("Duplex LS: p_speak=%.4f decision=%d threshold=%.3f\n", p_speak, decision,
                              ls_binary ? ctx_omni->ls_speak_threshold : -1.0f);
+    }
+    if (ctx_omni->strategy_hd) {
+        // HF: next frame slices with strategy_hd_max_slice_nums after a speak unit, else 1
+        {
+            std::lock_guard<std::mutex> lk(ctx_omni->hd_mtx);
+            ctx_omni->hd_next_slices = (!is_listen && !sampled.empty())
+                ? ctx_omni->strategy_hd_max_slice_nums : 1;
+            ctx_omni->hd_units_decoded++;
+        }
+        ctx_omni->hd_cv.notify_all();
     }
 
     // The TTS side reads these after the worker consumed the vectors below.
@@ -13647,8 +13684,11 @@ static bool duplex_do_decode(omni_context * ctx_omni, common_params * params,
         return true;
     }
 
-    if (!o5_unit && ctx_omni->force_listen_used < ctx_omni->force_listen_count) {
-        ctx_omni->force_listen_used++;
+    const bool forced_by_caller_legacy = ctx_omni->force_listen_next.exchange(false);
+    if (!o5_unit && (forced_by_caller_legacy || ctx_omni->force_listen_used < ctx_omni->force_listen_count)) {
+        if (ctx_omni->force_listen_used < ctx_omni->force_listen_count) {
+            ctx_omni->force_listen_used++;
+        }
         if (ctx_omni->special_token_listen >= 0) {
             common_sampler_accept(ctx_omni->ctx_sampler, ctx_omni->special_token_listen, true);
             std::vector<llama_token> tokens = {ctx_omni->special_token_listen};
@@ -14118,6 +14158,10 @@ static bool duplex_prefill(omni_context * ctx_omni,
     req->img_fname      = img_fname;
     req->index          = index;
     req->max_slice_nums = max_slice_nums;
+    if (ctx_omni->version == omni::OmniVersion::O5 && ctx_omni->strategy_hd && !ctx_omni->fc_mode) {
+        std::lock_guard<std::mutex> lk(ctx_omni->hd_mtx);
+        req->hd_seq = ctx_omni->hd_frames_submitted++;
+    }
     req->pcm            = pcm;
     req->image_bytes    = image_bytes;
     req->decoded_image  = decoded_image;
@@ -14781,8 +14825,11 @@ bool stream_decode(struct omni_context * ctx_omni, std::string debug_dir, int ro
     if (ctx_omni->duplex_mode) {
         print_with_timestamp("stream_decode: 双工模式，跳过 assistant prompt\n");
 
-        if (ctx_omni->force_listen_used < ctx_omni->force_listen_count) {
-            ctx_omni->force_listen_used++;
+        const bool forced_by_caller = ctx_omni->force_listen_next.exchange(false);
+        if (forced_by_caller || ctx_omni->force_listen_used < ctx_omni->force_listen_count) {
+            if (ctx_omni->force_listen_used < ctx_omni->force_listen_count) {
+                ctx_omni->force_listen_used++;
+            }
             {
                 std::lock_guard<std::mutex> llama_lock(ctx_omni->llama_mtx);
                 if (ctx_omni->special_token_listen >= 0) {
