@@ -1896,6 +1896,11 @@ static bool ggml_cann_compute_forward(ggml_backend_cann_context & ctx, struct gg
                 case GGML_UNARY_OP_EXP:
                     GGML_CANN_CALL_OP_UNARY(Exp);
                     break;
+#ifdef ASCEND_950PR
+                case GGML_UNARY_OP_FLOOR:
+                    GGML_CANN_CALL_OP_UNARY(Floor);
+                    break;
+#endif
                 case GGML_UNARY_OP_ELU:
                     ggml_cann_elu(ctx, dst);
                     break;
@@ -2485,6 +2490,10 @@ static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_ten
     switch (op->op) {
         case GGML_OP_UNARY:
             switch (ggml_get_unary_op(op)) {
+#ifdef ASCEND_950PR
+                case GGML_UNARY_OP_FLOOR:
+                    return op->src[0]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
+#endif
                 case GGML_UNARY_OP_SILU:
                     return op->src[0]->type != GGML_TYPE_BF16;
                 case GGML_UNARY_OP_ABS:
@@ -2739,8 +2748,15 @@ static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_ten
             return true;
         case GGML_OP_SCALE:
             float bias;
-            memcpy(&bias, (const float *) (op->op_params) + 1, sizeof(float));
-            return bias == 0.0f;  // TODO: support bias != 0.0f
+            memcpy(&bias, op->op_params + 1, sizeof(bias));
+#ifdef ASCEND_950PR
+            if (bias != 0.0f) {
+                float scale;
+                memcpy(&scale, op->op_params, sizeof(scale));
+                return scale == 1.0f && op->src[0]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
+            }
+#endif
+            return bias == 0.0f;
         case GGML_OP_SOFT_MAX:
             // TODO: support attention sinks [TAG_ATTN_SINKS]
             if (op->src[2]) {

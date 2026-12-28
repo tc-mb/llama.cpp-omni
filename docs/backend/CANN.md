@@ -311,6 +311,11 @@ Use `-fa off` for the unfused graph. Keep the same Flash Attention setting when
 restoring saved sequences: `auto` and `off` can use different V cache layouts
 even when both run unfused attention.
 
+The 950PR build also supports F32 `FLOOR` and F32 `SCALE` with a nonzero bias
+when the scale factor is 1. These operations do not require K-quants. Test
+them with `test-backend-ops test -b CANN0 -o FLOOR,SCALE -j 1`. Other scale
+factors still require zero bias.
+
 **310P (experimental, tested on 310P3 with CANN 9.2.2).** Substitute
 `-DSOC_TYPE=Ascend310P3` and `build-310p` in the example above. The Cube path
 cannot keep F32 inputs in F32. This build uses vector multiplication and reduction

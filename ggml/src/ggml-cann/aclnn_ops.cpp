@@ -507,6 +507,17 @@ void ggml_cann_scale(ggml_backend_cann_context & ctx, ggml_tensor * dst) {
     acl_tensor_ptr acl_src = ggml_cann_create_tensor(src);
     acl_tensor_ptr acl_dst = ggml_cann_create_tensor(dst);
 
+#ifdef ASCEND_950PR
+    float bias;
+    memcpy(&bias, dst->op_params + 1, sizeof(bias));
+    if (bias != 0.0f) {
+        // Adds computes src + alpha * other, not alpha * src + other.
+        GGML_ASSERT(v == 1.0f && src->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
+        acl_scalar_ptr offset = ggml_cann_create_scalar(&bias, aclDataType::ACL_FLOAT);
+        GGML_CANN_CALL_ACLNN_OP(ctx, Adds, acl_src.get(), offset.get(), scale.get(), acl_dst.get());
+        return;
+    }
+#endif
     GGML_CANN_CALL_ACLNN_OP(ctx, Muls, acl_src.get(), scale.get(), acl_dst.get());
 }
 

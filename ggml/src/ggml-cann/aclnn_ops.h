@@ -36,6 +36,9 @@
 #include <aclnnop/aclnn_tril.h>
 #include <aclnnop/aclnn_triu.h>
 #include <aclnnop/aclnn_exp.h>
+#ifdef ASCEND_950PR
+#    include <aclnnop/aclnn_floor.h>
+#endif
 #include <aclnnop/aclnn_gelu.h>
 #include <aclnnop/aclnn_gelu_v2.h>
 #include <aclnnop/aclnn_hardsigmoid.h>
@@ -160,16 +163,12 @@ void ggml_cann_clamp(ggml_backend_cann_context & ctx, ggml_tensor * dst);
  * @brief   Scales the elements of a ggml tensor by a constant factor using the
  *          CANN backend.
  *
- * @details This function multiplies each element of the input tensor `src` by
- *          a scaling factor `scale`, storing the result in the destination
- *          tensor `dst`. The operation is defined as:
- *          \f[
- *             dst = src \times scale
- *          \f]
+ * @details Computes `dst = src * scale + bias`. Nonzero bias is supported only
+ *          for F32 tensors with unit scale on 950PR.
  *
  * @param ctx The CANN context used for operations.
  * @param dst The destination tensor where the scaled values will be stored.
- *            dst->op is `GGML_OP_SCALE` and `scale` value is in dst->params.
+ *            dst->op is `GGML_OP_SCALE`; scale and bias are in dst->op_params.
  */
 void ggml_cann_scale(ggml_backend_cann_context & ctx, ggml_tensor * dst);
 

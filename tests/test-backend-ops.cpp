@@ -8693,6 +8693,9 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     std::default_random_engine rng(0);
 
     // unary ops
+    // Short oscillator window with nine harmonics, including a padded in-place view.
+    test_cases.emplace_back(new test_unary(GGML_UNARY_OP_FLOOR, GGML_TYPE_F32, { 13, 9, 1, 1 }, 0));
+    test_cases.emplace_back(new test_unary(GGML_UNARY_OP_FLOOR, GGML_TYPE_F32, { 13, 9, 1, 1 }, 7));
     for (ggml_type type : {GGML_TYPE_F16, GGML_TYPE_F32}) {
         test_cases.emplace_back(new test_unary(GGML_UNARY_OP_NEG, type, { 7, 5, 3, 5 }, 5));
         test_cases.emplace_back(new test_unary(GGML_UNARY_OP_NEG, type, { 7, 5, 3, 5 }, 7));
@@ -9432,6 +9435,8 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_bin_bcast(ggml_add, GGML_TYPE_F32, {16, 5, 4, 3}, {1, 1, 1, 1}, 16));
 
     test_cases.emplace_back(new test_scale());
+    test_cases.emplace_back(new test_scale(GGML_TYPE_F32, {1, 256, 1, 1}, 1.0f,  0.25f));
+    test_cases.emplace_back(new test_scale(GGML_TYPE_F32, {1,  64, 1, 1}, 1.0f, -0.25f, true));
     test_cases.emplace_back(new test_scale(GGML_TYPE_F32, {10, 10, 10, 10}, 2.0f, 1.0f));
     test_cases.emplace_back(new test_scale(GGML_TYPE_F32, {10, 10, 10, 10}, 2.0f, 1.0f, true)); // inplace test
     test_cases.emplace_back(new test_scale(GGML_TYPE_F32, {100, 10, 10, 10}, 2.0f, 1.0f));
