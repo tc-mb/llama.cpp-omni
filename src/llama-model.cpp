@@ -1,3 +1,5 @@
+#include <cstdio>
+#include <cstdlib>
 #include "llama-model.h"
 
 #include "llama-arch.h"
@@ -1706,9 +1708,36 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 
     // Prefetch up to the first streamed or in-place-mapped expert carrier: the resident prefix
     // is read eagerly, expert bytes come in on demand.
-    const size_t prefetch_limit = ml.expert_region_offset() != (size_t) -1
+    size_t prefetch_limit = ml.expert_region_offset() != (size_t) -1
             ? ml.expert_region_offset()
             : pimpl->moe_packed_begin;
+    if (const char * env = std::getenv("LLAMA_PREFETCH_LIMIT")) {
+        if (env[0] != '\0') {
+            size_t lim = (size_t) -1;
+            if (strcmp(env, "off") == 0 || strcmp(env, "0") == 0) {
+                lim = 0;
+            } else if (strcmp(env, "full") == 0 || strcmp(env, "-1") == 0) {
+                lim = (size_t) -1;
+            } else {
+                char * end = nullptr;
+                unsigned long long v = std::strtoull(env, &end, 10);
+                if (end != env) {
+                    if (*end == 'K' || *end == 'k') v *= 1024ULL;
+                    else if (*end == 'M' || *end == 'm') v *= 1024ULL * 1024ULL;
+                    else if (*end == 'G' || *end == 'g') v *= 1024ULL * 1024ULL * 1024ULL;
+                    lim = (size_t) v;
+                } else {
+                    fprintf(stderr, "[prefetch-limit] %s: invalid LLAMA_PREFETCH_LIMIT='%s', ignored\n", __func__, env);
+                }
+            }
+            prefetch_limit = lim;
+        }
+    }
+    if (prefetch_limit == (size_t) -1) {
+        fprintf(stderr, "[prefetch-limit] %s: full (whole file)\n", __func__);
+    } else {
+        fprintf(stderr, "[prefetch-limit] %s: %zu bytes\n", __func__, prefetch_limit);
+    }
     ml.init_mappings(true, use_mlock ? &pimpl->mlock_mmaps : nullptr, prefetch_limit);
     pimpl->mappings.reserve(ml.mappings.size());
 
