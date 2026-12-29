@@ -260,6 +260,10 @@ if (GGML_CPU AND TARGET ggml-cpu AND NOT GGML_BACKEND_DL)
     set_tests_properties(test-gelu-quick PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+if (TARGET ggml-cann AND GGML_CANN_KQUANTS)
+    target_compile_definitions(test-backend-ops PRIVATE GGML_CANN_KQUANTS)
+endif()
+
 if (GGML_CUDA AND TARGET ggml-cuda AND NOT GGML_BACKEND_DL AND (NOT WIN32 OR NOT BUILD_SHARED_LIBS))
     # Internal entry points require a linkable backend, and are not exported by Windows shared builds.
     enable_language(CUDA)

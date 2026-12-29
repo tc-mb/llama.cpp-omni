@@ -527,6 +527,7 @@ struct ggml_cann_rope_cache {
     // sin/cos cache, used only to accelerate first layer on each device
     void *  sin_cache                  = nullptr;
     void *  cos_cache                  = nullptr;
+    int64_t sin_cos_capacity           = 0;
     // Properties to check before reusing the sincos cache
     int64_t theta_scale_length         = 0;
     int64_t position_length            = 0;
@@ -553,6 +554,23 @@ struct ggml_cann_tensor_cache {
     int64_t size  = 0;
 };
 
+// Use the runtime SoC: npu-smi can report a generic Ascend910 at build time.
+inline bool ggml_cann_is_dav_2201(std::string_view soc) {
+    return soc.rfind("Ascend910B", 0) == 0 || soc.rfind("Ascend910_93", 0) == 0;
+}
+
+#ifdef GGML_CANN_KQUANTS
+inline bool ggml_cann_kquant_device(std::string_view soc) {
+#ifdef ASCEND_310P
+    return soc.rfind("Ascend310P", 0) == 0;
+#elif defined(ASCEND_950PR)
+    return soc.rfind("Ascend950PR_95", 0) == 0;
+#else
+    return ggml_cann_is_dav_2201(soc);
+#endif
+}
+#endif
+
 /**
  * @brief Context for managing CANN backend operations.
  */
@@ -572,6 +590,10 @@ struct ggml_backend_cann_context {
     // Constant Pool
     ggml_cann_tensor_cache rms_norm_one_tensor_cache;
     ggml_cann_tensor_cache rms_norm_zero_tensor_cache;
+#ifdef GGML_CANN_KQUANTS
+    ggml_cann_tensor_cache kquant_plans[3];
+    uint32_t kquant_cores = 0;
+#endif
 
     aclrtStream streams[GGML_CANN_MAX_STREAMS] = { nullptr }; /**< Array of streams for the device. */
 
@@ -582,6 +604,19 @@ struct ggml_backend_cann_context {
     explicit ggml_backend_cann_context(int device) : device(device), name("CANN" + std::to_string(device)) {
         ggml_cann_set_device(device);
         description = aclrtGetSocName();
+
+#ifdef GGML_CANN_KQUANTS
+        if (ggml_cann_kquant_device(description)) {
+            int64_t cores = 0;
+#ifdef ASCEND_310P
+            ACL_CHECK(aclrtGetDeviceInfo(device, ACL_DEV_ATTR_AICORE_CORE_NUM, &cores));
+#else
+            ACL_CHECK(aclrtGetDeviceInfo(device, ACL_DEV_ATTR_VECTOR_CORE_NUM, &cores));
+#endif
+            GGML_ASSERT(cores > 0 && cores <= UINT32_MAX);
+            kquant_cores = static_cast<uint32_t>(cores);
+        }
+#endif
 
 #ifdef USE_ACL_GRAPH
         acl_graph_mode = parse_bool(get_env_as_lowercase("GGML_CANN_ACL_GRAPH").value_or("on"));

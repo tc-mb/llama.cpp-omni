@@ -1,0 +1,33 @@
+#pragma once
+
+#include <stdint.h>
+
+// Shared layout for the host-generated bit extraction maps and the unpack kernel.
+// Each lane reads one masked byte and multiplies it by a signed power of two.
+namespace cann_kquant {
+constexpr uint32_t tile = 8 * 256;
+// Brcb fills one 32-byte block per coefficient. Every supported scale
+// spans a multiple of eight consecutive values (16 in Q3/Q6, 32 in Q4).
+constexpr uint32_t block_floats = 32 / sizeof(float);
+constexpr uint32_t blocks = tile / block_floats;
+template <uint32_t n>
+struct field {
+    uint32_t offsets[n];  // byte offsets after widening the input to int16
+    uint16_t masks[n];
+    uint16_t factors[n];  // binary16
+};
+struct coefficients {
+    field<blocks> low, high;
+    uint32_t d[blocks];  // byte offsets in the original GGUF blocks
+};
+struct plan {
+    field<tile> q_low, q_high;
+    coefficients scale, minimum;
+};
+static_assert(sizeof(plan) == 16 * tile + 40 * blocks, "unexpected K-quant plan layout");
+static_assert(blocks % 8 == 0 && blocks / 8 <= 255, "invalid Brcb repeat count");
+} // namespace cann_kquant
+
+extern "C" void ggml_cann_unpack_k(void * stream, void * map, void * weights, void * ids, void * output,
+                                   uint32_t block_bytes, uint32_t tiles, uint32_t slots, uint32_t experts,
+                                   uint64_t expert_stride, uint32_t cores);
