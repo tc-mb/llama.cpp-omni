@@ -17,7 +17,6 @@
 #include <thread>
 #include <vector>
 
-extern std::atomic<bool> t2w_thread_running;
 void t2w_thread_func_cpp(omni_context * ctx, common_params * params);
 
 namespace {
@@ -605,10 +604,10 @@ void worker_checks(const std::string & models, const std::string & prompt, const
     }
     enqueue({}, false, true);
     enqueue({1234}, false, true);
-    t2w_thread_running.store(true);
+    ctx.t2w_thread_running.store(true);
     std::thread worker(t2w_thread_func_cpp, &ctx, nullptr);
     auto stop = [&]() {
-        t2w_thread_running.store(false);
+        ctx.t2w_thread_running.store(false);
         info.cv.notify_all();
         worker.join();
     };

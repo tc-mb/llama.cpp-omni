@@ -1131,7 +1131,6 @@ static std::string duplex_trace_arr(const std::vector<T> & v) {
 }
 static std::string duplex_trace_logits(struct omni_context * ctx_omni, int k = 8);
 
-extern std::atomic<bool> tts_thread_running;
 static void tts_state_clear(struct omni_context * ctx_omni) {
     if (ctx_omni->ctx_tts_llama == nullptr) {
         return;
@@ -1148,7 +1147,7 @@ static void request_tts_state_clear(struct omni_context * ctx_omni) {
     if (ctx_omni->ctx_tts_llama == nullptr) {
         return;
     }
-    if (ctx_omni->use_tts && tts_thread_running.load()) {
+    if (ctx_omni->use_tts && ctx_omni->tts_thread_running.load()) {
         ctx_omni->tts_state_reset_request.store(true);
         if (ctx_omni->tts_thread_info) {
             ctx_omni->tts_thread_info->cv.notify_all();
@@ -2703,38 +2702,40 @@ bool omni_fc_protocol_error_is_model(const struct omni_context * ctx_omni) {
 }
 
 
-static const char * sample(struct common_sampler * smpl, struct omni_context * ctx_omni, common_params* params, int * n_past) {
+// Return the newly sampled text piece by value; callers own it, no state shared
+// across sessions.
+static std::string sample(struct common_sampler * smpl, struct omni_context * ctx_omni, common_params* params, int * n_past) {
     const llama_token id = common_sampler_sample(smpl, ctx_omni->ctx_llama, -1);
     common_sampler_accept(smpl, id, true);
-    static std::string ret;
+    std::string ret;
     if (llama_vocab_is_eog(llama_model_get_vocab(llama_get_model(ctx_omni->ctx_llama)), id)) {
         ret = "</s>";
     } else {
         ret = common_token_to_piece(ctx_omni->ctx_llama, id);
     }
     eval_id(ctx_omni, params, id, n_past);
-    return ret.c_str();
+    return ret;
 }
 
-static const char * sample_with_hidden(struct common_sampler * smpl, struct omni_context * ctx_omni, common_params* params, int * n_past, float *& hidden_states) {
+static std::string sample_with_hidden(struct common_sampler * smpl, struct omni_context * ctx_omni, common_params* params, int * n_past, float *& hidden_states) {
     const llama_token id = common_sampler_sample(smpl, ctx_omni->ctx_llama, -1);
     common_sampler_accept(smpl, id, true);
-    static std::string ret;
+    std::string ret;
     if (llama_vocab_is_eog(llama_model_get_vocab(llama_get_model(ctx_omni->ctx_llama)), id)) {
         ret = "</s>";
     } else {
         ret = common_token_to_piece(ctx_omni->ctx_llama, id);
     }
     eval_id_with_hidden(ctx_omni, params, id, n_past, hidden_states);
-    return ret.c_str();
+    return ret;
 }
 
-static const char * llama_loop(struct omni_context * ctx_omni, common_params *params, struct common_sampler * smpl, int &n_past) {
-    const char * tmp = sample(smpl, ctx_omni, params, &n_past);
+static std::string llama_loop(struct omni_context * ctx_omni, common_params *params, struct common_sampler * smpl, int &n_past) {
+    std::string tmp = sample(smpl, ctx_omni, params, &n_past);
     return tmp;
 }
 
-static const char * sample_with_hidden_and_token(struct common_sampler * smpl, struct omni_context * ctx_omni, common_params* params, int * n_past, float *& hidden_states, llama_token & token_id) {
+static std::string sample_with_hidden_and_token(struct common_sampler * smpl, struct omni_context * ctx_omni, common_params* params, int * n_past, float *& hidden_states, llama_token & token_id) {
     float * logits = llama_get_logits_ith(ctx_omni->ctx_llama, -1);
     
     if (ctx_omni->duplex_mode) {
@@ -2788,14 +2789,14 @@ static const char * sample_with_hidden_and_token(struct common_sampler * smpl, s
     const llama_token id = common_sampler_sample(smpl, ctx_omni->ctx_llama, -1);
     token_id = id;
     common_sampler_accept(smpl, id, true);
-    static std::string ret;
+    std::string ret;
     if (llama_vocab_is_eog(llama_model_get_vocab(llama_get_model(ctx_omni->ctx_llama)), id)) {
         ret = "</s>";
     } else {
         ret = common_token_to_piece(ctx_omni->ctx_llama, id);
     }
     eval_id_with_hidden(ctx_omni, params, id, n_past, hidden_states);
-    return ret.c_str();
+    return ret;
 }
 
 static std::string duplex_trace_logits(struct omni_context * ctx_omni, int k) {
@@ -2815,14 +2816,14 @@ static std::string duplex_trace_logits(struct omni_context * ctx_omni, int k) {
     return "\"top_ids\":" + duplex_trace_arr(ids) + ",\"top_logits\":" + duplex_trace_arr(vals) + buf;
 }
 
-static const char * llama_loop_with_hidden(struct omni_context * ctx_omni, common_params *params, struct common_sampler * smpl, int &n_past, float *& hidden_states) {
+static std::string llama_loop_with_hidden(struct omni_context * ctx_omni, common_params *params, struct common_sampler * smpl, int &n_past, float *& hidden_states) {
     llama_token dummy_token;
-    const char * tmp = sample_with_hidden_and_token(smpl, ctx_omni, params, &n_past, hidden_states, dummy_token);
+    std::string tmp = sample_with_hidden_and_token(smpl, ctx_omni, params, &n_past, hidden_states, dummy_token);
     return tmp;
 }
 
-static const char * llama_loop_with_hidden_and_token(struct omni_context * ctx_omni, common_params *params, struct common_sampler * smpl, int &n_past, float *& hidden_states, llama_token & token_id) {
-    const char * tmp = sample_with_hidden_and_token(smpl, ctx_omni, params, &n_past, hidden_states, token_id);
+static std::string llama_loop_with_hidden_and_token(struct omni_context * ctx_omni, common_params *params, struct common_sampler * smpl, int &n_past, float *& hidden_states, llama_token & token_id) {
+    std::string tmp = sample_with_hidden_and_token(smpl, ctx_omni, params, &n_past, hidden_states, token_id);
     return tmp;
 }
 
@@ -5967,15 +5968,6 @@ bool sliding_window_enforce(struct omni_context * ctx_omni) {
 //
 // omni main
 //
-std::condition_variable g_decode_cv;
-bool prefill_done = true;
-std::mutex speek_mtx;
-std::condition_variable speek_cv;
-bool last_speek_done_flag = false;
-
-std::atomic<bool> llm_thread_running(true);
-std::atomic<bool> tts_thread_running(true);
-std::atomic<bool> t2w_thread_running(true);
 
 // ============================================================================
 // ============================================================================
@@ -6075,7 +6067,6 @@ static bool duplex_decode(omni_context * ctx_omni,
                           const std::string & debug_dir,
                           int round_idx);
 
-std::mutex buffer_mutex;
 
 static bool omni_mem_trace_on() {
     static const bool on = [] {
@@ -7031,9 +7022,9 @@ bool omni_tts_queues_empty(struct omni_context * ctx_omni) {
 }
 
 void omni_stop_threads(struct omni_context * ctx_omni) {
-    llm_thread_running = false;
-    tts_thread_running = false;
-    t2w_thread_running = false;
+    ctx_omni->llm_thread_running = false;
+    ctx_omni->tts_thread_running = false;
+    ctx_omni->t2w_thread_running = false;
 
     if (ctx_omni->llm_thread_info) {
         ctx_omni->llm_thread_info->cv.notify_all();
@@ -7068,7 +7059,7 @@ void omni_prepare_for_reuse(struct omni_context * ctx_omni) {
     }
     duplex_stop_threads(ctx_omni);
 
-    llm_thread_running = false;
+    ctx_omni->llm_thread_running = false;
     if (ctx_omni->llm_thread_info) {
         ctx_omni->llm_thread_info->cv.notify_all();
     }
@@ -7076,7 +7067,7 @@ void omni_prepare_for_reuse(struct omni_context * ctx_omni) {
         ctx_omni->llm_thread.join();
     }
 
-    tts_thread_running = false;
+    ctx_omni->tts_thread_running = false;
     if (ctx_omni->tts_thread_info) {
         ctx_omni->tts_thread_info->cv.notify_all();
     }
@@ -7084,7 +7075,7 @@ void omni_prepare_for_reuse(struct omni_context * ctx_omni) {
         ctx_omni->tts_thread.join();
     }
 
-    t2w_thread_running = false;
+    ctx_omni->t2w_thread_running = false;
     if (ctx_omni->t2w_thread_info) {
         ctx_omni->t2w_thread_info->cv.notify_all();
     }
@@ -7144,21 +7135,21 @@ void omni_free(struct omni_context * ctx_omni) {
 
     duplex_stop_threads(ctx_omni);
 
-    llm_thread_running = false; // Signal the thread to stop
+    ctx_omni->llm_thread_running = false; // Signal the thread to stop
     if (ctx_omni->llm_thread.joinable()) {
         ctx_omni->llm_thread_info->cv.notify_all(); // Wake up the thread if it's waiting
         ctx_omni->llm_thread.join(); // Wait for the thread to finish
     }
  
     if (ctx_omni->use_tts) {
-        tts_thread_running = false; // Signal the thread to stop
+        ctx_omni->tts_thread_running = false; // Signal the thread to stop
         if (ctx_omni->tts_thread.joinable()) {
             ctx_omni->tts_thread_info->cv.notify_all(); // Wake up the thread if it's waiting
             ctx_omni->tts_thread.join(); // Wait for the thread to finish
         }
         
         // Stop T2W thread
-        t2w_thread_running = false; // Signal the thread to stop
+        ctx_omni->t2w_thread_running = false; // Signal the thread to stop
         if (ctx_omni->t2w_thread.joinable()) {
             ctx_omni->t2w_thread_info->cv.notify_all(); // Wake up the thread if it's waiting
             ctx_omni->t2w_thread.join(); // Wait for the thread to finish
@@ -7313,16 +7304,16 @@ void llm_thread_func(omni_context* ctx_omni, common_params* params){
     print_with_timestamp("LLM thread started\n");
     const int hidden_size = llama_n_embd(llama_get_model(ctx_omni->ctx_llama));
     
-    while(llm_thread_running){
+    while(ctx_omni->llm_thread_running){
         std::unique_lock<std::mutex> lock(ctx_omni->llm_thread_info->mtx);
         auto& queue = ctx_omni->llm_thread_info->queue;
 
         
         ctx_omni->llm_thread_info->cv.wait(lock, [&] { 
-            return !queue.empty() || ctx_omni->need_speek || !llm_thread_running; 
+            return !queue.empty() || ctx_omni->need_speek || !ctx_omni->llm_thread_running; 
         });
         
-        if (!llm_thread_running) {
+        if (!ctx_omni->llm_thread_running) {
             break;
         }
 
@@ -7332,7 +7323,7 @@ void llm_thread_func(omni_context* ctx_omni, common_params* params){
             
             print_with_timestamp("LLM thread: prefill continuing, n_past=%d (no KV cache clear)\n", ctx_omni->n_past);
             
-            prefill_done = false;
+            ctx_omni->prefill_done = false;
             
             std::vector<omni_embeds*> llm_embeds;
             llm_embeds.clear();
@@ -7443,7 +7434,7 @@ void llm_thread_func(omni_context* ctx_omni, common_params* params){
         
 
         if (queue.empty() && ctx_omni->need_speek){
-            prefill_done = true;
+            ctx_omni->prefill_done = true;
             
             if (ctx_omni->use_tts && !ctx_omni->duplex_mode) {
                 ctx_omni->speek_done = false;
@@ -7451,7 +7442,7 @@ void llm_thread_func(omni_context* ctx_omni, common_params* params){
             
             ctx_omni->need_speek = false;
             
-            g_decode_cv.notify_all();
+            ctx_omni->decode_cv.notify_all();
         }
     }
 }
@@ -8515,7 +8506,7 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
     auto done = [&]() {
         ctx_omni->speek_done  = true;
         ctx_omni->warmup_done = true;
-        speek_cv.notify_all();
+        ctx_omni->speek_cv.notify_all();
     };
 
     const std::string dbg_dir = std::string(ctx_omni->base_output_dir) + "/llm_debug";
@@ -8524,16 +8515,16 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
     ctx_omni->tts_state_reset_request = false;
     reset_talker();
 
-    while (tts_thread_running) {
+    while (ctx_omni->tts_thread_running) {
         LLMOut * item = nullptr;
         {
             std::unique_lock<std::mutex> lock(ctx_omni->tts_thread_info->mtx);
             auto & queue = ctx_omni->tts_thread_info->queue;
             ctx_omni->tts_thread_info->cv.wait(lock, [&] {
-                return !queue.empty() || !tts_thread_running || ctx_omni->break_event.load()
+                return !queue.empty() || !ctx_omni->tts_thread_running || ctx_omni->break_event.load()
                        || ctx_omni->tts_state_reset_request.load();
             });
-            if (!tts_thread_running) break;
+            if (!ctx_omni->tts_thread_running) break;
             if (ctx_omni->break_event.load()) {
                 while (!queue.empty()) { delete queue.front(); queue.pop(); }
                 lock.unlock();
@@ -8775,8 +8766,8 @@ void tts_thread_func_duplex(struct omni_context * ctx_omni, common_params *param
     print_with_timestamp("TTS thread (duplex mode) started\n");
 
     // Multi Round Persistent Loop
-    while(tts_thread_running) {
-        if (!tts_thread_running) {
+    while(ctx_omni->tts_thread_running) {
+        if (!ctx_omni->tts_thread_running) {
             break;
         }
         
@@ -8821,7 +8812,7 @@ void tts_thread_func_duplex(struct omni_context * ctx_omni, common_params *param
             std::unique_lock<std::mutex> lock(ctx_omni->tts_thread_info->mtx);
             auto& queue = ctx_omni->tts_thread_info->queue;
             ctx_omni->tts_thread_info->cv.wait(lock, [&] { 
-                return !queue.empty() || !tts_thread_running || ctx_omni->break_event.load(); 
+                return !queue.empty() || !ctx_omni->tts_thread_running || ctx_omni->break_event.load(); 
             });
             
             if (ctx_omni->break_event.load()) {
@@ -8829,7 +8820,7 @@ void tts_thread_func_duplex(struct omni_context * ctx_omni, common_params *param
                 continue;
             }
                 
-            if (!tts_thread_running) {
+            if (!ctx_omni->tts_thread_running) {
                 break;
             }
             
@@ -8958,7 +8949,7 @@ void tts_thread_func_duplex(struct omni_context * ctx_omni, common_params *param
         if (text_tokens.empty() && response.empty() && llm_finish) {
             ctx_omni->speek_done = true;
             ctx_omni->warmup_done = true;
-            speek_cv.notify_all();
+            ctx_omni->speek_cv.notify_all();
             
             if (ctx_omni->duplex_mode && !accumulated_is_end_of_turn) {
                 // LISTEN/CHUNK_EOS
@@ -9191,7 +9182,7 @@ void tts_thread_func_duplex(struct omni_context * ctx_omni, common_params *param
                 tts_finish = true;
                 ctx_omni->speek_done = true;
                 ctx_omni->warmup_done = true;
-                speek_cv.notify_all();
+                ctx_omni->speek_cv.notify_all();
                 
 #if !TARGET_OS_IPHONE
     #if !TARGET_OS_IPHONE
@@ -9297,7 +9288,7 @@ void tts_thread_func_duplex(struct omni_context * ctx_omni, common_params *param
             tts_finish = false;
             ctx_omni->speek_done = true;
             ctx_omni->warmup_done = true;
-            speek_cv.notify_all();
+            ctx_omni->speek_cv.notify_all();
             
             llm_text.clear();
             response.clear();
@@ -9406,9 +9397,9 @@ void tts_thread_func(struct omni_context * ctx_omni, common_params *params) {
     bool break_round_incremented = false;
 
     // Multi Round Persistent Loop
-    while(tts_thread_running) {
+    while(ctx_omni->tts_thread_running) {
         
-        if (!tts_thread_running) {
+        if (!ctx_omni->tts_thread_running) {
             break;
         }
         
@@ -9460,7 +9451,7 @@ void tts_thread_func(struct omni_context * ctx_omni, common_params *params) {
                 
             auto& queue = ctx_omni->tts_thread_info->queue;
             ctx_omni->tts_thread_info->cv.wait(lock, [&] { 
-                return !queue.empty() || !tts_thread_running || ctx_omni->break_event.load(); 
+                return !queue.empty() || !ctx_omni->tts_thread_running || ctx_omni->break_event.load(); 
             });
             
             if (ctx_omni->break_event.load()) {
@@ -9468,7 +9459,7 @@ void tts_thread_func(struct omni_context * ctx_omni, common_params *params) {
                 continue;
             }
                 
-            if (!tts_thread_running) {
+            if (!ctx_omni->tts_thread_running) {
                 break;
             }
             // 
@@ -9610,7 +9601,7 @@ void tts_thread_func(struct omni_context * ctx_omni, common_params *params) {
             
             ctx_omni->speek_done = true;
             ctx_omni->warmup_done = true;
-            speek_cv.notify_all();
+            ctx_omni->speek_cv.notify_all();
             print_with_timestamp("TTS: finished processing all chunks (llm_finish with no data path)\n");
             tts_finish = false;
             llm_finish = false;
@@ -9901,7 +9892,7 @@ void tts_thread_func(struct omni_context * ctx_omni, common_params *params) {
                 tts_finish = true;
                 ctx_omni->speek_done = true;
                 ctx_omni->warmup_done = true;
-                speek_cv.notify_all();
+                ctx_omni->speek_cv.notify_all();
                 print_with_timestamp("TTS: finished processing all chunks\n");
                 
                 // Merge all WAV files into a single file
@@ -10314,7 +10305,7 @@ void tts_thread_func(struct omni_context * ctx_omni, common_params *params) {
                 res->buffer.resize(audio_token_chunk_size * 100);  // Placeholder size
                 
                 if (!res->buffer.empty()) {
-                    std::unique_lock<std::mutex> lock(buffer_mutex);
+                    std::unique_lock<std::mutex> lock(ctx_omni->buffer_mutex);
                     ctx_omni->omni_output->output.push_back(res);
                     ctx_omni->omni_output->idx += 1;
                 } else {
@@ -10397,7 +10388,7 @@ void tts_thread_func(struct omni_context * ctx_omni, common_params *params) {
             res->buffer.resize(audio_token_buffer.size() * 100);  // Placeholder size
             
             if (!res->buffer.empty()) {
-                std::unique_lock<std::mutex> lock(buffer_mutex);
+                std::unique_lock<std::mutex> lock(ctx_omni->buffer_mutex);
                 ctx_omni->omni_output->output.push_back(res);
                 ctx_omni->omni_output->idx += 1;
             } else {
@@ -10560,7 +10551,7 @@ void tts_thread_func(struct omni_context * ctx_omni, common_params *params) {
 
             ctx_omni->speek_done = true;
             ctx_omni->warmup_done = true;
-            speek_cv.notify_all();
+            ctx_omni->speek_cv.notify_all();
         } else if (audio_gen_finish && !llm_finish) {
             // Current chunk finished (either reached 25 tokens or EOS token) but LLM is still generating
             // Reset audio_gen_finish to allow processing next chunk from LLM
@@ -10941,7 +10932,7 @@ void t2w_thread_func_python(struct omni_context * ctx_omni, common_params *param
         cross_platform_mkdir_p(tts_wav_output_dir);
     }
     
-    while (t2w_thread_running) {
+    while (ctx_omni->t2w_thread_running) {
         if (ctx_omni->break_event.load()) {
             std::lock_guard<std::mutex> lock(mtx);
             while (!queue.empty()) {
@@ -10968,9 +10959,9 @@ void t2w_thread_func_python(struct omni_context * ctx_omni, common_params *param
         }
         
         std::unique_lock<std::mutex> lock(mtx);
-        cv.wait(lock, [&] { return !queue.empty() || !t2w_thread_running; });
+        cv.wait(lock, [&] { return !queue.empty() || !ctx_omni->t2w_thread_running; });
         
-        if (!t2w_thread_running && queue.empty()) {
+        if (!ctx_omni->t2w_thread_running && queue.empty()) {
             break;
         }
         
@@ -11196,14 +11187,14 @@ static void t2w_thread_func_o5(omni_context * ctx) {
     std::vector<float> unit_pcm;
     bool pcm_sent = false;
     int wav_index = 0;
-    while (t2w_thread_running) {
+    while (ctx->t2w_thread_running) {
         std::unique_ptr<T2WOut> event;
         {
             std::unique_lock<std::mutex> lock(info.mtx);
             info.cv.wait(lock, [&] {
-                return !info.queue.empty() || !t2w_thread_running || ctx->break_event.load();
+                return !info.queue.empty() || !ctx->t2w_thread_running || ctx->break_event.load();
             });
-            if (!t2w_thread_running) {
+            if (!ctx->t2w_thread_running) {
                 break;
             }
             if (ctx->break_event.load()) {
@@ -11384,7 +11375,7 @@ void t2w_thread_func_cpp(struct omni_context * ctx_omni, common_params * params)
     int wav_idx = 0;
     const int sample_rate = omni::flow::Token2Wav::kSampleRate;
     
-    while (t2w_thread_running) {
+    while (ctx_omni->t2w_thread_running) {
         if (ctx_omni->break_event.load()) {
             std::lock_guard<std::mutex> lock(mtx);
             while (!queue.empty()) {
@@ -11411,10 +11402,10 @@ void t2w_thread_func_cpp(struct omni_context * ctx_omni, common_params * params)
         std::unique_lock<std::mutex> lock(mtx);
         
         // Wait for queue to have data or thread to stop
-        cv.wait(lock, [&] { return !queue.empty() || !t2w_thread_running || ctx_omni->break_event.load(); });
+        cv.wait(lock, [&] { return !queue.empty() || !ctx_omni->t2w_thread_running || ctx_omni->break_event.load(); });
         auto dequeue_time = std::chrono::steady_clock::now();
         
-        if (!t2w_thread_running && queue.empty()) {
+        if (!ctx_omni->t2w_thread_running && queue.empty()) {
             break;
         }
         
@@ -13808,7 +13799,7 @@ static bool duplex_do_decode(omni_context * ctx_omni, common_params * params,
                && !ctx_omni->break_event.load()
                && !chunk_limit_reached)
         {
-            const char * tmp = nullptr;
+            std::string tmp;
             float *      hidden_states = nullptr;
             llama_token  sampled_token = 0;
 
@@ -13818,7 +13809,7 @@ static bool duplex_do_decode(omni_context * ctx_omni, common_params * params,
 
             total_tokens_generated++;
 
-            if (tmp != nullptr && hidden_states != nullptr
+            if (hidden_states != nullptr
                 && is_valid_tts_token(ctx_omni, sampled_token)) {
                 chunk_token_ids.push_back(sampled_token);
                 chunk_hidden_states.insert(chunk_hidden_states.end(),
@@ -13828,11 +13819,6 @@ static bool duplex_do_decode(omni_context * ctx_omni, common_params * params,
                 if (max_chunk_tokens > 0 && current_chunk_tokens >= max_chunk_tokens) {
                     chunk_limit_reached = true;
                 }
-            }
-
-            if (tmp == nullptr) {
-                LOG_ERR("Duplex decode: llama_loop returned nullptr\n");
-                break;
             }
 
             OmniTokenType token_type = get_token_type(ctx_omni, sampled_token);
@@ -14306,11 +14292,11 @@ bool stream_prefill(struct omni_context * ctx_omni, std::string aud_fname, std::
             print_with_timestamp("TTS: break_event active, skipping wait for previous round\n");
             ctx_omni->speek_done = true;
             ctx_omni->break_event.store(false);
-            speek_cv.notify_all();
+            ctx_omni->speek_cv.notify_all();
         }
         print_with_timestamp("TTS: 等待上一轮语音生成完成\n");
-        std::unique_lock<std::mutex> lock(speek_mtx);
-        auto wait_result = speek_cv.wait_for(lock, std::chrono::seconds(5), [&]{return ctx_omni->speek_done || ctx_omni->break_event.load(); });
+        std::unique_lock<std::mutex> lock(ctx_omni->speek_mtx);
+        auto wait_result = ctx_omni->speek_cv.wait_for(lock, std::chrono::seconds(5), [&]{return ctx_omni->speek_done || ctx_omni->break_event.load(); });
         if (!wait_result) {
             ctx_omni->speek_done = true;
         }
@@ -14669,14 +14655,14 @@ bool stream_prefill(struct omni_context * ctx_omni, std::string aud_fname, std::
                 duplex_start_threads(ctx_omni, ctx_omni->params);
             } else {
                 if (!ctx_omni->llm_thread.joinable()) {
-                    llm_thread_running = true;
+                    ctx_omni->llm_thread_running = true;
                     ctx_omni->llm_thread = std::thread(llm_thread_func, ctx_omni, ctx_omni->params);
                     print_with_timestamp("create llm thread success\n");
                 }
             }
 
             if (ctx_omni->use_tts && !ctx_omni->tts_thread.joinable()) {
-                tts_thread_running = true;
+                ctx_omni->tts_thread_running = true;
                 if (ctx_omni->duplex_mode) {
                     ctx_omni->tts_thread = std::thread(ctx_omni->version == omni::OmniVersion::O5
                                                            ? tts_thread_func_duplex_o5 : tts_thread_func_duplex,
@@ -14690,7 +14676,7 @@ bool stream_prefill(struct omni_context * ctx_omni, std::string aud_fname, std::
 
             // Start T2W thread if TTS is enabled and thread is not already running
             if (ctx_omni->use_tts && ctx_omni->t2w_thread_info && !ctx_omni->t2w_thread.joinable()) {
-                t2w_thread_running = true;
+                ctx_omni->t2w_thread_running = true;
                 ctx_omni->t2w_thread = std::thread(t2w_thread_func, ctx_omni, ctx_omni->params);
                 print_with_timestamp("create t2w thread success\n");
             }
@@ -14855,7 +14841,7 @@ bool stream_decode(struct omni_context * ctx_omni, std::string debug_dir, int ro
     
     if (ctx_omni->async){
         if (!ctx_omni->tts_thread.joinable() && ctx_omni->use_tts) {
-            tts_thread_running = true;
+            ctx_omni->tts_thread_running = true;
             if (ctx_omni->duplex_mode) {
                 ctx_omni->tts_thread = std::thread(ctx_omni->version == omni::OmniVersion::O5
                                                        ? tts_thread_func_duplex_o5 : tts_thread_func_duplex,
@@ -14867,7 +14853,7 @@ bool stream_decode(struct omni_context * ctx_omni, std::string debug_dir, int ro
             }
         }
         if (!ctx_omni->t2w_thread.joinable() && ctx_omni->use_tts && ctx_omni->t2w_thread_info) {
-            t2w_thread_running = true;
+            ctx_omni->t2w_thread_running = true;
             ctx_omni->t2w_thread = std::thread(t2w_thread_func, ctx_omni, ctx_omni->params);
             print_with_timestamp("stream_decode: create t2w thread\n");
         }
@@ -14877,8 +14863,8 @@ bool stream_decode(struct omni_context * ctx_omni, std::string debug_dir, int ro
         ctx_omni->llm_thread_info->cv.notify_all();
         print_with_timestamp("wait prefill done\n");
         std::unique_lock<std::mutex> lock(ctx_omni->llm_thread_info->mtx);
-        g_decode_cv.wait(lock, []{ return prefill_done; });
-        prefill_done = false;
+        ctx_omni->decode_cv.wait(lock, [&]{ return ctx_omni->prefill_done; });
+        ctx_omni->prefill_done = false;
     }
 
     decode_start_cache_len = ctx_omni->n_past;
@@ -14993,7 +14979,7 @@ bool stream_decode(struct omni_context * ctx_omni, std::string debug_dir, int ro
             fflush(stdout);
             while (jl < step_size && !llm_finish && !ctx_omni->break_event.load() && !chunk_limit_reached) {
                 // streaming llm
-                const char * tmp = nullptr;
+                std::string tmp;
                 float * hidden_states = nullptr;
 
                 llama_token sampled_token = 0;
@@ -15004,7 +14990,7 @@ bool stream_decode(struct omni_context * ctx_omni, std::string debug_dir, int ro
                 
                 total_tokens_generated++;
                 
-                if (tmp != nullptr && hidden_states != nullptr) {
+                if (hidden_states != nullptr) {
                     if (is_valid_tts_token(ctx_omni, sampled_token)) {
                         chunk_token_ids.push_back(sampled_token);
                         chunk_hidden_states.insert(chunk_hidden_states.end(), hidden_states, hidden_states + llm_n_embd);
@@ -15039,11 +15025,6 @@ bool stream_decode(struct omni_context * ctx_omni, std::string debug_dir, int ro
                 if (!llm_first_token_logged) {
                     llm_first_token_logged = true;
                 }
-                if (tmp == nullptr) {
-                    LOG_ERR("llama_loop returned nullptr!");
-                    break;
-                }
-                
                 
                 OmniTokenType token_type = get_token_type(ctx_omni, sampled_token);
                 if (token_type != OmniTokenType::NORMAL) {

@@ -504,6 +504,24 @@ struct omni_context {
     struct TTSThreadInfo *tts_thread_info = NULL;
     struct T2WThreadInfo *t2w_thread_info = NULL;
 
+    // Thread start/stop and handoff state, per context: ending one context's
+    // threads does not affect another. Set true at the thread launch points,
+    // false in omni_stop_threads / omni_free / omni_prepare_for_reuse.
+    std::atomic<bool> llm_thread_running{false};
+    std::atomic<bool> tts_thread_running{false};
+    std::atomic<bool> t2w_thread_running{false};
+    // Handoff between stream_decode and the LLM prefill thread: prefill_done
+    // is set after the prefill thread has written the KV and consumed here.
+    std::condition_variable decode_cv;
+    bool prefill_done = true;
+    // Waiters of a finished SPEAK turn (stream_prefill index=0); the TTS
+    // thread wakes them when a round ends.
+    std::mutex speek_mtx;
+    std::condition_variable speek_cv;
+    bool last_speek_done_flag = false;
+    // omni_output buffer lock: written by the TTS thread, read externally.
+    std::mutex buffer_mutex;
+
     // 🔧 [Duplex Pipeline - Stage 1]
 
 
