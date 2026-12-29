@@ -39,6 +39,43 @@ static  __global__ void conv_transpose_1d_kernel(
     GGML_UNUSED_VARS(src0_ne3, src1_ne2, src1_ne3, dst_ne2, dst_ne3);
 }
 
+// OMNI EXTENSION (O5 causal HiFT only, per backend opt-in via
+// ggml_backend_cuda_set_conv_transpose_1d_ranged): same sums as
+// conv_transpose_1d_kernel, but each output only visits the input positions that
+// touch it (ceil(K/s0) of them) instead of testing all src1 positions. The terms
+// are added in the same order (c outer, k ascending, i.e. i descending), so the
+// result is bit-identical; the istft overlap-add (K=16, s0=4, ~4k frames) drops
+// from ~1 ms to a few microseconds. p0 and d0 must be 0 and 1 (always true for
+// the callers here).
+static __global__ void conv_transpose_1d_ranged_kernel(
+        const int s0, const int output_size,
+        const int src0_ne0, const int src0_ne1, const int src0_ne2,
+        const int src1_ne0, const int src1_ne1,
+        const int dst_ne0, const int dst_ne1,
+        const float * src0, const float * src1, float * dst) {
+    const int global_index = threadIdx.x + blockIdx.x * blockDim.x;
+    if (global_index >= output_size) {
+        return;
+    }
+    const int out_t  = global_index % dst_ne0;
+    const int out_ch = (global_index / dst_ne0) % dst_ne1;
+    const int plane  = global_index / (dst_ne0 * dst_ne1);
+    // inputs i with 0 <= out_t - i*s0 < src0_ne0
+    const int i_begin = out_t >= src0_ne0 ? (out_t - src0_ne0) / s0 + 1 : 0;
+    const int i_end   = min(out_t / s0 + 1, src1_ne0);
+    float accumulator = 0;
+    for (int c = 0; c < src0_ne2; c++) {
+        const int kernel_offset = src0_ne0 * (out_ch + src0_ne1 * c);
+        const int input_offset  = src1_ne0 * (c + src1_ne1 * plane);
+        // i descending visits k = out_t - i*s0 ascending, the order of the stock kernel
+        for (int i = i_end - 1; i >= i_begin; i--) {
+            const int weight_idx = out_t - i * s0;
+            accumulator += src0[kernel_offset + weight_idx] * src1[input_offset + i];
+        }
+    }
+    dst[global_index] = accumulator;
+}
+
 static void conv_transpose_1d_f32_f32_cuda(
         const int s0, const int p0, const int d0, const int output_size,
         const int src0_ne0, const int src0_ne1, const int src0_ne2, const int src0_ne3,
@@ -79,6 +116,14 @@ void ggml_cuda_op_conv_transpose_1d(ggml_backend_cuda_context & ctx, ggml_tensor
     const int d0 = 1;//opts[4];
 
     const int64_t output_size = ggml_nelements(dst);
+
+    if (ctx.conv_transpose_1d_ranged && p0 == 0 && d0 == 1) {
+        const int num_blocks = (output_size + CUDA_CONV_TRANPOSE_1D_BLOCK_SIZE - 1) / CUDA_CONV_TRANPOSE_1D_BLOCK_SIZE;
+        conv_transpose_1d_ranged_kernel<<<num_blocks, CUDA_CONV_TRANPOSE_1D_BLOCK_SIZE, 0, stream>>>(
+            s0, (int) output_size, src0->ne[0], src0->ne[1], src0->ne[2], src1->ne[0], src1->ne[1],
+            dst->ne[0], dst->ne[1], src0_d, src1_d, dst_d);
+        return;
+    }
 
     conv_transpose_1d_f32_f32_cuda(s0, p0, d0, output_size,
         src0->ne[0], src0->ne[1], src0->ne[2], src0->ne[3],

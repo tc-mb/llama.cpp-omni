@@ -6193,6 +6193,25 @@ static omni::OmniVersion omni_detect_version(const llama_model * model) {
     return omni::OmniVersion::O45;
 }
 
+// O5 only: let ggml-cuda cache CUDA graphs per graph structure (decode with and
+// without the embeddings output, TTS prefill and decode each keep their own
+// graph instead of overwriting each other). Same kernels, fewer eager steps and
+// re-captures. Process-wide switch; OMNI_O5_CUDA_GRAPH_VARIANTS=0 disables it.
+static void omni_o5_enable_cuda_graph_variants() {
+    if (const char * e = std::getenv("OMNI_O5_CUDA_GRAPH_VARIANTS"); e && std::atoi(e) == 0) {
+        return;
+    }
+    ggml_backend_reg_t reg = ggml_backend_reg_by_name("CUDA");
+    if (reg == nullptr) {
+        return;
+    }
+    using setter_t = void (*)(bool);
+    auto setter = (setter_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_set_graph_variant_keys");
+    if (setter != nullptr) {
+        setter(true);
+    }
+}
+
 struct omni_context * omni_init(struct common_params * params, int media_type, bool use_tts, std::string tts_bin_dir,
                                 int tts_gpu_layers, const std::string & token2wav_device, bool duplex_mode,
                                 llama_model * existing_model, llama_context * existing_ctx,
@@ -6309,6 +6328,9 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
     ctx_omni->n_ctx_llm = (int) llama_n_ctx(ctx_llama);
 
     ctx_omni->version = version_request == omni::OmniVersion::Auto ? omni_detect_version(model) : version_request;
+    if (ctx_omni->version == omni::OmniVersion::O5) {
+        omni_o5_enable_cuda_graph_variants();
+    }
     if (use_tts && !params->tts_model.empty()) {
         print_with_timestamp("=== omni_init: loading TTS model\n");
         omni_mem_mark("before tts_init");

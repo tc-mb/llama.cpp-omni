@@ -173,6 +173,13 @@ static double elapsed_ms(std::chrono::steady_clock::time_point start,
     return std::chrono::duration<double, std::milli>(end - start).count();
 }
 
+// Liveness heartbeat timestamp: same clock as elapsed_ms, stored as integer ns
+// so it fits in an atomic.
+static inline int64_t now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 static bool utf8_cont(unsigned char c) {
     return (c & 0xC0) == 0x80;
 }
@@ -283,6 +290,25 @@ static ProtocolMetrics make_runtime_metrics(omni_context * octx,
     metrics.n_tokens = n_tokens;
     metrics.vision_slices = vision_slices;
     return metrics;
+}
+
+// Per-frame timing trace, appended to <session_output>/metrics.csv so it is
+// saved together with the session when keep_output=true:
+//   frame,kind,prefill_ms,generate_ms,wall_ms,n_past,tts_tokens,queue_ms
+static void append_frame_metrics(const std::string & path, int frame, const char * kind,
+                                 const ProtocolMetrics & m, double queue_ms = 0.0) {
+    std::error_code ec;
+    const bool exists = fs::exists(path, ec);
+    std::ofstream out(path, std::ios::app);
+    if (!out.good()) {
+        return;
+    }
+    if (!exists) {
+        out << "frame,kind,prefill_ms,generate_ms,wall_ms,n_past,tts_tokens,queue_ms\n";
+    }
+    out << frame << ',' << kind << ',' << m.prefill_ms << ',' << m.generate_ms << ','
+        << m.wall_clock_ms << ',' << m.kv_cache_length << ',' << m.n_tts_tokens << ','
+        << queue_ms << '\n';
 }
 
 static std::string parent_dir(const std::string & path) {
@@ -1704,6 +1730,8 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
         : temp_root;
     fs::create_directories(temp_dir);
     int msg_counter = 0;
+    int trace_seq = 0; // per-frame timing row number, starts at 1
+    const auto t_conn_start = std::chrono::steady_clock::now();
     std::vector<std::string> retained_media_files;
 
     // All writes go through one serialized sender. The FC writer keeps a
@@ -1806,7 +1834,21 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
 
     const int session_max_slice = session_max_slice_nums(parsed_init);
     send_state->set_session_id(session_id);
+    // Shared handle for liveness heartbeats (callbacks may outlive the handler).
+    std::shared_ptr<OmniSession> sess_state = session_mgr.get_shared(session_id);
+    auto stamp_progress = [sess_state]() {
+        if (sess_state) {
+            sess_state->last_progress_ns.store(now_ns(), std::memory_order_relaxed);
+        }
+    };
+    auto stamp_input = [sess_state]() {
+        if (sess_state) {
+            sess_state->last_input_ns.store(now_ns(), std::memory_order_relaxed);
+        }
+    };
     std::string session_output_dir = (fs::path(temp_dir) / session_id).string();
+    const std::string metrics_csv = (fs::path(session_output_dir) / "metrics.csv").string();
+    fs::create_directories(session_output_dir);
 
     omni_context * octx = nullptr;
     {
@@ -1851,6 +1893,8 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
 
     // Full-duplex requires index=0 prefill before the first frame. This
     // initializes the system prompt and starts the duplex encoder/LLM pipeline.
+    double init_prefill_ms = 0.0;
+    const auto t_voice_prefill = std::chrono::steady_clock::now();
     if (parsed_init.mode == "full_duplex" || !parsed_init.ref_audio_b64.empty()) {
         // FC system content (ordered text/audio segments + tools) must be in
         // place before the index=0 prefill; it is encoded there.
@@ -1927,6 +1971,7 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
             octx->llm_thread_info->start = std::chrono::steady_clock::now();
         }
     }
+    init_prefill_ms = elapsed_ms(t_voice_prefill);
 
     // Activate session
     {
@@ -1977,6 +2022,9 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
         }
         send_event(created);
     }
+    append_frame_metrics(metrics_csv, 0, "init",
+                         make_runtime_metrics(octx, init_prefill_ms, 0.0,
+                                              elapsed_ms(t_conn_start)));
 
     LOG_INF("WS /backend: session %s activated, mode=%s, fc=%d\n",
             session_id.c_str(), parsed_init.mode.c_str(), (int) parsed_init.fc_duplex);
@@ -2010,7 +2058,10 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
     audio_state->echo_unit_ref = octx->version == omni::OmniVersion::O5 &&
                                  parsed_init.mode == "full_duplex" && !parsed_init.fc_duplex;
 
-    octx->audio_output_cb = [audio_state](const float * samples, int n_samples, int /*sample_rate*/, bool /*is_final*/) {
+    octx->audio_output_cb = [audio_state, sess_state](const float * samples, int n_samples, int /*sample_rate*/, bool /*is_final*/) {
+        if (sess_state) {
+            sess_state->last_progress_ns.store(now_ns(), std::memory_order_relaxed);
+        }
         {
             // Non-streaming: buffer the PCM so it can be returned in
             // response.done.audio rather than emitted as audio deltas.
@@ -2062,13 +2113,21 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
     auto fc_out = std::make_shared<FcOutboundQueue>(FcOutboundQueue::max_bytes_from_env());
     std::shared_ptr<FcMetricsState> fc_metrics;
     if (parsed_init.fc_duplex) {
-        octx->fc_event_cb = [fc_out](const omni::fc::FcOutputEvent & ev) {
+        // Liveness heartbeat: the model's own threads (LLM / T2W) emit through
+        // the FC event sink; this is the only progress signal during a long Unit.
+        octx->fc_event_cb = [fc_out, sess_state](const omni::fc::FcOutputEvent & ev) {
+            if (sess_state) {
+                sess_state->last_progress_ns.store(now_ns(), std::memory_order_relaxed);
+            }
             fc_translate_event("", ev, *fc_out);
         };
-        octx->audio_output_cb = [fc_out, octx](const float * samples, int n_samples,
-                                               int sample_rate, bool /*is_final*/) {
+        octx->audio_output_cb = [fc_out, octx, sess_state](const float * samples, int n_samples,
+                                                           int sample_rate, bool /*is_final*/) {
             if (samples == nullptr || n_samples <= 0) {
                 return;
+            }
+            if (sess_state) {
+                sess_state->last_progress_ns.store(now_ns(), std::memory_order_relaxed);
             }
             const std::string b64 = float32_pcm_to_b64(samples, n_samples);
             fc_enqueue(*fc_out, fc_make_audio_delta(octx->audio_output_unit_index.load(),
@@ -2242,6 +2301,7 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                 return;
             }
 
+            stamp_input(); // frame queued: /live can tell idle from stalled
             const int input_index = ++msg_counter;
             std::string audio_path = TempMediaFiles::write_audio_wav(
                 parsed_input.audio_b64, temp_dir, input_index);
@@ -2284,6 +2344,7 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
             }
             const auto t_prefill_end = std::chrono::steady_clock::now();
             const double prefill_ms = elapsed_ms(t_prefill_start, t_prefill_end);
+            stamp_progress(); // prefill finished
             const int fc_unit_index = octx->fc_unit_index;
 
             // Spoken then non-spoken; both segments are one Unit of KV.
@@ -2315,6 +2376,7 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
             if (decode_thread.joinable()) {
                 decode_thread.join();
             }
+            stamp_progress(); // frame-level fallback heartbeat
             const double generate_ms = elapsed_ms(t_generate_start);
             if (!omni_fc_protocol_error(octx).empty()) {
                 LOG_ERR("WS /backend: FC protocol error: %s\n",
@@ -2395,6 +2457,12 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                     }
                 }
                 m["missing"] = std::move(missing);
+                {
+                    ProtocolMetrics csv_m = make_runtime_metrics(
+                        octx, prefill_ms, generate_ms, elapsed_ms(t_request_start), 0, slices);
+                    csv_m.effective_max_slice_nums = effective;
+                    append_frame_metrics(metrics_csv, ++trace_seq, "fc_unit", csv_m, queue_wait_ms);
+                }
                 if (fc_metrics) {
                     fc_metrics->publish(fc_unit_index, std::move(m));
                 } else {
@@ -2597,12 +2665,11 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                         // (schema §5.1 / network §6.3) in both streaming and
                         // non-streaming (non-streaming deltas allowed per
                         // network §4.2). response.done.reason stays turn_end.
-                        send_event(make_listen_delta(
-                            session_id, response_id,
-                            make_runtime_metrics(octx, prefill_ms,
-                                                 elapsed_ms(t_generate_start),
-                                                 elapsed_ms(t_request_start), 0,
-                                                 turn_vision_slices)));
+                        const ProtocolMetrics m = make_runtime_metrics(
+                            octx, prefill_ms, elapsed_ms(t_generate_start),
+                            elapsed_ms(t_request_start), 0, turn_vision_slices);
+                        append_frame_metrics(metrics_csv, ++trace_seq, "listen", m);
+                        send_event(make_listen_delta(session_id, response_id, m));
                         break;
                     } else if (frag == "__END_OF_TURN__") {
                         // handled by response.done
@@ -2667,6 +2734,7 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                 done_metrics.cost_tts_ms = std::max(
                     0.0, done_metrics.wall_clock_ms - prefill_ms - generate_ms);
             }
+            append_frame_metrics(metrics_csv, ++trace_seq, "speak", done_metrics);
             // reason is a turn-completion reason (network §6.6); the listen
             // decision is conveyed via the kind=listen delta above, not here.
             send_event(make_response_done(session_id, response_id, full_text,
@@ -2687,6 +2755,7 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                 return;
             }
 
+            stamp_input(); // frame queued: /live can tell idle from stalled
             TempMediaFiles tmp_files;
             int input_index = ++msg_counter;
             double prefill_ms = 0.0;
@@ -2738,6 +2807,7 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                 }
                 prefill_ms = elapsed_ms(t_prefill_start);
             }
+            stamp_progress(); // prefill finished
 
             if (!tmp_files.audio_path.empty()) retained_media_files.push_back(tmp_files.audio_path);
             if (!tmp_files.image_path.empty()) retained_media_files.push_back(tmp_files.image_path);
@@ -2792,14 +2862,16 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                 }
 
                 if (!frag.empty()) {
+                    // A real output event (not a 200 ms timeout wait) is progress.
+                    stamp_progress();
                     if (frag == "__IS_LISTEN__") {
                         // Model switched to listen
-                        send_event(tag(make_listen_delta(
-                            session_id, response_id,
-                            make_runtime_metrics(octx, prefill_ms,
-                                                 elapsed_ms(t_generate_start),
-                                                 elapsed_ms(t_request_start), 0,
-                                                 turn_vision_slices))));
+                        const ProtocolMetrics m = make_runtime_metrics(
+                            octx, prefill_ms, elapsed_ms(t_generate_start),
+                            elapsed_ms(t_request_start), 0, turn_vision_slices);
+                        append_frame_metrics(metrics_csv, ++trace_seq,
+                                             parsed_input.force_listen ? "listen_forced" : "listen", m);
+                        send_event(tag(make_listen_delta(session_id, response_id, m)));
                         break; // Done for this input
                     } else if (frag == "__END_OF_TURN__") {
                         // Turn ended — will be handled by response.done
@@ -2832,6 +2904,7 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
             if (decode_thread.joinable()) {
                 decode_thread.join();
             }
+            stamp_progress(); // frame-level fallback heartbeat
             // The unit never reached the KV (or a KV write failed): the KV is
             // untrusted, so close the session instead of emitting response.done.
             if (const char * reason = omni_llm_fail_reason(octx)) {
@@ -2861,12 +2934,13 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
             if (!full_text.empty() || emitted_audio) {
                 // Full-duplex speak responses also need an explicit completion
                 // boundary; pure listen steps are represented by listen delta only.
+                const ProtocolMetrics m = make_runtime_metrics(
+                    octx, prefill_ms, generate_ms, elapsed_ms(t_request_start), 0,
+                    turn_vision_slices);
+                append_frame_metrics(metrics_csv, ++trace_seq, "speak", m);
                 send_event(tag(make_response_done(
                     session_id, response_id, full_text, /*audio_base64*/"",
-                    "turn_end",
-                    make_runtime_metrics(octx, prefill_ms, generate_ms,
-                                         elapsed_ms(t_request_start), 0,
-                                         turn_vision_slices))));
+                    "turn_end", m)));
             }
         }
     }

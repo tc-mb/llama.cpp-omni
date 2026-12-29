@@ -326,10 +326,14 @@ class fmCausalConv1d {
     fmCausalConv1d(int in_channels, int out_channels, int kernel_size);
     void set_parameters(fmMatrixWeight weight, ggml_tensor * bias);
     ggml_tensor * build_forward_graph(ggml_context * ctx, ggml_tensor * x) const;
+    // o5_direct (O5 only): concatenate the cached and new frames straight from their
+    // strided views and return the new cache as a view of x's last frames, instead of
+    // materialising each piece first. Same values, fewer copies.
     ggml_tensor * build_forward_chunk_graph(ggml_context * ctx,
                                             ggml_tensor *  x,
                                             ggml_tensor *  cnn_cache,
-                                            ggml_tensor ** new_cache) const;
+                                            ggml_tensor ** new_cache,
+                                            bool           o5_direct = false) const;
     int in_channels() const { return in_channels_; }
     int out_channels() const { return out_channels_; }
     int kernel_size() const { return kernel_size_; }
@@ -514,6 +518,7 @@ class fmDiTBlock {
     ggml_tensor * build_modulation(ggml_context * ctx, ggml_tensor * activated, bool with_bias = true) const;
     int hidden_size() const { return hidden_size_; }
     void set_internal_cache_limit(bool enabled) { attn_->set_internal_cache_limit(enabled); }
+    void set_o5_direct_conv(bool enabled);
     int num_heads() const { return num_heads_; }
     int head_dim() const { return head_dim_; }
   private:
@@ -878,10 +883,13 @@ class fmCausalConvBlock {
     int in_channels() const { return in_channels_; }
     int out_channels() const { return out_channels_; }
     int kernel_size() const { return kernel_size_; }
+    // O5 only, see fmCausalConv1d::build_forward_chunk_graph.
+    void set_o5_direct(bool enabled) { o5_direct_ = enabled; }
   private:
     int in_channels_;
     int out_channels_;
     int kernel_size_;
+    bool o5_direct_ = false;
     fmCausalConv1d * conv1_ = nullptr;
     fmCausalConv1d * conv2_ = nullptr;
     ggml_tensor * ln_weight_ = nullptr;
@@ -1704,6 +1712,7 @@ struct O5FlowSnapshot {
     int revision = 1;
     bool finalized = false;
 };
+struct O5FlowGraph;  // token2wav-impl.cpp
 class flowGGUFModelRunner {
   public:
     flowGGUFModelRunner();
@@ -1796,6 +1805,9 @@ class flowGGUFModelRunner {
     bool o5_inference(const int32_t * tokens, int64_t count, bool final, std::vector<float> & mel,
                       flowStreamCacheHost & cache);
     bool o5_feed_inputs(ggml_context * ctx, int64_t frames);
+    std::unique_ptr<O5FlowGraph> o5_build_graph(int64_t count, bool final, int64_t conf_frames, int64_t est_frames);
+    bool o5_alloc_graph(O5FlowGraph & graph);
+    bool o5_reserve_graphs();
     T2WVersion version_ = T2WVersion::O45;
     bool cuda_graphs_enabled_ = true;
     std::vector<float> reference_noise_;

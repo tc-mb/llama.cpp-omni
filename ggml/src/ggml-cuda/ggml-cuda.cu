@@ -3309,10 +3309,80 @@ static const void * ggml_cuda_graph_get_key(ggml_cgraph * cgraph) {
     return cgraph->nodes[0];
 }
 
-static bool ggml_cuda_graph_update_required(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph) {
+// OMNI EXTENSION: per-variant CUDA graphs, off by default and switched on only by
+// the O5 load path (ggml_backend_cuda_set_graph_variant_keys). With the default
+// key (nodes[0]) every graph built in the same compute meta shares one cached
+// CUDA graph, so two alternating graphs (O5 decode with and without the
+// embeddings output, TTS prefill vs decode) keep overwriting each other's
+// properties: every switch costs one eager step plus one capture + update.
+// Variant keys hash the structure (op, flags, name of every node and the shape
+// of nodes[0]) so each such graph keeps its own CUDA graph. Shape changes that
+// do not change the structure (KV length) stay on the same key and, once the
+// graph has been replayed, are re-captured and updated directly instead of
+// running one eager warmup step. The kernels are the same either way.
+static std::atomic<bool> ggml_cuda_graph_variant_keys{false};
+static constexpr size_t  GGML_CUDA_GRAPH_MAX_VARIANTS = 8;
+
+static const void * ggml_cuda_graph_get_variant_key(ggml_backend_cuda_context * cuda_ctx, const ggml_cgraph * cgraph) {
+    if (cgraph->uid != 0 && cgraph->uid == cuda_ctx->variant_key_uid) {
+        return cuda_ctx->variant_key;
+    }
+    uint64_t h = 1469598103934665603ULL;
+    auto mix = [&h](const void * p, size_t n) {
+        const uint8_t * b = (const uint8_t *) p;
+        for (size_t i = 0; i < n; ++i) {
+            h = (h ^ b[i]) * 1099511628211ULL;
+        }
+    };
+    const ggml_tensor * n0 = cgraph->nodes[0];
+    mix(&n0, sizeof(n0));
+    mix(n0->ne, sizeof(n0->ne));
+    mix(&cgraph->n_nodes, sizeof(cgraph->n_nodes));
+    for (int i = 0; i < cgraph->n_nodes; ++i) {
+        const ggml_tensor * n = cgraph->nodes[i];
+        mix(&n->op, sizeof(n->op));
+        mix(&n->flags, sizeof(n->flags));
+        mix(n->name, strnlen(n->name, GGML_MAX_NAME));
+    }
+    if (h == 0) {
+        h = 1;
+    }
+    const void * key = (const void *) (uintptr_t) h;
+    if (cgraph->uid != 0) {
+        cuda_ctx->variant_key_uid = cgraph->uid;
+        cuda_ctx->variant_key     = key;
+    }
+    return key;
+}
+
+// Keeps at most GGML_CUDA_GRAPH_MAX_VARIANTS cached graphs, dropping the least
+// recently used ones (never the one about to be used).
+static void ggml_cuda_graph_limit_variants(ggml_backend_cuda_context * cuda_ctx, const void * keep) {
+    while (cuda_ctx->cuda_graphs.size() > GGML_CUDA_GRAPH_MAX_VARIANTS) {
+        auto victim = cuda_ctx->cuda_graphs.end();
+        for (auto it = cuda_ctx->cuda_graphs.begin(); it != cuda_ctx->cuda_graphs.end(); ++it) {
+            if (it->first != keep && (victim == cuda_ctx->cuda_graphs.end() ||
+                                      it->second->last_used_time < victim->second->last_used_time)) {
+                victim = it;
+            }
+        }
+        if (victim == cuda_ctx->cuda_graphs.end()) {
+            break;
+        }
+        cuda_ctx->cuda_graphs.erase(victim);
+    }
+}
+
+static const void * ggml_cuda_graph_key_for(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph) {
+    if (ggml_cuda_graph_variant_keys.load(std::memory_order_relaxed)) {
+        return ggml_cuda_graph_get_variant_key(cuda_ctx, cgraph);
+    }
+    return ggml_cuda_graph_get_key(cgraph);
+}
+
+static bool ggml_cuda_graph_update_required(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, const void * graph_key) {
     bool res = false;
 
-    const void * graph_key = ggml_cuda_graph_get_key(cgraph);
     ggml_cuda_graph * graph = cuda_ctx->cuda_graph(graph_key);
 
     if (cgraph->uid != 0 &&
@@ -4493,15 +4563,19 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
 
 #ifdef USE_CUDA_GRAPH
     if (!cuda_ctx->disable_graphs) {
-        graph_key = ggml_cuda_graph_get_key(cgraph);
+        const bool variant_keys = ggml_cuda_graph_variant_keys.load(std::memory_order_relaxed);
+        graph_key = ggml_cuda_graph_key_for(cuda_ctx, cgraph);
 
         ggml_cuda_graph_set_enabled(cuda_ctx, graph_key);
+        if (variant_keys) {
+            ggml_cuda_graph_limit_variants(cuda_ctx, graph_key);
+        }
 
         ggml_cuda_graph * graph = cuda_ctx->cuda_graph(graph_key);
         if (graph->is_enabled()) {
             const bool graph_compatible = ggml_cuda_graph_check_compability(cgraph);
             if (graph_compatible) {
-                const bool properties_changed = ggml_cuda_graph_update_required(cuda_ctx, cgraph);
+                const bool properties_changed = ggml_cuda_graph_update_required(cuda_ctx, cgraph, graph_key);
 
                 if (!graph->warmup_complete) {
                     // Warmup: need at least 2 calls with no property change on the 2nd call
@@ -4514,7 +4588,12 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
                     // else: properties changed or first call - execute directly (use_cuda_graph stays false)
                 } else {
                     // Post-warmup: normal CUDA graph operation
-                    if (properties_changed) {
+                    if (properties_changed && variant_keys && graph->instance != nullptr && graph->n_stable_launches >= 2) {
+                        // OMNI EXTENSION: a replayed variant changed only its shapes/pointers
+                        // (same structure, e.g. KV length): capture and update right away.
+                        use_cuda_graph = true;
+                        cuda_graph_update_required = true;
+                    } else if (properties_changed) {
                         // Properties changed - reset warmup, execute directly until stable again
                         graph->warmup_complete = false;
                         GGML_LOG_DEBUG("%s: CUDA graph warmup reset\n", __func__);
@@ -4522,6 +4601,9 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
                         use_cuda_graph = true;
                         cuda_graph_update_required = graph->instance == nullptr;
                     }
+                }
+                if (variant_keys) {
+                    graph->n_stable_launches = (use_cuda_graph && !cuda_graph_update_required) ? graph->n_stable_launches + 1 : 0;
                 }
             }
         }
@@ -4572,7 +4654,7 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
 
 #ifdef USE_CUDA_GRAPH
-    const void * graph_key = ggml_cuda_graph_get_key(cgraph);
+    const void * graph_key = ggml_cuda_graph_key_for(cuda_ctx, cgraph);
     const bool use_cuda_graph = !cuda_ctx->disable_graphs && ggml_cuda_graph_set_enabled(cuda_ctx, graph_key);
 #else
     const bool use_cuda_graph = false;
@@ -5680,6 +5762,22 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     if (strcmp(name, "ggml_backend_cuda_set_disable_graph") == 0) {
         return (void *) ggml_backend_cuda_set_disable_graph;
     }
+    // OMNI EXTENSION: per-backend opt-in to the bit-identical ranged conv_transpose_1d kernel,
+    // used by the O5 causal HiFT vocoder backends only.
+    if (strcmp(name, "ggml_backend_cuda_set_conv_transpose_1d_ranged") == 0) {
+        return (void *) +[](ggml_backend_t backend, bool enable) {
+            GGML_ASSERT(ggml_backend_is_cuda(backend));
+            static_cast<ggml_backend_cuda_context *>(backend->context)->conv_transpose_1d_ranged = enable;
+        };
+    }
+#ifdef USE_CUDA_GRAPH
+    // OMNI EXTENSION: process-wide switch to per-variant CUDA graphs, used by the O5 path only.
+    if (strcmp(name, "ggml_backend_cuda_set_graph_variant_keys") == 0) {
+        return (void *) +[](bool enable) {
+            ggml_cuda_graph_variant_keys.store(enable, std::memory_order_relaxed);
+        };
+    }
+#endif // USE_CUDA_GRAPH
     if (strcmp(name, "ggml_backend_comm_init") == 0) {
         return (void *) ggml_backend_cuda_comm_init;
     }

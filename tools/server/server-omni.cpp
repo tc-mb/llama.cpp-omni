@@ -200,6 +200,80 @@ int main(int argc, char ** argv) {
         res_ok(res, health);
     });
 
+    // GET /live — liveness probe with a real criterion. /health always answers
+    // 200 and only proves the process and httplib are alive; a hung inference
+    // thread or a frame that never finishes still reads as healthy.
+    //
+    // A session is stalled when it is ACTIVE, has input queued after its last
+    // output (last_input_ns > last_progress_ns), and has produced nothing for
+    // OMNI_STALL_TIMEOUT_MS (default 30000; 0 disables the check). The time is
+    // measured from last_progress_ns, never from last_input_ns: measuring from
+    // input would keep resetting while frames arrive and none complete.
+    //
+    // This handler must not take exec_mtx or call into the model: a decode
+    // thread holds exec_mtx for the session's lifetime, so touching it would
+    // hang the probe exactly when inference hangs. Only atomics and a short
+    // session-table snapshot are read.
+    svr.Get("/live", [&](const httplib::Request &, httplib::Response & res) {
+        static const int64_t stall_timeout_ms = [] {
+            const char * env = std::getenv("OMNI_STALL_TIMEOUT_MS");
+            if (env == nullptr || env[0] == '\0') {
+                return (int64_t) 30000;
+            }
+            char * end = nullptr;
+            const long long v = std::strtoll(env, &end, 10);
+            if (*end != '\0' || v < 0 || v > 24LL * 3600 * 1000) {
+                return (int64_t) 30000; // invalid -> default (cap 24 h avoids ns overflow)
+            }
+            return (int64_t) v;
+        }();
+        const int64_t threshold_ns = stall_timeout_ms * 1000000LL;
+
+        const auto snapshot = state.session_mgr.liveness_snapshot();
+        const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+
+        int     active_sessions = 0;
+        int     stalled         = 0;
+        int64_t oldest_stall_ns = 0;
+        for (const auto & s : snapshot) {
+            if (s.state != SessionState::ACTIVE) {
+                continue;
+            }
+            active_sessions++;
+            if (stall_timeout_ms == 0) {
+                continue;
+            }
+            const int64_t since_progress_ns = now - s.last_progress_ns;
+            if (s.last_input_ns > s.last_progress_ns && since_progress_ns > threshold_ns) {
+                stalled++;
+                if (since_progress_ns > oldest_stall_ns) {
+                    oldest_stall_ns = since_progress_ns;
+                }
+            }
+        }
+
+        res.set_header("X-Engine", "comni");
+        res.set_header("Cache-Control", "no-store");
+
+        json body = {
+            {"status",   stalled > 0 ? "stalled" : "ok"},
+            {"engine",   "comni"},
+            {"sessions", active_sessions},
+            {"stalled",  stalled},
+        };
+        if (stall_timeout_ms == 0) {
+            body["stall_check"] = "off";
+        }
+        if (stalled > 0) {
+            body["oldest_stall_ms"] = oldest_stall_ns / 1000000;
+            // 503: temporarily unavailable (k8s liveness handling); res_ok only
+            // writes the body, so set the status here.
+            res.status = 503;
+        }
+        res_ok(res, body);
+    });
+
     // POST /v1/stream/omni_init
     svr.Post("/v1/stream/omni_init", [&](const httplib::Request & req, httplib::Response & res) {
         json data = json::parse(req.body);
