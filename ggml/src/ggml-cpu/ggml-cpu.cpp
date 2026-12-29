@@ -458,8 +458,12 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
                 op->type != GGML_TYPE_IQ2_S   &&
                 op->type != GGML_TYPE_IQ1_S   &&
                 op->type != GGML_TYPE_IQ1_M; // missing type_traits.from_float
-        case GGML_OP_MUL_MAT:
-            return src1->type == GGML_TYPE_F32 || src1->type == ggml_get_type_traits_cpu(src0->type)->vec_dot_type;
+        case GGML_OP_MUL_MAT: {
+            const ggml_type vec_dot_type = ggml_get_type_traits_cpu(src0->type)->vec_dot_type;
+            // F16/BF16 src1 is widened into the F32 work buffer when src0 multiplies in F32
+            return src1->type == GGML_TYPE_F32 || src1->type == vec_dot_type ||
+                   ((src1->type == GGML_TYPE_F16 || src1->type == GGML_TYPE_BF16) && vec_dot_type == GGML_TYPE_F32);
+        }
         case GGML_OP_SOFT_MAX_BACK: {
             if (op->src[0]->type != GGML_TYPE_F32 || op->src[1]->type != GGML_TYPE_F32) {
                 return false;
