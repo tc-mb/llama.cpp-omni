@@ -1,6 +1,7 @@
 #ifdef GGML_CANN_KQUANTS
 
 #include "aclnn_ops.h"
+#include "kquant-cache.h"
 #include "kquant-plan.h"
 
 #include <aclnnop/aclnn_batch_matmul.h>
@@ -27,6 +28,7 @@ int plan_index(ggml_type type) {
 void * device_plan(ggml_backend_cann_context & ctx, ggml_type type) {
     auto & cache = ctx.kquant_plans[plan_index(type)];
     if (!cache.cache) {
+        GGML_ASSERT(!ctx.capturing_graph);
         auto table = std::make_unique<cann_kquant::plan>();
         cann_kquant::make_plan(*table, type);
         cache.size = sizeof(*table);
@@ -196,15 +198,28 @@ void ggml_cann_compute_kquant(ggml_backend_cann_context & ctx, ggml_tensor * dst
         return;
     }
     if (dst->op == GGML_OP_MUL_MAT) {
+        // Keep the same row chunks and multiplication order on fills, hits and misses.
         const int64_t rows = std::min(m, max_elements / k / 8 * 8);
-        ggml_cann_pool_alloc work(ctx.pool(), rows * k * sizeof(float));
-        for (int64_t row = 0; row < m; row += rows) {
-            const int64_t count = std::min(rows, m - row);
-            auto * src = static_cast<uint8_t *>(w->data) + row * w->nb[1];
-            auto * out = static_cast<float *>(dst->data) + row;
-            ggml_cann_unpack_k(ctx.stream(), map, src, nullptr, work.get(), bytes, count * k / tile, 1, 0, 0,
-                               ctx.kquant_cores);
-            multiply(ctx, work.get(), x->data, out, k, count, x->ne[1], 1, k * sizeof(float), m * sizeof(float));
+        auto submit = [&](float * cached, bool unpack) {
+            ggml_cann_pool_alloc work(ctx.pool());
+            if (!cached) {
+                work.alloc(rows * k * sizeof(float));
+            }
+            for (int64_t row = 0; row < m; row += rows) {
+                const int64_t count = std::min(rows, m - row);
+                void * decoded = cached ? cached + row * k : work.get();
+                if (unpack) {
+                    auto * src = static_cast<uint8_t *>(w->data) + row * w->nb[1];
+                    ggml_cann_unpack_k(ctx.stream(), map, src, nullptr, decoded, bytes, count * k / tile, 1, 0, 0,
+                                       ctx.kquant_cores);
+                }
+                auto * out = static_cast<float *>(dst->data) + row;
+                multiply(ctx, decoded, x->data, out, k, count, x->ne[1], 1, k * sizeof(float), m * sizeof(float));
+            }
+        };
+        auto * cache = cann_kquant::buffer_cache(w->buffer);
+        if (!cache || !cache->use(ctx.device, ctx.stream(), w, submit, !ctx.capturing_graph)) {
+            submit(nullptr, true);
         }
         return;
     }

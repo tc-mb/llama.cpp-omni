@@ -300,6 +300,7 @@ struct ggml_cann_graph {
     }
 
     aclmdlRI graph = nullptr;
+    uint64_t buffer_epoch = 0;
 
     std::vector<ggml_graph_node_properties> ggml_graph_properties;
 
@@ -584,6 +585,7 @@ struct ggml_backend_cann_context {
     ggml_cann_graph_lru_cache graph_lru_cache;
     bool                      acl_graph_mode = true;
 #endif
+    bool                   capturing_graph = false;
     bool                   async_mode;
     // Rope Cache
     ggml_cann_rope_cache   rope_cache;

@@ -82,11 +82,11 @@ if (CANN_INSTALL_DIR)
 
     target_compile_definitions(ggml-cann PRIVATE "-D${SOC_TYPE_COMPILE_OPTION}")
 
-    option(GGML_CANN_KQUANTS "Use Ascend C for GGUF K-quants on A2/A3/310P/950PR (eager mode)" OFF)
+    option(GGML_CANN_KQUANTS "Use Ascend C for GGUF K-quants on A2/A3/310P/950PR" OFF)
     if (GGML_CANN_KQUANTS)
         # A generic 910 does not identify a dav-2201 device.
-        if (NOT SOC_TYPE_MAJOR_SN MATCHES "^(910b|910_93|310p|950pr)$" OR USE_ACL_GRAPH)
-            message(FATAL_ERROR "GGML_CANN_KQUANTS requires Ascend910B, Ascend910_93, Ascend950PR_95xx or Ascend310P and -DUSE_ACL_GRAPH=OFF")
+        if (NOT SOC_TYPE_MAJOR_SN MATCHES "^(910b|910_93|310p|950pr)$" OR (USE_ACL_GRAPH AND NOT SOC_TYPE_MAJOR_SN STREQUAL "950pr"))
+            message(FATAL_ERROR "GGML_CANN_KQUANTS requires Ascend910B, Ascend910_93, Ascend950PR_95xx or Ascend310P (USE_ACL_GRAPH=ON is supported with K-quants only on Ascend950PR)")
         endif()
         if (SOC_TYPE_MAJOR_SN STREQUAL "310p")
             set(kquant_arch dav-2002)

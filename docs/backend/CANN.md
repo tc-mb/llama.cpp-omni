@@ -271,7 +271,10 @@ cmake --build build --config release
 #### Optional K-quant kernels
 
 `GGML_CANN_KQUANTS` builds an Ascend C K-quant kernel suite with `bisheng` for
-A2/A3 (`dav-2201`), 950PR (`dav-3510`) or 310P (`dav-2002`). Use the exact SoC reported by `aclrtGetSocName()`, not a generic name from
+A2/A3 (`dav-2201`), 950PR (`dav-3510`) or 310P (`dav-2002`). Eager mode
+(`-DUSE_ACL_GRAPH=OFF`) is required on A2/A3/310P; Ascend 950PR supports both
+`-DUSE_ACL_GRAPH=OFF` and `-DUSE_ACL_GRAPH=ON`.
+Use the exact SoC reported by `aclrtGetSocName()`, not a generic name from
 `npu-smi` such as `Ascend910` or `Ascend950PR`. For A2, substitute your
 910B variant (e.g. `-DSOC_TYPE=Ascend910B3`) for the A3 example below. The A2
 build has been checked with CANN 9.2.2; on-device inference is not yet verified.
@@ -300,7 +303,9 @@ Check actual device placement and nonzero test counts; an unsupported test may b
 
 **950PR (tested on Ascend950PR_9579 with CANN 9.2.2).** Use
 `-DSOC_TYPE=Ascend950PR_9579` (or your exact `Ascend950PR_95xx` variant) and a
-separate `build-950pr` directory with `-DUSE_ACL_GRAPH=OFF`. The three commands above should run 6, 5 and 2 tests respectively on CANN0.
+separate `build-950pr` directory. Both `-DUSE_ACL_GRAPH=ON` and
+`-DUSE_ACL_GRAPH=OFF` (default) are supported with `-DGGML_CANN_KQUANTS=ON` on 950PR.
+The three commands above should run 6, 5 and 2 tests respectively on CANN0.
 This target does not enable K-quants on 950DT.
 
 The 950PR build also enables:
@@ -422,6 +427,35 @@ Controls automatic cleanup of the memory pool. This option is only effective whe
 ### GGML_CANN_WEIGHT_NZ
 
 Converting the matmul weight format from ND to NZ to improve performance. Enabled by default.
+
+### GGML_CANN_KQUANT_CACHE_MIB
+
+Optional F32 weight cache for `GGML_CANN_KQUANTS=ON` in eager mode. Set this
+before starting the process, e.g. `GGML_CANN_KQUANT_CACHE_MIB=4096` for up to
+4 GiB per logical device. The limit is shared by all models and contexts on
+that device in the process. The default is `0` (disabled). Invalid or overflowing
+unsigned decimal MiB values disable the cache with a warning.
+
+Only contiguous, non-view, read-only 2-D K-quant weights used by `MUL_MAT`
+are eligible. The first use unpacks the whole matrix in the usual chunks;
+later uses share it across contexts. This trades extra memory and first-use
+latency for less repeated unpacking. The original GGUF weights remain resident.
+`GET_ROWS` and routed `MUL_MAT_ID` do not use this cache.
+
+Size the limit to leave room for KV, workspace and other models. Each allocation
+also checks for at least 2 GiB of remaining free HBM at that instant. If a matrix
+does not fit or device allocation runs out of memory, it uses the original
+chunked unpack path on the device. There is no eviction.
+
+Use synchronous uploads for weights. Asynchronous writes or graph outputs
+disqualify their buffer. A write through GGML after a fill drains readers,
+releases the entire buffer's cache and disables it until the buffer is recreated.
+Do not mutate cached weights through raw device pointers. The first reader on
+another stream may wait for the fill; ordinary hits do not synchronize the device.
+
+With tests enabled, build `test-cann-kquant-cache`
+and run `ctest --test-dir <build> -R '^test-cann-kquant-cache-' --output-on-failure`
+on an idle device. The test uses two backends on device 0 and synthetic weights.
 
 ### GGML_CANN_ACL_GRAPH
 
