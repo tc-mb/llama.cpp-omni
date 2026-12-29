@@ -1668,6 +1668,7 @@ void llama_kv_cache::set_input_k_shift(ggml_tensor * dst) const {
 struct args_set_input_kq_mask {
     const llama_hparams & hparams;
     const llama_ubatch  * ubatch;
+    const llama_kv_cache::slot_info & sinfo;
 
     const std::vector<llama_kv_cells> & v_cells;
     const std::vector<uint32_t>       & seq_to_stream;
@@ -1709,6 +1710,16 @@ static void set_input_kq_mask_impl(const args_set_input_kq_mask & args, T * data
     }
 
     for (uint32_t s = 0; s < n_stream; ++s) {
+        // On a shared canvas the same (y,x) can occur in the thumbnail,
+        // a crop and a boundary marker. Only the order in the stream is causal.
+        std::vector<int32_t> order;
+        if (is_2d && causal && !ubatch->token && args.hparams.rope_section_order == LLAMA_ROPE_SECTION_ORDER_ZYXT) {
+            order.resize(n_kv, -1); // cached rows precede the current microbatch
+            for (uint32_t ii = 0; ii < n_tps; ++ii) {
+                order[args.sinfo.idxs[s][ii]] = ii;
+            }
+        }
+
         // bookkeeping of the KQ mask cells that could change for other tokens of the same sequence
         std::unordered_map<llama_seq_id, uint32_t>              seq_srct;
         std::unordered_map<llama_seq_id, std::vector<uint32_t>> seq_idxs;
@@ -1801,7 +1812,7 @@ static void set_input_kq_mask_impl(const args_set_input_kq_mask & args, T * data
                         if (p0 == p1) {
                             const auto & p0_ext = cells.ext_get(j);
 
-                            if (p0_ext.is_2d_gt(p1_x, p1_y)) {
+                            if (order.empty() ? p0_ext.is_2d_gt(p1_x, p1_y) : order[j] > (int32_t) ii) {
                                 goto skip;
                             }
                         }
@@ -1868,7 +1879,7 @@ static void set_input_kq_mask_impl(const args_set_input_kq_mask & args, T * data
     }
 }
 
-void llama_kv_cache::set_input_kq_mask(ggml_tensor * dst, const llama_ubatch * ubatch, bool causal_attn) const {
+void llama_kv_cache::set_input_kq_mask(ggml_tensor * dst, const llama_ubatch * ubatch, bool causal_attn, const slot_info & sinfo) const {
     const uint32_t n_tokens = ubatch->n_tokens;
 
     GGML_ASSERT(ggml_backend_buffer_is_host(dst->buffer));
@@ -1886,6 +1897,7 @@ void llama_kv_cache::set_input_kq_mask(ggml_tensor * dst, const llama_ubatch * u
     const args_set_input_kq_mask args = {
         /*.hparams          =*/ hparams,
         /*.ubatch           =*/ ubatch,
+        /*.sinfo            =*/ sinfo,
         /*.v_cells          =*/ v_cells,
         /*.seq_to_stream    =*/ seq_to_stream,
         /*.n_swa            =*/ n_swa,
@@ -2837,7 +2849,7 @@ void llama_kv_cache_context::set_input_v_idxs(ggml_tensor * dst, const llama_uba
 }
 
 void llama_kv_cache_context::set_input_kq_mask(ggml_tensor * dst, const llama_ubatch * ubatch, bool causal_attn) const {
-    kv->set_input_kq_mask(dst, ubatch, causal_attn);
+    kv->set_input_kq_mask(dst, ubatch, causal_attn, sinfos[i_cur]);
 }
 
 void llama_kv_cache_context::set_input_pos_bucket(ggml_tensor * dst, const llama_ubatch * ubatch) const {

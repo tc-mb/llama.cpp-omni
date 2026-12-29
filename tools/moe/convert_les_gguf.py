@@ -67,7 +67,7 @@ LLAMA_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(LLAMA_ROOT / "gguf-py"))
 
 import numpy as np  # noqa: E402
-from gguf import GGMLQuantizationType, GGUFReader, GGUFWriter  # noqa: E402
+from gguf import GGML_QUANT_SIZES, GGMLQuantizationType, GGUFReader, GGUFWriter  # noqa: E402
 
 # 一个专家内的三段。合并形态（gate_up）单独算一族。
 GATE_UP_FAMILY = "ffn_gate_up_exps"
@@ -308,7 +308,7 @@ def build_layout(experts: dict[int, list], n_expert: int, n_expert_used: int) ->
                     "offset_in_expert": offset,
                     "bytes_per_expert": per_expert,
                     "type": tensor.tensor_type.name,
-                    "ne": shape[:2],
+                    "ne": [int(v) for v in tensor.shape[:2]],
                 } for family, tensor, offset, per_expert in families],
             }],
         })
@@ -346,11 +346,12 @@ def check_layout(layout: dict, tensors: dict | None) -> None:
             if count <= 0 or begin + count > n_expert:
                 raise PackError(
                     f"layer {layer['layer']}: group [{begin},+{count}) exceeds n_expert={n_expert}")
-            if stride % TENSOR_ALIGN:
+            if stride <= 0 or stride % TENSOR_ALIGN:
                 raise PackError(
-                    f"layer {layer['layer']}: expert_stride {stride} is not a multiple of {TENSOR_ALIGN}")
+                    f"layer {layer['layer']}: expert_stride {stride} is invalid or not a multiple of {TENSOR_ALIGN}")
 
             names, total = set(), 0
+            intervals: list[tuple[int, int]] = []
             for tensor in group["tensors"]:
                 family = tensor["tensor_family"]
                 if family in names:
@@ -358,6 +359,9 @@ def check_layout(layout: dict, tensors: dict | None) -> None:
                 names.add(family)
                 offset = int(tensor["offset_in_expert"])
                 per_expert = int(tensor["bytes_per_expert"])
+                if offset < 0 or per_expert <= 0:
+                    raise PackError(
+                        f"layer {layer['layer']}: '{family}' has invalid offset/size ({offset}, {per_expert})")
                 if offset % TENSOR_ALIGN or per_expert % TENSOR_ALIGN:
                     raise PackError(
                         f"layer {layer['layer']}: '{family}' is not {TENSOR_ALIGN}-byte aligned")
@@ -365,12 +369,64 @@ def check_layout(layout: dict, tensors: dict | None) -> None:
                     raise PackError(
                         f"layer {layer['layer']}: '{family}' runs past expert_stride "
                         f"({offset}+{per_expert} > {stride})")
+                if "ne" in tensor:
+                    ne = tensor["ne"]
+                    if (not isinstance(ne, list)
+                            or len(ne) != 2
+                            or any(not isinstance(v, int) or isinstance(v, bool) or v <= 0 for v in ne)):
+                        raise PackError(
+                            f"layer {layer['layer']}: '{family}' has invalid ne={ne!r}")
+                    tname = str(tensor.get("type", "")).upper()
+                    try:
+                        qtype = GGMLQuantizationType[tname]
+                    except KeyError as exc:
+                        raise PackError(
+                            f"layer {layer['layer']}: '{family}' has unknown type '{tensor.get('type')}'"
+                        ) from exc
+                    if qtype not in GGML_QUANT_SIZES:
+                        raise PackError(
+                            f"layer {layer['layer']}: '{family}' type '{tname}' has unknown quant size")
+                    block_size, type_size = GGML_QUANT_SIZES[qtype]
+                    if block_size <= 0 or type_size <= 0:
+                        raise PackError(
+                            f"layer {layer['layer']}: '{family}' type '{tname}' is deprecated or unsupported")
+
+                    def _shape_matches(r0: int, r1: int) -> bool:
+                        return r0 % block_size == 0 and (r0 // block_size) * type_size * r1 == per_expert
+
+                    valid_direct = _shape_matches(ne[0], ne[1])
+                    # Legacy convert_les_gguf.py emitted ffn_gate_exps [n_embd, n_ff] as "ne" for ffn_down_exps.
+                    valid_legacy_transposed = (
+                        not valid_direct and family == "ffn_down_exps" and _shape_matches(ne[1], ne[0])
+                    )
+                    if not valid_direct and not valid_legacy_transposed:
+                        if ne[0] % block_size != 0:
+                            raise PackError(
+                                f"layer {layer['layer']}: '{family}' ne[0]={ne[0]} is not a multiple of "
+                                f"block_size={block_size} for {tname}")
+                        expected_bytes = (ne[0] // block_size) * type_size * ne[1]
+                        raise PackError(
+                            f"layer {layer['layer']}: '{family}' ne={ne} is {expected_bytes} bytes, "
+                            f"expected bytes_per_expert={per_expert}")
+                intervals.append((offset, per_expert))
                 total += per_expert
-            if total != stride:
+            intervals.sort()
+            cursor = 0
+            for offset, per_expert in intervals:
+                if offset != cursor:
+                    raise PackError(
+                        f"layer {layer['layer']}: tensor families overlap or leave a gap at offset {offset} "
+                        f"(expected {cursor})")
+                cursor += per_expert
+            if cursor != stride or total != stride:
                 raise PackError(
                     f"layer {layer['layer']}: tensors sum to {total} but expert_stride is {stride}")
 
             name = group["tensor_name"]
+            if not name:
+                raise PackError(f"layer {layer['layer']}: group has empty tensor_name")
+            if name in carriers:
+                raise PackError(f"layer {layer['layer']}: duplicate carrier tensor '{name}'")
             carriers.add(name)
             if tensors is not None:
                 info = tensors.get(name)

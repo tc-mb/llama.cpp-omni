@@ -363,7 +363,16 @@ public:
         return seq_pos[seq_id].rbegin()->first;
     }
 
-    // note: call only if the cell is not empty
+    bool seq_has_repeated_pos_from(llama_seq_id seq_id, llama_pos p0) const {
+        const auto & counts = seq_pos[seq_id];
+        for (auto it = counts.lower_bound(p0); it != counts.end(); ++it) {
+            if (it->second > 1) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // positions held by one sequence, paired with the cell index, ordered by position.
     //
     // The storage here keeps pos -> count per sequence, so the (position, cell) view is

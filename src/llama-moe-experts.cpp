@@ -32,6 +32,10 @@ ggml_type parse_type(std::string name) {
             return (char) std::tolower(item);
         });
         if (candidate == name) {
+            if (ggml_blck_size(type) <= 0 || ggml_type_size(type) == 0) {
+                throw std::runtime_error(format(
+                    "MoE experts quant type '%s' is deprecated or unsupported", name.c_str()));
+            }
             return type;
         }
     }
@@ -78,6 +82,7 @@ std::unique_ptr<llama_moe_experts> llama_moe_experts::from_layout(
     int32_t n_expert      = -1;
     int32_t n_expert_used = -1;
     std::unordered_set<int32_t> layers;
+    std::unordered_set<std::string> carriers;
 
     std::vector<const nlohmann::json *> layer_items;
     layer_items.reserve(layout.at("layers").size());
@@ -127,11 +132,19 @@ std::unique_ptr<llama_moe_experts> llama_moe_experts::from_layout(
         size_t  layer_slot_bytes = 0;
         int32_t covered          = 0;
         for (const auto & group : item->at("groups")) {
-            const int32_t     expert_begin = group.at("expert_begin").get<int32_t>();
-            const int32_t     group_count  = group.at("expert_count").get<int32_t>();
-            const size_t      expert_stride = group.at("expert_stride").get<size_t>();
+            const int32_t     expert_begin  = group.at("expert_begin").get<int32_t>();
+            const int32_t     group_count   = group.at("expert_count").get<int32_t>();
+            const int64_t     stride_i64    = group.at("expert_stride").get<int64_t>();
             const std::string tensor_name   = group.at("tensor_name").get<std::string>();
 
+            if (tensor_name.empty()) {
+                throw std::runtime_error(format(
+                    "expert layout: layer %d group has empty tensor_name", layer));
+            }
+            if (!carriers.insert(tensor_name).second) {
+                throw std::runtime_error(format(
+                    "expert layout: duplicate carrier tensor '%s'", tensor_name.c_str()));
+            }
             if (expert_begin != covered || group_count <= 0 ||
                     expert_begin + group_count > layer_experts) {
                 throw std::runtime_error(format(
@@ -139,24 +152,47 @@ std::unique_ptr<llama_moe_experts> llama_moe_experts::from_layout(
                     "(covered up to %d of %d)",
                     layer, expert_begin, group_count, covered, layer_experts));
             }
-            if (expert_stride % LES_TENSOR_ALIGN) {
+            if (stride_i64 <= 0 || (size_t) stride_i64 % LES_TENSOR_ALIGN != 0) {
                 throw std::runtime_error(format(
-                    "expert layout: layer %d expert_stride %zu is not a multiple of %zu",
-                    layer, expert_stride, LES_TENSOR_ALIGN));
+                    "expert layout: layer %d expert_stride %lld is invalid or not a multiple of %zu",
+                    layer, (long long) stride_i64, LES_TENSOR_ALIGN));
+            }
+            const size_t expert_stride = (size_t) stride_i64;
+            if (expert_stride > std::numeric_limits<size_t>::max() / (size_t) layer_experts) {
+                throw std::runtime_error(format(
+                    "expert layout: layer %d carrier size overflows (%zu * %d)",
+                    layer, expert_stride, layer_experts));
             }
 
+            if (!group.contains("tensors") || !group.at("tensors").is_array() ||
+                    group.at("tensors").empty()) {
+                throw std::runtime_error(format(
+                    "expert layout: layer %d group '%s' declares no tensors",
+                    layer, tensor_name.c_str()));
+            }
+
+            std::vector<std::pair<size_t, size_t>> intervals;
+            intervals.reserve(group.at("tensors").size());
             size_t sum = 0;
             for (const auto & tensor : group.at("tensors")) {
-                const std::string tensor_family    = tensor.at("tensor_family").get<std::string>();
-                const size_t      offset_in_expert = tensor.at("offset_in_expert").get<size_t>();
-                const size_t      bytes_per_expert = tensor.at("bytes_per_expert").get<size_t>();
+                const std::string tensor_family = tensor.at("tensor_family").get<std::string>();
+                const int64_t     offset_i64    = tensor.at("offset_in_expert").get<int64_t>();
+                const int64_t     bytes_i64     = tensor.at("bytes_per_expert").get<int64_t>();
+
+                if (offset_i64 < 0 || bytes_i64 <= 0) {
+                    throw std::runtime_error(format(
+                        "expert layout: layer %d tensor '%s' has invalid offset/size (%lld, %lld)",
+                        layer, tensor_family.c_str(), (long long) offset_i64, (long long) bytes_i64));
+                }
+                const size_t offset_in_expert = (size_t) offset_i64;
+                const size_t bytes_per_expert = (size_t) bytes_i64;
 
                 if (offset_in_expert % LES_TENSOR_ALIGN || bytes_per_expert % LES_TENSOR_ALIGN) {
                     throw std::runtime_error(format(
                         "expert layout: layer %d tensor '%s' is not %zu-byte aligned",
                         layer, tensor_family.c_str(), LES_TENSOR_ALIGN));
                 }
-                if (offset_in_expert + bytes_per_expert > expert_stride) {
+                if (offset_in_expert > expert_stride || bytes_per_expert > expert_stride - offset_in_expert) {
                     throw std::runtime_error(format(
                         "expert layout: layer %d tensor '%s' runs past expert_stride "
                         "(%zu + %zu > %zu)",
@@ -172,6 +208,42 @@ std::unique_ptr<llama_moe_experts> llama_moe_experts::from_layout(
                 entry.offset_in_expert    = offset_in_expert;
                 entry.path                = path_model;
                 entry.type                = parse_type(tensor.at("type").get<std::string>());
+                if (tensor.contains("ne")) {
+                    const auto & ne_json = tensor.at("ne");
+                    if (!ne_json.is_array() || ne_json.size() != 2 ||
+                        !ne_json[0].is_number_integer() || !ne_json[1].is_number_integer()) {
+                        throw std::runtime_error(format(
+                            "expert layout: layer %d tensor '%s' has invalid 'ne' shape",
+                            layer, tensor_family.c_str()));
+                    }
+                    const int64_t ne0 = ne_json[0].get<int64_t>();
+                    const int64_t ne1 = ne_json[1].get<int64_t>();
+                    const int64_t blck = ggml_blck_size(entry.type);
+                    auto shape_matches = [&](int64_t r0, int64_t r1) -> bool {
+                        if (r0 <= 0 || r1 <= 0 || r0 % blck != 0) {
+                            return false;
+                        }
+                        const size_t row_bytes = ggml_row_size(entry.type, r0);
+                        return row_bytes > 0 && (size_t) r1 <= bytes_per_expert / row_bytes &&
+                               row_bytes * (size_t) r1 == bytes_per_expert;
+                    };
+                    const bool valid_direct = shape_matches(ne0, ne1);
+                    // Legacy convert_les_gguf.py emitted ffn_gate_exps [n_embd, n_ff] as "ne" for ffn_down_exps.
+                    const bool valid_legacy_transposed =
+                        !valid_direct && tensor_family == "ffn_down_exps" && shape_matches(ne1, ne0);
+                    if (!valid_direct && !valid_legacy_transposed) {
+                        if (ne0 <= 0 || ne1 <= 0 || ne0 % blck != 0) {
+                            throw std::runtime_error(format(
+                                "expert layout: layer %d tensor '%s' has invalid 'ne' [%lld, %lld] for type %s",
+                                layer, tensor_family.c_str(), (long long) ne0, (long long) ne1, ggml_type_name(entry.type)));
+                        }
+                        const size_t expected_bytes = ggml_row_size(entry.type, ne0) * (size_t) ne1;
+                        throw std::runtime_error(format(
+                            "expert layout: layer %d tensor '%s' ne [%lld, %lld] is %zu bytes, expected %zu",
+                            layer, tensor_family.c_str(), (long long) ne0, (long long) ne1, expected_bytes, bytes_per_expert));
+                    }
+                    entry.ne = { ne0, ne1 };
+                }
                 entry.offset              = offset_in_expert; // bind_region() 之后重定基
                 entry.bytes_per_expert    = bytes_per_expert;
                 entry.expert_stride       = expert_stride;
@@ -183,9 +255,20 @@ std::unique_ptr<llama_moe_experts> llama_moe_experts::from_layout(
                         "expert layout: duplicate tensor '%s'",
                         layer_tensor_name(layer, tensor_family).c_str()));
                 }
+                intervals.emplace_back(offset_in_expert, bytes_per_expert);
                 sum += bytes_per_expert;
             }
-            if (sum != expert_stride) {
+            std::sort(intervals.begin(), intervals.end());
+            size_t cursor = 0;
+            for (const auto & iv : intervals) {
+                if (iv.first != cursor) {
+                    throw std::runtime_error(format(
+                        "expert layout: layer %d tensor families overlap or leave a gap at offset %zu (expected %zu)",
+                        layer, iv.first, cursor));
+                }
+                cursor += iv.second;
+            }
+            if (cursor != expert_stride || sum != expert_stride) {
                 throw std::runtime_error(format(
                     "expert layout: layer %d tensors sum to %zu but expert_stride is %zu",
                     layer, sum, expert_stride));
@@ -257,7 +340,42 @@ std::vector<std::string> llama_moe_experts::region_names() const {
     return names;
 }
 
-const llama_moe_experts_entry * llama_moe_experts::find(const char * tensor_name) const {    const auto found = entries.find(tensor_name);
+std::vector<const llama_moe_experts_entry *> llama_moe_experts::entries_for_region(
+        const std::string & packed_tensor_name) const {
+    std::vector<const llama_moe_experts_entry *> out;
+    for (const auto & kv : entries) {
+        if (kv.second.packed_tensor_name == packed_tensor_name) {
+            out.push_back(&kv.second);
+        }
+    }
+    std::sort(out.begin(), out.end(),
+              [](const llama_moe_experts_entry * a, const llama_moe_experts_entry * b) {
+                  if (a->offset_in_expert != b->offset_in_expert) {
+                      return a->offset_in_expert < b->offset_in_expert;
+                  }
+                  return a->tensor_name < b->tensor_name;
+              });
+    return out;
+}
+
+std::array<int64_t, 2> llama_moe_experts_entry::shape(int64_t n_embd, int64_t n_ff) const {
+    const bool down = tensor_family == "ffn_down_exps";
+    const int64_t cols = down ? n_ff : n_embd;
+    const int64_t rows = down ? n_embd : tensor_family == "ffn_gate_up_exps" ? 2*n_ff : n_ff;
+    // Older O5 layouts used the gate shape for down, or omitted ne entirely.
+    if (ne[0] && !(ne[0] == cols && ne[1] == rows) && !(down && ne[0] == rows && ne[1] == cols)) {
+        throw std::runtime_error(format("expert '%s' layout shape [%lld, %lld] does not match model [%lld, %lld]",
+            tensor_name.c_str(), (long long) ne[0], (long long) ne[1], (long long) cols, (long long) rows));
+    }
+    if (cols <= 0 || rows <= 0 || cols % ggml_blck_size(type) ||
+            bytes_per_expert % rows || bytes_per_expert / rows != ggml_row_size(type, cols)) {
+        throw std::runtime_error(format("expert '%s' type or byte count does not match model shape", tensor_name.c_str()));
+    }
+    return { cols, rows };
+}
+
+const llama_moe_experts_entry * llama_moe_experts::find(const char * tensor_name) const {
+    const auto found = entries.find(tensor_name);
     return found == entries.end() ? nullptr : &found->second;
 }
 

@@ -186,7 +186,7 @@ MTMD_API void         mtmd_bitmap_set_id(mtmd_bitmap * bitmap, const char * id);
 // mtmd_input_chunks
 //
 // this is simply a list of mtmd_input_chunk
-// the elements can only be populated via mtmd_tokenize()
+// populated by mtmd_tokenize() or mtmd_tokenize_for_decode()
 MTMD_API mtmd_input_chunks *      mtmd_input_chunks_init(void);
 MTMD_API size_t                   mtmd_input_chunks_size(const mtmd_input_chunks * chunks);
 MTMD_API const mtmd_input_chunk * mtmd_input_chunks_get (const mtmd_input_chunks * chunks, size_t idx);
@@ -194,7 +194,7 @@ MTMD_API void                     mtmd_input_chunks_free(mtmd_input_chunks * chu
 
 // mtmd_input_chunk
 //
-// the instance will be constructed via mtmd_tokenize()
+// constructed by the tokenizer
 // it will be freed along with mtmd_input_chunks
 MTMD_API enum mtmd_input_chunk_type mtmd_input_chunk_get_type        (const mtmd_input_chunk * chunk);
 MTMD_API const llama_token *        mtmd_input_chunk_get_tokens_text (const mtmd_input_chunk * chunk, size_t * n_tokens_output);
@@ -202,7 +202,7 @@ MTMD_API const mtmd_image_tokens *  mtmd_input_chunk_get_tokens_image(const mtmd
 MTMD_API size_t                     mtmd_input_chunk_get_n_tokens    (const mtmd_input_chunk * chunk);
 // returns nullptr for ID on text chunk
 MTMD_API const char *               mtmd_input_chunk_get_id          (const mtmd_input_chunk * chunk);
-// number of temporal positions (equals to max(t,h,w) for M-RoPE; equals to n_tokens otherwise)
+// Advance n_past by this amount. Use get_n_tokens, not get_n_pos, to size the KV cache.
 MTMD_API llama_pos                  mtmd_input_chunk_get_n_pos       (const mtmd_input_chunk * chunk);
 
 // in case you want to use custom logic to handle the chunk (i.e. KV cache management)
@@ -214,11 +214,11 @@ MTMD_API void               mtmd_input_chunk_free(mtmd_input_chunk * chunk);
 
 // mtmd_image_tokens
 //
-// the instance will be constructed via mtmd_tokenize()
+// constructed by the tokenizer
 // it will be freed along with mtmd_input_chunk
 MTMD_API size_t       mtmd_image_tokens_get_n_tokens(const mtmd_image_tokens * image_tokens); // TODO: deprecate
 MTMD_API const char * mtmd_image_tokens_get_id      (const mtmd_image_tokens * image_tokens); // TODO: deprecate
-// number of temporal positions (equals to max(t,h,w) for M-RoPE; equals to n_tokens otherwise)
+// Same position advance as mtmd_input_chunk_get_n_pos for the enclosing image chunk.
 MTMD_API llama_pos    mtmd_image_tokens_get_n_pos   (const mtmd_image_tokens * image_tokens); // TODO: deprecate
 
 DEPRECATED(MTMD_API size_t mtmd_image_tokens_get_nx(const mtmd_image_tokens * image_tokens),
@@ -230,12 +230,12 @@ struct mtmd_decoder_pos {
     uint32_t t;
     uint32_t x;
     uint32_t y;
-    uint32_t z; // unused for now, reserved for future use
+    uint32_t z; // canvas origin for MiniCPM-V 4.7 (ZYXT)
 };
 // get position for decoder attention, to be used by M-RoPE models
 // i is the index of the embedding token, ranging from 0 to mtmd_image_tokens_get_n_tokens() - 1
-// pos_0 is the absolute position of the first token
-// return relative position (for example, embedding 0 will have position (0, 0, 0); remember to adjust it to the current absolute position)
+// pos_0 is the absolute starting position of this chunk. The returned coordinates
+// already include the model-specific offsets; do not add pos_0 a second time.
 MTMD_API struct mtmd_decoder_pos mtmd_image_tokens_get_decoder_pos(const mtmd_image_tokens * image_tokens, llama_pos pos_0, size_t i);
 
 // tokenize an input text prompt and a list of bitmaps (images/audio)
@@ -259,6 +259,17 @@ MTMD_API int32_t mtmd_tokenize(mtmd_context * ctx,
                                const mtmd_input_text * text,
                                const mtmd_bitmap ** bitmaps,
                                size_t n_bitmaps);
+
+// Like mtmd_tokenize, but produce complete frames for decoding with mtmd_helper_eval_chunks.
+// For MiniCPM-V 4.7 each image chunk includes its delimiters and row breaks, whose embeddings
+// require the full text model passed at init to remain alive during encoding. A prompt
+// ending in an image ends with that image chunk, not a separate text chunk. For raw
+// image features or consumers that handle the delimiters as text, use mtmd_tokenize.
+MTMD_API int32_t mtmd_tokenize_for_decode(mtmd_context * ctx,
+                                          mtmd_input_chunks * output,
+                                          const mtmd_input_text * text,
+                                          const mtmd_bitmap ** bitmaps,
+                                          size_t n_bitmaps);
 
 // returns 0 on success
 // TODO: deprecate

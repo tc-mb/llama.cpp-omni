@@ -308,8 +308,8 @@ void llm_graph_input_pos::set_input(const llama_ubatch * ubatch) {
 
         // Canvas M-RoPE (MiniCPM-V 4.7): an image arrives as an embedding-only batch whose
         // positions are [t, y, x, z]. With section order ZYXT the canvas time travels in slot z
-        // so that slot t stays a strictly increasing KV cache position, so permute the slots
-        // before they are handed to RoPE. Text entries keep the identity mapping.
+        // while slot t is a non-decreasing KV position. Permute the slots before they are
+        // handed to RoPE. Text entries keep the identity mapping.
         if (rope_section_order != LLAMA_ROPE_SECTION_ORDER_TYXZ && n_pos_per_embd == 4 && ubatch->token == nullptr) {
             // slot index per section, slots are t = 0, y = 1, x = 2, z = 3
             std::array<int64_t, 4> slot_of_section = { 0, 1, 2, 3 };

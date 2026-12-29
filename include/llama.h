@@ -397,7 +397,7 @@ extern "C" {
 
         // Abort callback
         // if it returns true, execution of llama_decode() will be aborted
-        // currently works only with CPU execution
+        // recurrent, hybrid and ZYXT models poll before each ubatch; otherwise backend-dependent
         ggml_abort_callback abort_callback;
         void *              abort_callback_data;
 
@@ -592,6 +592,8 @@ extern "C" {
 
     LLAMA_API const struct llama_vocab * llama_model_get_vocab(const struct llama_model * model);
     LLAMA_API enum llama_rope_type       llama_model_rope_type(const struct llama_model * model);
+    // Effective M-RoPE section order after metadata overrides.
+    LLAMA_API bool llama_model_rope_is_zyxt(const struct llama_model * model);
 
     LLAMA_API int32_t llama_model_n_ctx_train(const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_embd     (const struct llama_model * model);
@@ -1024,14 +1026,17 @@ extern "C" {
     // Requires the context to have a memory.
     // For encode-decoder contexts, processes the batch using the decoder.
     // Positive return values does not mean a fatal error, but rather a warning.
-    // Upon fatal-error or abort, the ubatches that managed to be been processed will remain in the memory state of the context
-    //   To handle this correctly, query the memory state using llama_memory_seq_pos_min() and llama_memory_seq_pos_max()
-    // Upon other return values, the memory state is restored to the state before this call
+    // On abort or fatal error, query llama_memory_seq_pos_min() and llama_memory_seq_pos_max()
+    // before resuming. Completed ubatches are retained unless rollback failed (-4).
+    // On 1 or -1 the memory state is unchanged.
     //    0 - success
     //    1 - could not find a KV slot for the batch (try reducing the size of the batch or increase the context)
     //    2 - aborted     (processed ubatches will remain in the context's memory)
     //   -1 - invalid input batch
-    // < -1 - fatal error (processed ubatches will remain in the context's memory)
+    //   -2 - allocation or batch preparation failed
+    //   -3 - computation failed
+    //   -4 - rollback failed: affected sequences were cleared; restore a checkpoint or replay
+    // All values below -1 are fatal errors.
     LLAMA_API int32_t llama_decode(
             struct llama_context * ctx,
               struct llama_batch   batch);

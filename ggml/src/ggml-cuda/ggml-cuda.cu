@@ -5259,6 +5259,19 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                 if (op->op == GGML_OP_MUL_MAT_ID && !ggml_is_contiguous(b)) {
                     return false;
                 }
+                // MMQ/MMVQ clear row padding on compute buffers. A scheduler copy of a
+                // strided LES view keeps the gaps between experts, so it cannot use that path.
+                if (op->op == GGML_OP_MUL_MAT_ID && ggml_is_quantized(a->type) &&
+                    a->ne[0] % MATRIX_ROW_PADDING != 0 && !ggml_is_contiguously_allocated(a)) {
+                    return false;
+                }
+                // mmvq/mmq index expert slices via integer division `nb[2] / ggml_type_size(type)`,
+                // so a byte stride that is not a multiple of the block byte size would address the wrong offset.
+                if (op->op == GGML_OP_MUL_MAT_ID &&
+                    ((a->ne[2] > 1 && a->nb[2] % ggml_type_size(a->type) != 0) ||
+                     (a->ne[3] > 1 && a->nb[3] % ggml_type_size(a->type) != 0))) {
+                    return false;
+                }
 #ifdef GGML_USE_MUSA
                 const int cc = ggml_cuda_info().devices[dev_ctx->device].cc;
                 if (b->ne[2]*b->ne[3] > 1 && !ggml_is_transposed(a) && !ggml_is_transposed(b)) {
