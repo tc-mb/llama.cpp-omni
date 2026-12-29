@@ -1027,7 +1027,7 @@ bool omni_duplex_wait_next_frame(struct omni_context * ctx_omni,
                                  OmniDuplexFrameResult * out,
                                  int timeout_ms = -1);
 
-
+void omni_duplex_session_stop(struct omni_context * ctx_omni);
 
 void omni_duplex_session_end(struct omni_context * ctx_omni);
 

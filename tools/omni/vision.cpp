@@ -3058,7 +3058,10 @@ bool vision_image_batch_encode(vision_ctx * ctx, const int n_threads, const visi
     ctx->debug_print_tensors.clear();
     ggml_backend_sched_reset(ctx->sched.get());
     ggml_cgraph * gf = vision_image_build_graph(ctx, imgs);
-    ggml_backend_sched_alloc_graph(ctx->sched.get(), gf);
+    if (!ggml_backend_sched_alloc_graph(ctx->sched.get(), gf)) {
+        LOG_ERR("%s: failed to allocate vision graph\n", __func__);
+        return false;
+    }
 
     // set inputs
     const auto & model   = ctx->model;

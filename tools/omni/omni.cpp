@@ -6099,16 +6099,18 @@ struct DuplexPipeline {
 
     // ---------- encoder ----------
     std::thread encoder_thread;
-    std::queue<DuplexEncodeReq *> encoder_queue;
+    std::queue<std::unique_ptr<DuplexEncodeReq>> encoder_queue;
     std::mutex  encoder_mtx;
     std::condition_variable encoder_cv;
+    bool        encoder_busy = false;
     static constexpr size_t ENCODER_QUEUE_CAP = 16;
 
     // ---------- llm ----------
     std::thread llm_thread;
-    std::queue<DuplexPrefillPacket *> prefill_queue;
+    std::queue<std::unique_ptr<DuplexPrefillPacket>> prefill_queue;
     std::mutex  llm_mtx;
     std::condition_variable llm_cv;
+    bool        llm_busy = false;
     static constexpr size_t PREFILL_QUEUE_CAP = 32;
 
     std::shared_ptr<DuplexDecodeReq> pending_decode;
@@ -6128,8 +6130,26 @@ struct DuplexPipeline {
     std::unique_ptr<ReplyStart> reply_start;
 
     std::atomic<int> in_flight_prefill{0};
-    std::condition_variable in_flight_cv;
 };
+
+// The producer owns the message until it can hand it to the TTS worker.
+// A completed simplex turn discards late chunks without stopping text decode.
+static bool enqueue_tts(omni_context * ctx, std::unique_ptr<LLMOut> out) {
+    auto & tts = *ctx->tts_thread_info;
+    const auto stopped = [&] {
+        return !tts_thread_running || ctx->break_event.load() || ctx->session_stop_event.load() ||
+               (ctx->duplex && !ctx->duplex->running.load());
+    };
+    std::unique_lock<std::mutex> lock(tts.mtx);
+    tts.cv.wait(lock, [&] { return stopped() || tts.queue.size() < (size_t) tts.MAX_QUEUE_SIZE; });
+    if (stopped()) return false;
+    if (!ctx->duplex_mode && ctx->speek_done) return true;
+    tts.queue.push(out.get());
+    out.release();
+    lock.unlock();
+    tts.cv.notify_all();
+    return true;
+}
 
 static void duplex_start_threads(omni_context * ctx_omni, common_params * params);
 static void duplex_stop_threads(omni_context * ctx_omni);
@@ -7041,18 +7061,23 @@ void omni_stop_threads(struct omni_context * ctx_omni) {
     t2w_thread_running = false;
 
     if (ctx_omni->llm_thread_info) {
+        { std::lock_guard<std::mutex> lock(ctx_omni->llm_thread_info->mtx); }
         ctx_omni->llm_thread_info->cv.notify_all();
     }
     if (ctx_omni->tts_thread_info) {
+        { std::lock_guard<std::mutex> lock(ctx_omni->tts_thread_info->mtx); }
         ctx_omni->tts_thread_info->cv.notify_all();
     }
     if (ctx_omni->t2w_thread_info) {
+        { std::lock_guard<std::mutex> lock(ctx_omni->t2w_thread_info->mtx); }
         ctx_omni->t2w_thread_info->cv.notify_all();
     }
 
     if (ctx_omni->duplex != nullptr) {
         ctx_omni->duplex->running.store(false);
+        { std::lock_guard<std::mutex> lock(ctx_omni->duplex->encoder_mtx); }
         ctx_omni->duplex->encoder_cv.notify_all();
+        { std::lock_guard<std::mutex> lock(ctx_omni->duplex->llm_mtx); }
         ctx_omni->duplex->llm_cv.notify_all();
         ctx_omni->duplex->decode_done_cv.notify_all();
     }
@@ -7075,6 +7100,7 @@ void omni_prepare_for_reuse(struct omni_context * ctx_omni) {
 
     llm_thread_running = false;
     if (ctx_omni->llm_thread_info) {
+        { std::lock_guard<std::mutex> lock(ctx_omni->llm_thread_info->mtx); }
         ctx_omni->llm_thread_info->cv.notify_all();
     }
     if (ctx_omni->llm_thread.joinable()) {
@@ -7083,6 +7109,7 @@ void omni_prepare_for_reuse(struct omni_context * ctx_omni) {
 
     tts_thread_running = false;
     if (ctx_omni->tts_thread_info) {
+        { std::lock_guard<std::mutex> lock(ctx_omni->tts_thread_info->mtx); }
         ctx_omni->tts_thread_info->cv.notify_all();
     }
     if (ctx_omni->tts_thread.joinable()) {
@@ -7091,6 +7118,7 @@ void omni_prepare_for_reuse(struct omni_context * ctx_omni) {
 
     t2w_thread_running = false;
     if (ctx_omni->t2w_thread_info) {
+        { std::lock_guard<std::mutex> lock(ctx_omni->t2w_thread_info->mtx); }
         ctx_omni->t2w_thread_info->cv.notify_all();
     }
     if (ctx_omni->t2w_thread.joinable()) {
@@ -7126,6 +7154,7 @@ void omni_prepare_for_reuse(struct omni_context * ctx_omni) {
     ctx_omni->fc_event_cb = nullptr;
     ctx_omni->llm_fail_reason.store(nullptr);
     ctx_omni->audio_failed.store(false);
+    ctx_omni->session_stop_event.store(false);
     ctx_omni->force_listen_next.store(false);
     ctx_omni->strategy_hd = false;
     ctx_omni->strategy_hd_max_slice_nums = 4;
@@ -7149,22 +7178,31 @@ void omni_free(struct omni_context * ctx_omni) {
     duplex_stop_threads(ctx_omni);
 
     llm_thread_running = false; // Signal the thread to stop
-    if (ctx_omni->llm_thread.joinable()) {
+    if (ctx_omni->llm_thread_info) {
+        { std::lock_guard<std::mutex> lock(ctx_omni->llm_thread_info->mtx); }
         ctx_omni->llm_thread_info->cv.notify_all(); // Wake up the thread if it's waiting
+    }
+    if (ctx_omni->llm_thread.joinable()) {
         ctx_omni->llm_thread.join(); // Wait for the thread to finish
     }
  
     if (ctx_omni->use_tts) {
         tts_thread_running = false; // Signal the thread to stop
-        if (ctx_omni->tts_thread.joinable()) {
+        if (ctx_omni->tts_thread_info) {
+            { std::lock_guard<std::mutex> lock(ctx_omni->tts_thread_info->mtx); }
             ctx_omni->tts_thread_info->cv.notify_all(); // Wake up the thread if it's waiting
+        }
+        if (ctx_omni->tts_thread.joinable()) {
             ctx_omni->tts_thread.join(); // Wait for the thread to finish
         }
         
         // Stop T2W thread
         t2w_thread_running = false; // Signal the thread to stop
-        if (ctx_omni->t2w_thread.joinable()) {
+        if (ctx_omni->t2w_thread_info) {
+            { std::lock_guard<std::mutex> lock(ctx_omni->t2w_thread_info->mtx); }
             ctx_omni->t2w_thread_info->cv.notify_all(); // Wake up the thread if it's waiting
+        }
+        if (ctx_omni->t2w_thread.joinable()) {
             ctx_omni->t2w_thread.join(); // Wait for the thread to finish
         }
     }
@@ -11727,26 +11765,37 @@ static void duplex_start_threads(omni_context * ctx_omni, common_params * params
     }
 }
 
+// Pair each wakeup with the mutex protecting its wait predicate.
+static void duplex_wake_workers(omni_context * ctx) {
+    if (auto * dup = ctx->duplex) {
+        { std::lock_guard<std::mutex> lock(dup->encoder_mtx); }
+        dup->encoder_cv.notify_all();
+        { std::lock_guard<std::mutex> lock(dup->llm_mtx); }
+        dup->llm_cv.notify_all();
+        dup->decode_done_cv.notify_all();
+    }
+    { std::lock_guard<std::mutex> lock(ctx->hd_mtx); }
+    ctx->hd_cv.notify_all();
+    if (auto * tts = ctx->tts_thread_info) {
+        { std::lock_guard<std::mutex> lock(tts->mtx); }
+        tts->cv.notify_all();
+    }
+    if (auto * t2w = ctx->t2w_thread_info) {
+        { std::lock_guard<std::mutex> lock(t2w->mtx); }
+        t2w->cv.notify_all();
+    }
+}
+
 static void duplex_stop_threads(omni_context * ctx_omni) {
     if (!ctx_omni || ctx_omni->duplex == nullptr) return;
     DuplexPipeline * dup = ctx_omni->duplex;
 
     dup->running.store(false);
-    dup->encoder_cv.notify_all();
-    dup->llm_cv.notify_all();
-    dup->decode_done_cv.notify_all();
+    duplex_wake_workers(ctx_omni);
 
     if (dup->encoder_thread.joinable()) dup->encoder_thread.join();
     if (dup->llm_thread.joinable())     dup->llm_thread.join();
 
-    while (!dup->encoder_queue.empty()) {
-        delete dup->encoder_queue.front();
-        dup->encoder_queue.pop();
-    }
-    while (!dup->prefill_queue.empty()) {
-        delete dup->prefill_queue.front();
-        dup->prefill_queue.pop();
-    }
     if (dup->pending_decode) {
         dup->pending_decode->done.store(true);
         dup->pending_decode->ok.store(false);
@@ -11767,23 +11816,40 @@ static void duplex_encoder_thread_func(omni_context * ctx_omni, common_params * 
     const int hidden_size = llama_n_embd(llama_get_model(ctx_omni->ctx_llama));
 
     while (dup->running.load()) {
-        DuplexEncodeReq * req = nullptr;
+        std::unique_ptr<DuplexEncodeReq> req;
         {
             std::unique_lock<std::mutex> lk(dup->encoder_mtx);
             dup->encoder_cv.wait(lk, [&]{
                 return !dup->encoder_queue.empty() || !dup->running.load();
             });
             if (!dup->running.load()) break;
-            req = dup->encoder_queue.front();
+            if (ctx_omni->session_stop_event.load()) {
+                dup->in_flight_prefill.fetch_sub((int) dup->encoder_queue.size());
+                dup->encoder_queue = {};
+                lk.unlock();
+                dup->encoder_cv.notify_all();
+                continue;
+            }
+            req = std::move(dup->encoder_queue.front());
             dup->encoder_queue.pop();
+            dup->encoder_busy = true;
         }
         dup->encoder_cv.notify_all();
-        if (!req) continue;
+        struct EncoderBusyGuard {
+            DuplexPipeline * dup;
+            ~EncoderBusyGuard() {
+                {
+                    std::lock_guard<std::mutex> lk(dup->encoder_mtx);
+                    dup->encoder_busy = false;
+                }
+                dup->encoder_cv.notify_all();
+            }
+        } encoder_busy_guard{dup};
 
-        DuplexPrefillPacket * packet = new DuplexPrefillPacket();
+        auto packet = std::make_unique<DuplexPrefillPacket>();
         packet->index = req->index;
 
-        const bool has_img = (req->decoded_image || req->image_bytes || !req->img_fname.empty()) && ctx_omni->ctx_vision != nullptr;
+        const bool has_img = req->decoded_image || req->image_bytes || !req->img_fname.empty();
         const bool has_aud = !req->aud_fname.empty() || (req->pcm && !req->pcm->empty());
 
         // Admit the next video unit after outstanding speech GPU work. Use one
@@ -11798,12 +11864,15 @@ static void duplex_encoder_thread_func(omni_context * ctx_omni, common_params * 
             using clock = std::chrono::steady_clock;
             const auto start = clock::now();
             const auto deadline = start + std::chrono::milliseconds(grace_ms);
-            const auto aborted = [&] { return !dup->running.load() || ctx_omni->break_event.load(); };
+            const auto aborted = [&] {
+                return !dup->running.load() || ctx_omni->break_event.load() ||
+                       ctx_omni->session_stop_event.load();
+            };
             auto & talk = *ctx_omni->tts_thread_info;
             auto & wave = *ctx_omni->t2w_thread_info;
             {
                 std::unique_lock<std::mutex> lock(talk.mtx);
-                talk.cv.wait_until(lock, deadline, [&] { return talk.queue.empty() || aborted(); });
+                talk.cv.wait_until(lock, deadline, [&] { return (talk.queue.empty() && !talk.processing.load()) || aborted(); });
             }
             {
                 std::unique_lock<std::mutex> lock(wave.mtx);
@@ -11823,7 +11892,8 @@ static void duplex_encoder_thread_func(omni_context * ctx_omni, common_params * 
             int slices = 1;
             {
                 std::unique_lock<std::mutex> lk(ctx_omni->hd_mtx);
-                while (ctx_omni->hd_units_decoded < req->hd_seq && dup->running.load()) {
+                while (ctx_omni->hd_units_decoded < req->hd_seq && dup->running.load() &&
+                       !ctx_omni->session_stop_event.load()) {
                     ctx_omni->hd_cv.wait_for(lk, std::chrono::milliseconds(50));
                 }
                 slices = ctx_omni->hd_next_slices;
@@ -11840,6 +11910,14 @@ static void duplex_encoder_thread_func(omni_context * ctx_omni, common_params * 
             vision_set_max_slice_nums(ctx_omni->ctx_vision, 1);
         }
 
+        if (!dup->running.load() || ctx_omni->session_stop_event.load()) {
+            dup->in_flight_prefill.fetch_sub(1);
+            continue;
+        }
+
+        bool vision_failed = false;
+        bool audio_failed  = false;
+
         auto vpm_task = [&]() -> double {
             if (!has_img) return 0.0;
             auto t0 = std::chrono::high_resolution_clock::now();
@@ -11848,10 +11926,12 @@ static void duplex_encoder_thread_func(omni_context * ctx_omni, common_params * 
                     params->cpuparams.n_threads,
                     req->img_fname,
                     packet->vision_embed,
-                    &packet->vision_grid, req->image_bytes.get(), req->decoded_image.get())) {
+                    &packet->vision_grid, req->image_bytes.get(), req->decoded_image.get()) ||
+                packet->vision_embed.empty()) {
                 LOG_ERR("Duplex encoder: vision encode failed for %s\n",
                         req->img_fname.empty() ? "<in-memory>" : req->img_fname.c_str());
                 packet->vision_embed.clear();
+                vision_failed = true;
             }
             auto t1 = std::chrono::high_resolution_clock::now();
             return std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -11881,7 +11961,13 @@ static void duplex_encoder_thread_func(omni_context * ctx_omni, common_params * 
                             req->aud_fname.c_str(), bytes.size());
                     fflush(stderr);
                 }
-                if (n <= 0) {
+                // audition_stream_encode returns 0 when more audio is needed and -1 on error (audition.h).
+                if (n < 0) {
+                    packet->audio_embed.clear();
+                    audio_failed = true;
+                    LOG_WRN("Duplex encoder: streaming audio encode failed for %s\n",
+                            req->pcm ? "<pcm>" : req->aud_fname.c_str());
+                } else if (n == 0) {
                     packet->audio_embed.clear();
                     LOG_WRN("Duplex encoder: streaming audio encode produced no tokens for %s\n",
                             req->pcm ? "<pcm>" : req->aud_fname.c_str());
@@ -11897,6 +11983,7 @@ static void duplex_encoder_thread_func(omni_context * ctx_omni, common_params * 
                             packet->audio_embed.size() * sizeof(float));
                 omni_embed_free(audio_embeds);
             } else {
+                audio_failed = true;
                 LOG_WRN("Duplex encoder: audio encode returned empty for %s\n",
                         req->aud_fname.c_str());
             }
@@ -11915,8 +12002,11 @@ static void duplex_encoder_thread_func(omni_context * ctx_omni, common_params * 
             apm_ms = apm_task();
         }
 
-        packet->failed = ctx_omni->duplex_unit_cb && (packet->audio_embed.empty() ||
-                         ((req->decoded_image || req->image_bytes) && packet->vision_embed.empty()));
+        // Streaming audio can legitimately return 0 tokens on short offline chunks
+        // (e.g. test-duplex), while realtime duplex_unit_cb sessions require every
+        // audio unit to produce embeddings.
+        packet->failed = audio_failed || vision_failed ||
+                         (ctx_omni->duplex_unit_cb && has_aud && packet->audio_embed.empty());
         if (ctx_omni->version == omni::OmniVersion::O5 && has_img) {
             std::lock_guard<std::mutex> lk(ctx_omni->frame_vision_mtx);
             ctx_omni->frame_vision[req->index] = {(int) packet->vision_embed.size(), effective_slices};
@@ -11933,20 +12023,21 @@ static void duplex_encoder_thread_func(omni_context * ctx_omni, common_params * 
             req->index, vpm_ms, apm_ms, enc_wall_ms,
             (vpm_ms + apm_ms) - enc_wall_ms);
 
-        delete req;
+        req.reset();
 
         // ---- push to llm prefill_queue ----
         {
             std::unique_lock<std::mutex> lk(dup->llm_mtx);
             dup->llm_cv.wait(lk, [&]{
                 return dup->prefill_queue.size() < DuplexPipeline::PREFILL_QUEUE_CAP
-                    || !dup->running.load();
+                    || !dup->running.load()
+                    || ctx_omni->session_stop_event.load();
             });
-            if (!dup->running.load()) {
-                delete packet;
-                break;
+            if (!dup->running.load() || ctx_omni->session_stop_event.load()) {
+                dup->in_flight_prefill.fetch_sub(1);
+                continue;
             }
-            dup->prefill_queue.push(packet);
+            dup->prefill_queue.push(std::move(packet));
         }
         dup->llm_cv.notify_all();
     }
@@ -12960,7 +13051,7 @@ static bool duplex_decode_spoken_fc_o5(omni_context * ctx_omni, common_params * 
     o5_window_reset_gen(ctx_omni);
 
     for (int j = 0; j < max_new; j++) {
-        if (ctx_omni->break_event.load()) break;
+        if (ctx_omni->break_event.load() || ctx_omni->session_stop_event.load()) break;
         if (!ctx_omni->fc_protocol_error.empty()) return false;
 
         llama_token id = -1;
@@ -13018,7 +13109,7 @@ static bool duplex_decode_spoken_fc_o5(omni_context * ctx_omni, common_params * 
         }
     }
 
-    if (ctx_omni->break_event.load()) {
+    if (ctx_omni->break_event.load() || ctx_omni->session_stop_event.load()) {
         // Session abort: leave the slot as is; omni_prepare_for_reuse resets it.
         return false;
     }
@@ -13091,7 +13182,7 @@ static bool duplex_decode_spoken_fc_o5(omni_context * ctx_omni, common_params * 
     fc_emit(ctx_omni, std::move(ev));
 
     if (want_audio && ctx_omni->tts_thread_info) {
-        LLMOut * out = new LLMOut();
+        auto out = std::make_unique<LLMOut>();
         out->audio_generation = audio_generation;
         out->text           = text;
         out->round_idx      = round_idx;
@@ -13104,14 +13195,7 @@ static bool duplex_decode_spoken_fc_o5(omni_context * ctx_omni, common_params * 
             out->token_ids     = std::move(tts_ids);
             out->hidden_states = std::move(tts_hidden);
         }
-        {
-            std::unique_lock<std::mutex> lock(ctx_omni->tts_thread_info->mtx);
-            ctx_omni->tts_thread_info->cv.wait(lock, [&] {
-                return ctx_omni->tts_thread_info->queue.size() < (size_t) ctx_omni->tts_thread_info->MAX_QUEUE_SIZE;
-            });
-            ctx_omni->tts_thread_info->queue.push(out);
-        }
-        ctx_omni->tts_thread_info->cv.notify_all();
+        enqueue_tts(ctx_omni, std::move(out));
     }
     return true;
 }
@@ -13305,7 +13389,7 @@ static bool duplex_decode_non_spoken_o5(omni_context * ctx_omni, common_params *
     std::string close_reason;
 
     while (true) {
-        if (ctx_omni->break_event.load()) {
+        if (ctx_omni->break_event.load() || ctx_omni->session_stop_event.load()) {
             return false;
         }
         if (!ctx_omni->fc_protocol_error.empty()) {
@@ -13529,7 +13613,7 @@ static bool duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
     o5_window_reset_gen(ctx_omni);
 
     for (int j = 0; j < max_new; j++) {
-        if (ctx_omni->break_event.load()) break;
+        if (ctx_omni->break_event.load() || ctx_omni->session_stop_event.load()) break;
         if (j == max_new - 1) {
             stop = ctx_omni->special_token_chunk_eos;
             break;
@@ -13631,7 +13715,7 @@ static bool duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
     const std::string trace_tts_ids = duplex_trace_on()
             ? duplex_trace_arr(std::vector<int>(unit_ids.begin(), unit_ids.end())) : std::string();
     auto enqueue_talker = [&] {
-        LLMOut * out = new LLMOut();
+        auto out = std::make_unique<LLMOut>();
         out->audio_generation = audio_generation;
         out->text           = text;
         out->round_idx      = round_idx;
@@ -13644,15 +13728,12 @@ static bool duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
             out->token_ids     = std::move(unit_ids);
             out->hidden_states = std::move(unit_hidden);
         }
-        {
-            std::unique_lock<std::mutex> lock(ctx_omni->tts_thread_info->mtx);
-            ctx_omni->tts_thread_info->cv.wait(lock, [&] {
-                return ctx_omni->tts_thread_info->queue.size() < (size_t) ctx_omni->tts_thread_info->MAX_QUEUE_SIZE;
-            });
-            ctx_omni->tts_thread_info->queue.push(out);
-        }
-        ctx_omni->tts_thread_info->cv.notify_all();
+        enqueue_tts(ctx_omni, std::move(out));
     };
+
+    if (ctx_omni->session_stop_event.load()) {
+        return false;
+    }
 
     // Feed each closer at its original KV position. Only the last distribution is observable.
     llama_token closing[] = {stop, duplex_take_spoken_slot_end(ctx_omni), ctx_omni->special_token_unit_end};
@@ -13660,7 +13741,7 @@ static bool duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
     // An ongoing Talker consumes the sampled unit, independently of the KV
     // updates for its stop, slot end and unit end. Keep new turns serialized.
     const bool enqueued = has_talker && continuing_turn && !is_listen && stop >= 0 &&
-                          !ctx_omni->break_event.load();
+                          !ctx_omni->break_event.load() && !ctx_omni->session_stop_event.load();
     if (enqueued) { enqueue_talker(); }
     // Defer closing tokens: nobody reads their logits, they only write KV. Keep their
     // positions in n_past and let the next fused prefill write them (see deferred_tokens).
@@ -13834,7 +13915,7 @@ static bool duplex_do_decode(omni_context * ctx_omni, common_params * params,
 
     std::string response;
     for (int il = 0; !o5_unit && il < max_tgt_len; ) {
-        if (ctx_omni->break_event.load()) {
+        if (ctx_omni->break_event.load() || ctx_omni->session_stop_event.load()) {
             llm_finish = true;
             break;
         }
@@ -13848,6 +13929,7 @@ static bool duplex_do_decode(omni_context * ctx_omni, common_params * params,
 
         while (jl < step_size && !llm_finish
                && !ctx_omni->break_event.load()
+               && !ctx_omni->session_stop_event.load()
                && !chunk_limit_reached)
         {
             const char * tmp = nullptr;
@@ -13961,7 +14043,7 @@ static bool duplex_do_decode(omni_context * ctx_omni, common_params * params,
         if (ctx_omni->use_tts && ctx_omni->tts_thread_info
             && (!response.empty() || llm_finish))
         {
-            LLMOut * llm_out = new LLMOut();
+            auto llm_out = std::make_unique<LLMOut>();
             llm_out->text            = response;
 
             llm_out->llm_finish      = llm_finish;
@@ -13971,15 +14053,9 @@ static bool duplex_do_decode(omni_context * ctx_omni, common_params * params,
             llm_out->n_embd          = llm_n_embd;
             llm_out->is_end_of_turn  = local_is_end_of_turn;
 
-            {
-                std::unique_lock<std::mutex> lock(ctx_omni->tts_thread_info->mtx);
-                ctx_omni->tts_thread_info->cv.wait(lock, [&]{
-                    return ctx_omni->tts_thread_info->queue.size()
-                           < (size_t)ctx_omni->tts_thread_info->MAX_QUEUE_SIZE;
-                });
-                ctx_omni->tts_thread_info->queue.push(llm_out);
+            if (!enqueue_tts(ctx_omni, std::move(llm_out))) {
+                break;
             }
-            ctx_omni->tts_thread_info->cv.notify_all();
         }
 
         if (llm_finish) break;
@@ -14096,77 +14172,98 @@ static void duplex_llm_thread_func(omni_context * ctx_omni, common_params * para
             dup->llm_cv.wait(lk, [&]{
                 return dup->pending_decode != nullptr
                     || !dup->running.load()
-                    || ctx_omni->break_event.load();
+                    || ctx_omni->break_event.load()
+                    || (ctx_omni->session_stop_event.load() && !dup->prefill_queue.empty());
             });
             if (!dup->running.load()) break;
 
-            if (ctx_omni->break_event.load()) {
-                int n_dropped = 0;
-                while (!dup->prefill_queue.empty()) {
-                    delete dup->prefill_queue.front();
-                    dup->prefill_queue.pop();
-                    n_dropped++;
-                }
-                if (n_dropped > 0) {
-                    dup->in_flight_prefill.fetch_sub(n_dropped);
-                    dup->in_flight_cv.notify_all();
-                }
+            if (ctx_omni->break_event.load() || ctx_omni->session_stop_event.load()) {
+                dup->in_flight_prefill.fetch_sub((int) dup->prefill_queue.size());
+                dup->prefill_queue = {};
                 if (dup->pending_decode) {
-                    dup->pending_decode->done.store(true);
                     dup->pending_decode->ok.store(false);
+                    dup->pending_decode->done.store(true);
                     dup->pending_decode.reset();
                     dup->decode_done_cv.notify_all();
                 }
+                const bool is_break = ctx_omni->break_event.load();
                 lk.unlock();
                 dup->llm_cv.notify_all();
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                if (is_break) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
                 continue;
             }
 
             decode_req = dup->pending_decode;
             dup->pending_decode.reset();
+            dup->llm_busy = true;
         }
         dup->llm_cv.notify_all();
+        struct LlmBusyGuard {
+            DuplexPipeline * dup;
+            std::shared_ptr<DuplexDecodeReq> & req;
+            ~LlmBusyGuard() {
+                {
+                    std::lock_guard<std::mutex> lk(dup->llm_mtx);
+                    if (req) {
+                        req->done.store(true);
+                    }
+                    dup->llm_busy = false;
+                }
+                dup->decode_done_cv.notify_all();
+                dup->llm_cv.notify_all();
+            }
+        } llm_busy_guard{dup, decode_req};
         if (!decode_req) continue;
 
         //
         // FC's second decode segment shares the unit's KV; it must never consume
         // a prefill packet (the spoken segment already consumed the 1:1 packet).
         if (!decode_req->non_spoken && dup->in_flight_prefill.load() > 0) {
-            DuplexPrefillPacket * packet = nullptr;
+            std::unique_ptr<DuplexPrefillPacket> packet;
             {
                 std::unique_lock<std::mutex> lk(dup->llm_mtx);
                 dup->llm_cv.wait(lk, [&]{
                     return !dup->prefill_queue.empty()
                         || !dup->running.load()
-                        || ctx_omni->break_event.load();
+                        || ctx_omni->break_event.load()
+                        || ctx_omni->session_stop_event.load();
                 });
                 if (!dup->running.load()) break;
-                if (!ctx_omni->break_event.load() && !dup->prefill_queue.empty()) {
-                    packet = dup->prefill_queue.front();
+                if (!ctx_omni->break_event.load() && !ctx_omni->session_stop_event.load() &&
+                    !dup->prefill_queue.empty()) {
+                    packet = std::move(dup->prefill_queue.front());
                     dup->prefill_queue.pop();
+                    dup->in_flight_prefill.fetch_sub(1);
                 }
             }
             dup->llm_cv.notify_all();
 
             if (packet && packet->failed) {
-                delete packet;
-                dup->in_flight_prefill.fetch_sub(1);
-                dup->in_flight_cv.notify_all();
-                {
-                    std::lock_guard<std::mutex> lk(dup->llm_mtx);
-                    decode_req->done.store(true);
+                ctx_omni->force_listen_next.store(false);
+                if (ctx_omni->strategy_hd) {
+                    {
+                        std::lock_guard<std::mutex> lk(ctx_omni->hd_mtx);
+                        ctx_omni->hd_next_slices = 1;
+                        ctx_omni->hd_units_decoded++;
+                    }
+                    ctx_omni->hd_cv.notify_all();
                 }
-                dup->decode_done_cv.notify_all();
+                // Unblock text-stream consumers (e.g. ws_handler) that wait for text_done_flag.
+                {
+                    std::lock_guard<std::mutex> tl(ctx_omni->text_mtx);
+                    ctx_omni->text_done_flag = true;
+                    ctx_omni->text_streaming = false;
+                }
+                ctx_omni->text_cv.notify_all();
+                decode_req->ok.store(false);
                 continue;
             }
             // A previous unit could not be written into the KV (llm_fail_reason):
             // the KV is untrusted, so drop the rest of the packets without writing.
             if (packet && ctx_omni->llm_fail_reason.load() != nullptr) {
-                delete packet;
                 packet = nullptr;
-                dup->in_flight_prefill.fetch_sub(1);
-                dup->in_flight_cv.notify_all();
             }
             if (packet) {
                 const int trace_n_past0 = ctx_omni->n_past;
@@ -14185,9 +14282,9 @@ static void duplex_llm_thread_func(omni_context * ctx_omni, common_params * para
                 const double start_pf = duplex_phase::now();
                 // Only fall back when the fused path wrote nothing; a failed
                 // fused write must not be repeated.
-                if (duplex_do_prefill_one_fused(ctx_omni, params, packet, hidden_size, fc_prepared)
+                if (duplex_do_prefill_one_fused(ctx_omni, params, packet.get(), hidden_size, fc_prepared)
                         == O5FusedPrefill::NOT_USED) {
-                    duplex_do_prefill_one(ctx_omni, params, packet, hidden_size,
+                    duplex_do_prefill_one(ctx_omni, params, packet.get(), hidden_size,
                                           fc_prepared.prepared ? &fc_prepared : nullptr);
                 }
                 const double end_pf = duplex_phase::now();
@@ -14201,9 +14298,6 @@ static void duplex_llm_thread_func(omni_context * ctx_omni, common_params * para
                                       ",\"n_audio\":" + std::to_string(packet->audio_embed.size() / (size_t)hidden_size) +
                                       "," + duplex_trace_logits(ctx_omni) + "}");
                 }
-                delete packet;
-                dup->in_flight_prefill.fetch_sub(1);
-                dup->in_flight_cv.notify_all();
             }
         }
 
@@ -14219,21 +14313,18 @@ static void duplex_llm_thread_func(omni_context * ctx_omni, common_params * para
             }
             ctx_omni->text_cv.notify_all();
             decode_req->ok.store(false);
-        } else if (!ctx_omni->break_event.load()) {
+        } else if (!ctx_omni->break_event.load() && !ctx_omni->session_stop_event.load()) {
             const double begin_decode = duplex_phase::now();
             bool ok = decode_req->non_spoken
                 ? duplex_decode_non_spoken_o5(ctx_omni, params, decode_req->debug_dir)
                 : duplex_do_decode(ctx_omni, params, decode_req->debug_dir, decode_req->round_idx);
             duplex_phase::log("decode id=%d work=%.2f", int(decode_req->round_idx), duplex_phase::now()-begin_decode);
-            decode_req->ok.store(ok && ctx_omni->llm_fail_reason.load() == nullptr);
+            decode_req->ok.store(ok && ctx_omni->llm_fail_reason.load() == nullptr &&
+                                 !ctx_omni->break_event.load() &&
+                                 !ctx_omni->session_stop_event.load());
         } else {
             decode_req->ok.store(false);
         }
-        {
-            std::lock_guard<std::mutex> lk(dup->llm_mtx);
-            decode_req->done.store(true);
-        }
-        dup->decode_done_cv.notify_all();
     }
     print_with_timestamp("Duplex: llm_thread stopped\n");
 }
@@ -14251,9 +14342,13 @@ static bool duplex_prefill(omni_context * ctx_omni,
         LOG_ERR("duplex_prefill: pipeline not initialized\n");
         return false;
     }
+    if ((decoded_image || image_bytes || !img_fname.empty()) && !ctx_omni->ctx_vision) {
+        LOG_ERR("duplex_prefill: image supplied without a vision encoder\n");
+        return false;
+    }
     DuplexPipeline * dup = ctx_omni->duplex;
 
-    DuplexEncodeReq * req = new DuplexEncodeReq();
+    auto req = std::make_unique<DuplexEncodeReq>();
     req->aud_fname      = aud_fname;
     req->img_fname      = img_fname;
     req->index          = index;
@@ -14270,15 +14365,15 @@ static bool duplex_prefill(omni_context * ctx_omni,
         std::unique_lock<std::mutex> lk(dup->encoder_mtx);
         dup->encoder_cv.wait(lk, [&]{
             return dup->encoder_queue.size() < DuplexPipeline::ENCODER_QUEUE_CAP
-                || !dup->running.load();
+                || !dup->running.load()
+                || ctx_omni->session_stop_event.load();
         });
-        if (!dup->running.load()) {
-            delete req;
+        if (!dup->running.load() || ctx_omni->session_stop_event.load()) {
             return false;
         }
-        dup->encoder_queue.push(req);
+        dup->encoder_queue.push(std::move(req));
+        dup->in_flight_prefill.fetch_add(1);
     }
-    dup->in_flight_prefill.fetch_add(1);
     dup->encoder_cv.notify_all();
     return true;
 }
@@ -14304,9 +14399,10 @@ static bool duplex_decode_impl(omni_context * ctx_omni,
     {
         std::unique_lock<std::mutex> lk(dup->llm_mtx);
         dup->decode_done_cv.wait(lk, [&]{
-            return dup->pending_decode == nullptr || !dup->running.load();
+            return dup->pending_decode == nullptr || !dup->running.load() ||
+                   ctx_omni->session_stop_event.load();
         });
-        if (!dup->running.load()) return false;
+        if (!dup->running.load() || ctx_omni->session_stop_event.load()) return false;
         dup->pending_decode = req;
     }
     dup->llm_cv.notify_all();
@@ -14314,8 +14410,18 @@ static bool duplex_decode_impl(omni_context * ctx_omni,
     {
         std::unique_lock<std::mutex> lk(dup->llm_mtx);
         dup->decode_done_cv.wait(lk, [&]{
-            return req->done.load() || !dup->running.load();
+            return req->done.load()
+                || !dup->running.load()
+                || (ctx_omni->session_stop_event.load() && dup->pending_decode == req);
         });
+        if (!req->done.load() && ctx_omni->session_stop_event.load() && dup->pending_decode == req) {
+            dup->pending_decode.reset();
+            req->ok.store(false);
+            req->done.store(true);
+            lk.unlock();
+            dup->decode_done_cv.notify_all();
+            return false;
+        }
     }
     return req->ok.load();
 }
@@ -14996,7 +15102,7 @@ bool stream_decode(struct omni_context * ctx_omni, std::string debug_dir, int ro
     bool local_is_end_of_turn = false;
     int current_chunk_tokens = 0;
     for (int il = 0; il < max_tgt_len; ) {
-        if (ctx_omni->break_event.load()) {
+        if (ctx_omni->break_event.load() || ctx_omni->session_stop_event.load()) {
             llm_finish = true;
             break;
         }
@@ -15019,7 +15125,8 @@ bool stream_decode(struct omni_context * ctx_omni, std::string debug_dir, int ro
         bool chunk_limit_reached = (max_chunk_tokens > 0 && current_chunk_tokens >= max_chunk_tokens);
         {
             fflush(stdout);
-            while (jl < step_size && !llm_finish && !ctx_omni->break_event.load() && !chunk_limit_reached) {
+            while (jl < step_size && !llm_finish && !ctx_omni->break_event.load() &&
+                   !ctx_omni->session_stop_event.load() && !chunk_limit_reached) {
                 // streaming llm
                 const char * tmp = nullptr;
                 float * hidden_states = nullptr;
@@ -15215,7 +15322,7 @@ bool stream_decode(struct omni_context * ctx_omni, std::string debug_dir, int ro
                 auto llm_elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                     llm_chunk_time - ctx_omni->stream_decode_start_time).count();
                 fflush(stdout);
-                LLMOut * llm_out = new LLMOut();
+                auto llm_out = std::make_unique<LLMOut>();
                 llm_out->text = response;
 
                 llm_out->llm_finish = llm_finish;
@@ -15241,28 +15348,9 @@ bool stream_decode(struct omni_context * ctx_omni, std::string debug_dir, int ro
                                         token_ids_str.c_str());
                 }
                 
-                fflush(stdout);
-                fflush(stdout);
-                std::unique_lock<std::mutex> lock(ctx_omni->tts_thread_info->mtx);
-                fflush(stdout);
-                ctx_omni->tts_thread_info->cv.wait(lock, [&] { return ctx_omni->tts_thread_info->queue.size() < ctx_omni->tts_thread_info->MAX_QUEUE_SIZE; });
-                fflush(stdout);
-                fflush(stdout);
-                if (!ctx_omni->speek_done || ctx_omni->duplex_mode){
-                    fflush(stdout);
-                    ctx_omni->tts_thread_info->queue.push(llm_out);
-                    fflush(stdout);
-                    //notify the tts thread
-                    ctx_omni->tts_thread_info->cv.notify_all();
-                    fflush(stdout);
-                } else {
-                    // speek_done is true, delete llm_out to prevent memory leak
-                    fflush(stdout);
-                    delete llm_out;
-                    llm_out = nullptr;
-                    fflush(stdout);
+                if (!enqueue_tts(ctx_omni, std::move(llm_out))) {
+                    break;
                 }
-                fflush(stdout);
             }
             fflush(stdout);
         }else{
@@ -15434,7 +15522,6 @@ struct DuplexSession {
     std::condition_variable done_cv;
 
     std::atomic<int64_t> frame_id_counter{0};
-    std::atomic<int>     in_flight{0};
 
     std::thread prefill_worker;
     std::thread decode_worker;
@@ -15459,7 +15546,6 @@ static void duplex_session_prefill_worker_func(omni_context * ctx_omni) {
                                  (int)pf.frame_id, pf.frame.max_slice_nums, pf.frame.pcm,
                                  pf.frame.image_bytes, pf.frame.decoded_image);
         if (!sess->running.load()) {
-            sess->in_flight.fetch_sub(1);
             break;
         }
 
@@ -15528,7 +15614,6 @@ static void duplex_session_decode_worker_func(omni_context * ctx_omni) {
             sess->done_results.push(std::move(r));
         }
         sess->done_cv.notify_all();
-        sess->in_flight.fetch_sub(1);
     }
 }
 
@@ -15548,6 +15633,7 @@ bool omni_duplex_session_begin(struct omni_context * ctx_omni,
         return false;
     }
 
+    ctx_omni->session_stop_event.store(false);
     if (!stream_prefill(ctx_omni, voice_audio, /*img*/"", /*index*/0)) {
         LOG_ERR("omni_duplex_session_begin: stream_prefill(voice_audio, idx=0) failed\n");
         return false;
@@ -15646,7 +15732,6 @@ int64_t omni_duplex_push_frame(struct omni_context * ctx_omni,
         if (!sess->running.load()) return -1;
         sess->pending_frames.push(std::move(pf));
     }
-    sess->in_flight.fetch_add(1);
     sess->pending_cv.notify_all();
     return pf.frame_id;
 }
@@ -15723,34 +15808,65 @@ bool omni_duplex_drain_tts_audio(struct omni_context * ctx_omni,
     return false;
 }
 
+static void duplex_quiesce_pipeline(omni_context * ctx_omni) {
+    if (!ctx_omni || !ctx_omni->duplex) return;
+    DuplexPipeline * dup = ctx_omni->duplex;
+
+    // Each worker discards its own queue on stop. Wait upstream first: the
+    // encoder must no longer be able to publish a packet when the LLM goes idle.
+    {
+        std::unique_lock<std::mutex> lock(dup->encoder_mtx);
+        dup->encoder_cv.wait(lock, [&] {
+            return !dup->running.load() || (!dup->encoder_busy && dup->encoder_queue.empty());
+        });
+    }
+    {
+        std::unique_lock<std::mutex> lock(dup->llm_mtx);
+        dup->llm_cv.wait(lock, [&] {
+            return !dup->running.load() || (!dup->llm_busy && dup->prefill_queue.empty() && !dup->pending_decode);
+        });
+    }
+    GGML_ASSERT(!dup->running.load() || dup->in_flight_prefill.load() == 0);
+    // Reset strategy_hd sequence counters so a reused context starting a new
+    // session without omni_prepare_for_reuse() does not wait on dropped frames.
+    {
+        std::lock_guard<std::mutex> lk(ctx_omni->hd_mtx);
+        ctx_omni->hd_frames_submitted = 0;
+        ctx_omni->hd_units_decoded    = 0;
+        ctx_omni->hd_next_slices      = 1;
+    }
+    ctx_omni->hd_cv.notify_all();
+}
+
+void omni_duplex_session_stop(struct omni_context * ctx_omni) {
+    if (!ctx_omni || !ctx_omni->duplex_session) return;
+    DuplexSession * sess = ctx_omni->duplex_session;
+
+    ctx_omni->session_stop_event.store(true);
+    sess->running.store(false);
+    { std::lock_guard<std::mutex> lk(sess->pending_mtx); }
+    sess->pending_cv.notify_all();
+    { std::lock_guard<std::mutex> lk(sess->decode_mtx); }
+    sess->decode_cv.notify_all();
+    { std::lock_guard<std::mutex> lk(sess->done_mtx); }
+    sess->done_cv.notify_all();
+    duplex_wake_workers(ctx_omni);
+}
+
 void omni_duplex_session_end(struct omni_context * ctx_omni) {
     if (!ctx_omni || !ctx_omni->duplex_session) return;
     DuplexSession * sess = ctx_omni->duplex_session;
 
-    sess->running.store(false);
-    sess->pending_cv.notify_all();
-    sess->decode_cv.notify_all();
-    sess->done_cv.notify_all();
+    omni_duplex_session_stop(ctx_omni);
 
     if (sess->prefill_worker.joinable()) sess->prefill_worker.join();
     if (sess->decode_worker.joinable())  sess->decode_worker.join();
 
-    {
-        std::lock_guard<std::mutex> lk(sess->pending_mtx);
-        while (!sess->pending_frames.empty()) sess->pending_frames.pop();
-    }
-    {
-        std::lock_guard<std::mutex> lk(sess->decode_mtx);
-        while (!sess->decode_pending.empty()) sess->decode_pending.pop();
-    }
-    {
-        std::lock_guard<std::mutex> lk(sess->done_mtx);
-        while (!sess->done_results.empty()) sess->done_results.pop();
-    }
-    sess->in_flight.store(0);
+    duplex_quiesce_pipeline(ctx_omni);
 
     delete sess;
     ctx_omni->duplex_session = nullptr;
+    ctx_omni->session_stop_event.store(false);
     print_with_timestamp("omni_duplex_session_end: session destroyed\n");
 }
 
