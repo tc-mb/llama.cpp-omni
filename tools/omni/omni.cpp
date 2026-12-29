@@ -7284,7 +7284,8 @@ void llm_thread_func(omni_context* ctx_omni, common_params* params){
                     if (has_slices) {
                         for (int i = 1; i < n_chunks; i++) {
                             eval_string(ctx_omni, params, "<slice>", params->n_batch, &ctx_omni->n_past, false);
-                            prefill_with_emb(ctx_omni, params, embeds->vision_embed[i].data(), tokens_per_chunk,
+                            const int slice_tokens = (int)embeds->vision_embed[i].size() / hidden_size;
+                            prefill_with_emb(ctx_omni, params, embeds->vision_embed[i].data(), slice_tokens,
                                             params->n_batch, &ctx_omni->n_past);
                             eval_string(ctx_omni, params, "</slice>", params->n_batch, &ctx_omni->n_past, false);
                         }
