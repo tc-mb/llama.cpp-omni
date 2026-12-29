@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -25,6 +26,7 @@
 #include "protocol.h"
 #include "omni.h"
 #include "common.h"
+#include "sampling.h"
 #include "llama.h"
 #include "log.h"
 #include "audition.h"
@@ -368,6 +370,7 @@ static void reset_octx_for_session(omni_context * octx, const ParsedSessionInit 
     // following session trigger sliding early and "remember" the prior
     // conversation. sliding_window_reset() clears it (plus the fields above,
     // re-cleared here for clarity).
+    octx->o5_window_overrides = O5WindowOverrides{};
     sliding_window_reset(octx);
 
     octx->tts_all_generated_tokens.clear();
@@ -451,9 +454,70 @@ static void apply_ls_decision_config(omni_context * octx, const json & cfg) {
             (int) octx->ls_strict_unit, (int) octx->ls_log_prob);
 }
 
-// Apply the optional opaque init.config (sampling/decoding knobs, §6) onto the
-// context and params. Unknown/missing keys are left at model defaults.
-static void apply_session_config(common_params & params, omni_context * octx, const ParsedSessionInit & init) {
+// Session-level default slice count for O5 frames that carry none: config
+// wins over the payload field, range 1..9 (-1 = unset).
+static int session_max_slice_nums(const ParsedSessionInit & init) {
+    int v = init.max_slice_nums;
+    if (init.config.is_object() && init.config.contains("max_slice_nums") &&
+        init.config.at("max_slice_nums").is_number_integer()) {
+        v = init.config.at("max_slice_nums").get<int>();
+    }
+    if (v == -1) {
+        return -1;
+    }
+    if (v < 1 || v > 9) {
+        LOG_WRN("WS /backend: session max_slice_nums=%d out of [1, 9], ignored\n", v);
+        return -1;
+    }
+    LOG_INF("WS /backend: session max_slice_nums=%d\n", v);
+    return v;
+}
+
+// Sampling keys of session.init. They must be applied before the sampler is
+// created (omni_init / common_sampler_init) so they actually take effect.
+static void apply_sampling_config(common_params & params, const ParsedSessionInit & init) {
+    if (!init.config.is_object()) {
+        return;
+    }
+    const json & cfg = init.config;
+    if (cfg.contains("temperature") && cfg.at("temperature").is_number()) {
+        params.sampling.temp = cfg.at("temperature").get<float>();
+    }
+    if (cfg.contains("top_p") && cfg.at("top_p").is_number()) {
+        params.sampling.top_p = cfg.at("top_p").get<float>();
+    }
+    if (cfg.contains("top_k") && cfg.at("top_k").is_number_integer()) {
+        params.sampling.top_k = cfg.at("top_k").get<int>();
+    }
+    // text repetition penalty (HF DuplexConfig keys); 1.0 disables it
+    if (cfg.contains("text_repetition_penalty") && cfg.at("text_repetition_penalty").is_number()) {
+        params.sampling.penalty_repeat = cfg.at("text_repetition_penalty").get<float>();
+    }
+    if (cfg.contains("text_repetition_window_size") && cfg.at("text_repetition_window_size").is_number_integer()) {
+        params.sampling.penalty_last_n = std::max(0, cfg.at("text_repetition_window_size").get<int>());
+    }
+}
+
+// Rebuild the context's LLM sampler so the session's sampling parameters take
+// effect (the sampler was created at omni_init / omni_init_from_models).
+static void rebuild_session_sampler(omni_context * octx, common_params & params) {
+    if (!octx || !octx->model) {
+        return;
+    }
+    common_sampler * sampler = common_sampler_init(octx->model, params.sampling);
+    if (sampler == nullptr) {
+        return;
+    }
+    if (octx->ctx_sampler) {
+        common_sampler_free(octx->ctx_sampler);
+    }
+    octx->ctx_sampler = sampler;
+}
+
+// Apply the optional opaque init.config (decoding knobs, §6) onto the context.
+// Sampling keys are applied earlier by apply_sampling_config. Unknown/missing
+// keys are left at model defaults.
+static void apply_session_config(omni_context * octx, const ParsedSessionInit & init) {
     if (!init.config.is_object()) {
         return;
     }
@@ -515,22 +579,6 @@ static void apply_session_config(common_params & params, omni_context * octx, co
     if (init.config.contains("tts_temperature") && init.config.at("tts_temperature").is_number()) {
         octx->tts_temperature = init.config.at("tts_temperature").get<float>();
     }
-    if (init.config.contains("temperature") && init.config.at("temperature").is_number()) {
-        params.sampling.temp = init.config.at("temperature").get<float>();
-    }
-    if (init.config.contains("top_p") && init.config.at("top_p").is_number()) {
-        params.sampling.top_p = init.config.at("top_p").get<float>();
-    }
-    if (init.config.contains("top_k") && init.config.at("top_k").is_number_integer()) {
-        params.sampling.top_k = init.config.at("top_k").get<int>();
-    }
-    // text repetition penalty (HF DuplexConfig keys); 1.0 disables it
-    if (init.config.contains("text_repetition_penalty") && init.config.at("text_repetition_penalty").is_number()) {
-        params.sampling.penalty_repeat = init.config.at("text_repetition_penalty").get<float>();
-    }
-    if (init.config.contains("text_repetition_window_size") && init.config.at("text_repetition_window_size").is_number_integer()) {
-        params.sampling.penalty_last_n = std::max(0, init.config.at("text_repetition_window_size").get<int>());
-    }
     // LS decision policy and strategy_hd are duplex options ignored by FC sessions
     // (FC samples through its FSM and always feeds one unsliced frame per unit).
     if (!octx->fc_mode) {
@@ -549,6 +597,58 @@ static void apply_session_config(common_params & params, omni_context * octx, co
         if (octx->strategy_hd) {
             LOG_INF("WS /backend: strategy_hd on, %d slices after a speak unit\n",
                     octx->strategy_hd_max_slice_nums);
+        }
+    }
+    // O5 duplex window keys (HF DuplexWindowConfig): read into the session's
+    // O5WindowOverrides and merged over OMNI_O5_* defaults at first prefill.
+    // FC sessions keep using the legacy kv_surgery config above.
+    if (!octx->fc_mode && octx->version == omni::OmniVersion::O5 &&
+        init.config.contains("sliding_window_mode")) {
+        const json & cfg = init.config;
+        if (!cfg.at("sliding_window_mode").is_string()) {
+            LOG_WRN("WS /backend: sliding_window_mode must be a string; keeping defaults\n");
+        } else {
+            const std::string name = cfg.at("sliding_window_mode").get<std::string>();
+            O5WindowConfig wc;
+            if (!omni_o5_window_mode_parse(name, &wc.mode)) {
+                LOG_WRN("WS /backend: unknown sliding_window_mode '%s', keeping the capacity window\n", name.c_str());
+            } else {
+                O5WindowOverrides ov;
+                ov.any = true;
+                ov.set_mode = true;
+                ov.mode = wc.mode;
+                auto set_optional = [&](const char * key, bool & flag, int & dst) {
+                    if (cfg.contains(key) && cfg.at(key).is_number_integer()) {
+                        flag = true;
+                        dst = cfg.at(key).get<int>();
+                    }
+                };
+                set_optional("basic_window_high_tokens", ov.set_basic_window_high_tokens, ov.basic_window_high_tokens);
+                set_optional("basic_window_low_tokens", ov.set_basic_window_low_tokens, ov.basic_window_low_tokens);
+                set_optional("context_max_units", ov.set_context_max_units, ov.context_max_units);
+                set_optional("context_previous_max_tokens", ov.set_context_previous_max_tokens, ov.context_previous_max_tokens);
+                set_optional("text_sink", ov.set_text_sink, ov.text_sink);
+                set_optional("text_sliding_window", ov.set_text_sliding_window, ov.text_sliding_window);
+                set_optional("kv_surgery_batch_units", ov.set_kv_surgery_batch_units, ov.kv_surgery_batch_units);
+                if (wc.mode == O5WindowMode::KV_SURGERY) {
+                    auto get_threshold = [&](const char * key, bool & flag, int & dst) {
+                        if (!cfg.contains(key)) return;
+                        const auto & value = cfg.at(key);
+                        if (!value.is_number_integer() || value < 0 ||
+                            value.get<json::number_unsigned_t>() > INT_MAX) {
+                            LOG_WRN("WS /backend: config.%s must be an integer in [0, %d], using 0\n",
+                                    key, INT_MAX);
+                            return;
+                        }
+                        flag = true;
+                        dst = value.get<int>();
+                    };
+                    get_threshold("context_max_tokens", ov.set_context_max_tokens, ov.context_max_tokens);
+                    get_threshold("context_low_tokens", ov.set_context_low_tokens, ov.context_low_tokens);
+                }
+                octx->o5_window_overrides = ov;
+                LOG_INF("WS /backend: O5 window mode=%s from session.init\n", name.c_str());
+            }
         }
     }
 }
@@ -855,6 +955,8 @@ static omni_context * create_session_octx(common_params & params, const ParsedSe
     if (fc_mode && init.config.is_object() && !init.config.contains("temperature")) {
         p.sampling.temp = 0.7f;
     }
+    // Session sampling keys must be visible to common_sampler_init in omni_init.
+    apply_sampling_config(p, init);
 
     // Reuse the server-owned context if it matches this session's mode (avoids
     // reloading the model); otherwise tear it down and build a fresh one.
@@ -863,7 +965,8 @@ static omni_context * create_session_octx(common_params & params, const ParsedSe
         && shared_octx->fc_mode == fc_mode) {
         reset_octx_for_session(shared_octx, init, output_dir);
         apply_o5_duplex_defaults(p, shared_octx, init);
-        apply_session_config(p, shared_octx, init);
+        apply_session_config(shared_octx, init);
+        rebuild_session_sampler(shared_octx, p);
         if (shared_octx->version == omni::OmniVersion::O5 && duplex_mode && init.ref_audio_b64.empty()) {
             shared_octx->ref_audio_path = o5_default_ref_audio_path();
         }
@@ -890,7 +993,8 @@ static omni_context * create_session_octx(common_params & params, const ParsedSe
     octx->async = true;
     octx->duplex_mode = duplex_mode;
     apply_o5_duplex_defaults(p, octx, init);
-    apply_session_config(p, octx, init);
+    apply_session_config(octx, init);
+    rebuild_session_sampler(octx, p);
     if (octx->version == omni::OmniVersion::O5 && duplex_mode && init.ref_audio_b64.empty()) {
         octx->ref_audio_path = o5_default_ref_audio_path();
     }
@@ -1588,6 +1692,7 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
         }
     }
 
+    const int session_max_slice = session_max_slice_nums(parsed_init);
     std::string session_output_dir = (fs::path(temp_dir) / session_id).string();
 
     omni_context * octx = nullptr;
@@ -2025,8 +2130,8 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
             {
                 std::lock_guard<std::mutex> lock(octx_mutex);
                 int max_slice = parsed_input.max_slice_nums;
-                if (max_slice < 1 && parsed_init.max_slice_nums >= 1) {
-                    max_slice = std::min(std::max(parsed_init.max_slice_nums, 1), 9);
+                if (max_slice < 1 && session_max_slice >= 1) {
+                    max_slice = session_max_slice;
                 }
                 if (!stream_prefill(octx, audio_path, image_path, input_index, max_slice)) {
                     fail_fast(session_id, "prefill_failed");
@@ -2475,10 +2580,14 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
 
             // Prefill
             {
+                int max_slice = parsed_input.max_slice_nums;
+                if (octx->version == omni::OmniVersion::O5 && max_slice < 1 && session_max_slice >= 1) {
+                    max_slice = session_max_slice;
+                }
                 const auto t_prefill_start = std::chrono::steady_clock::now();
                 std::lock_guard<std::mutex> lock(octx_mutex);
                 if (!stream_prefill(octx, tmp_files.audio_path, tmp_files.image_path,
-                                    input_index, parsed_input.max_slice_nums)) {
+                                    input_index, max_slice)) {
                     tmp_files.cleanup();
                     fail_fast(session_id, "prefill_failed");
                     return;

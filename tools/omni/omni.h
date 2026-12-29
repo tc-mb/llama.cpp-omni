@@ -166,6 +166,23 @@ struct O5WindowConfig {
     int context_low_tokens          = 0;
 };
 
+// Per-session O5 window keys passed via session.init, layered over the
+// process defaults (OMNI_O5_* environment variables) when the window is
+// configured for the session's first prefill.
+struct O5WindowOverrides {
+    bool any = false;
+    bool set_mode = false;                 O5WindowMode mode = O5WindowMode::CAPACITY;
+    bool set_basic_window_high_tokens = false;    int basic_window_high_tokens = 0;
+    bool set_basic_window_low_tokens = false;     int basic_window_low_tokens = 0;
+    bool set_context_max_units = false;           int context_max_units = 0;
+    bool set_context_previous_max_tokens = false; int context_previous_max_tokens = 0;
+    bool set_text_sink = false;                   int text_sink = 0;
+    bool set_text_sliding_window = false;         int text_sliding_window = 0;
+    bool set_kv_surgery_batch_units = false;      int kv_surgery_batch_units = 0;
+    bool set_context_max_tokens = false;          int context_max_tokens = 0;
+    bool set_context_low_tokens = false;          int context_low_tokens = 0;
+};
+
 struct O5WindowUnit {
     int p0 = 0, p1 = 0;
     int cells = 0;
@@ -433,6 +450,7 @@ struct omni_context {
     std::vector<std::pair<int, int>> kv_extra_cells;
 
     O5WindowState o5_window;
+    O5WindowOverrides o5_window_overrides;
     
 
     int sliding_event_count = 0;
