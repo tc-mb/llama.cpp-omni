@@ -324,6 +324,7 @@ struct LLMOut {
  struct TTSThreadInfo{
     // A reset can complete while an old unit is still sampling its next token.
     std::atomic<uint64_t> audio_generation{0};
+    std::atomic<bool> processing{false};
     const int MAX_QUEUE_SIZE;
     std::queue<LLMOut*> queue;
     std::mutex mtx;
@@ -333,6 +334,22 @@ struct LLMOut {
     int n_past = 0;
 
     TTSThreadInfo(int maxQueueSize) : MAX_QUEUE_SIZE(maxQueueSize) {}
+};
+
+// One consumer per stage. Claim work under the dequeue lock and keep it visible
+// to drain until the last downstream enqueue or failure notification.
+template<class Stage>
+struct AudioWork {
+    Stage & stage;
+    explicit AudioWork(Stage & s) : stage(s) { stage.processing.store(true); }
+    AudioWork(const AudioWork &) = delete;
+    ~AudioWork() {
+        {
+            std::lock_guard<std::mutex> lock(stage.mtx);
+            stage.processing.store(false);
+        }
+        stage.cv.notify_all();
+    }
 };
 
 void omni_abort_audio(omni_context * ctx) {
@@ -7009,7 +7026,7 @@ bool omni_tts_queues_empty(struct omni_context * ctx_omni) {
     bool tts_empty = true, t2w_empty = true;
     if (ctx_omni->tts_thread_info) {
         std::lock_guard<std::mutex> lock(ctx_omni->tts_thread_info->mtx);
-        tts_empty = ctx_omni->tts_thread_info->queue.empty();
+        tts_empty = ctx_omni->tts_thread_info->queue.empty() && !ctx_omni->tts_thread_info->processing.load();
     }
     if (ctx_omni->t2w_thread_info) {
         std::lock_guard<std::mutex> lock(ctx_omni->t2w_thread_info->mtx);
@@ -8798,6 +8815,7 @@ void tts_thread_func_duplex(struct omni_context * ctx_omni, common_params *param
         int current_chunk_n_embd = 0;
         
         bool accumulated_is_end_of_turn = false;
+        std::optional<AudioWork<TTSThreadInfo>> work;
             
         // Wait for queue
         if (!llm_finish || (llm_finish && llm_text.empty())) {
@@ -8848,6 +8866,7 @@ void tts_thread_func_duplex(struct omni_context * ctx_omni, common_params *param
                     break;
                 }
             }
+            work.emplace(*ctx_omni->tts_thread_info);
             lock.unlock();
             ctx_omni->tts_thread_info->cv.notify_all();
             
@@ -9437,6 +9456,7 @@ void tts_thread_func(struct omni_context * ctx_omni, common_params *params) {
         std::vector<float> current_chunk_hidden_states;
         int current_chunk_n_embd = 0;
             
+        std::optional<AudioWork<TTSThreadInfo>> work;
         // Always wait for queue if not finished, or if finished but need to reset state
         if (!llm_finish || (llm_finish && llm_text.empty())) {
             std::unique_lock<std::mutex> lock(ctx_omni->tts_thread_info->mtx);
@@ -9483,6 +9503,7 @@ void tts_thread_func(struct omni_context * ctx_omni, common_params *params) {
                 }
                 delete llm_out;
                 queue.pop();
+                work.emplace(*ctx_omni->tts_thread_info);
             }
             lock.unlock();
             ctx_omni->tts_thread_info->cv.notify_all();
@@ -10980,6 +11001,7 @@ void t2w_thread_func_python(struct omni_context * ctx_omni, common_params *param
             delete t2w_out;
         }
         
+        AudioWork<T2WThreadInfo> work(*ctx_omni->t2w_thread_info);
         lock.unlock();
         
         if (new_tokens.empty() && !is_chunk_end && !is_final) {
@@ -11181,6 +11203,7 @@ static void t2w_thread_func_o5(omni_context * ctx) {
     int wav_index = 0;
     while (t2w_thread_running) {
         std::unique_ptr<T2WOut> event;
+        std::optional<AudioWork<T2WThreadInfo>> work;
         {
             std::unique_lock<std::mutex> lock(info.mtx);
             info.cv.wait(lock, [&] {
@@ -11210,7 +11233,7 @@ static void t2w_thread_func_o5(omni_context * ctx) {
             }
             event.reset(info.queue.front());
             info.queue.pop();
-            info.processing.store(true);
+            work.emplace(info);
         }
         info.cv.notify_all();
         if (new_turn || (!ctx->duplex_mode && round >= 0 && event->round_idx != round)) {
@@ -11218,7 +11241,6 @@ static void t2w_thread_func_o5(omni_context * ctx) {
                 LOG_ERR("O5 T2W begin failed\n");
                 ctx->audio_failed.store(true);
                 if (ctx->duplex_unit_cb) ctx->duplex_unit_cb(-1, {}, false);
-                info.processing.store(false);
                 break;
             }
             unit_pcm.clear();
@@ -11320,10 +11342,7 @@ static void t2w_thread_func_o5(omni_context * ctx) {
             const double t2w_unit_ms = (success && !event->audio_tokens.empty()) ? t2w_ms : -1.0;
             ctx->unit_timing_cb(event->unit_index, event->tts_prep_ms, event->tts_ms, t2w_unit_ms);
         }
-        info.processing.store(false);
-        info.cv.notify_all();
     }
-    info.processing.store(false);
 }
 
 void t2w_thread_func_cpp(struct omni_context * ctx_omni, common_params * params) {
@@ -11431,6 +11450,7 @@ void t2w_thread_func_cpp(struct omni_context * ctx_omni, common_params * params)
             delete t2w_out;
         }
         
+        AudioWork<T2WThreadInfo> work(*ctx_omni->t2w_thread_info);
         lock.unlock();
         
         if (new_tokens.empty() && !is_chunk_end && !is_final) {
@@ -11482,6 +11502,10 @@ void t2w_thread_func_cpp(struct omni_context * ctx_omni, common_params * params)
         
         // Check if token2wav is initialized
         if (!ctx_omni->token2wav_initialized || !ctx_omni->token2wav_session) {
+            if (!new_tokens.empty()) {
+                LOG_ERR("T2W thread: token2wav is not initialized, dropping %zu audio tokens\n", new_tokens.size());
+                ctx_omni->audio_failed.store(true);
+            }
             continue;
         }
         
@@ -11574,6 +11598,7 @@ void t2w_thread_func_cpp(struct omni_context * ctx_omni, common_params * params)
                 }
             } else {
                 LOG_ERR("T2W thread: feed_window failed\n");
+                ctx_omni->audio_failed.store(true);
             }
             
             // Slide window by CHUNK_SIZE (25), keep last PRE_LOOKAHEAD (3) for overlap
