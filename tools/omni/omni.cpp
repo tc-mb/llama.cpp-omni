@@ -6234,6 +6234,33 @@ static omni::OmniVersion omni_detect_version(const llama_model * model) {
     return omni::OmniVersion::O45;
 }
 
+static std::string token2wav_model_dir_from_tts_bin(const std::string & tts_bin_dir) {
+    std::string root = tts_bin_dir;
+    size_t last_slash = root.find_last_of("/\\");
+    if (last_slash != std::string::npos) {
+        root = root.substr(0, last_slash);
+    }
+    std::string dir = root + "/token2wav-gguf";
+    std::ifstream probe(dir + "/encoder.gguf");
+    if (!probe.good()) {
+        dir = "tools/omni/token2wav-gguf";
+    }
+    return dir;
+}
+
+static bool token2wav_files_exist(const std::string & encoder_gguf,
+                                  const std::string & flow_matching_gguf,
+                                  const std::string & flow_extra_gguf,
+                                  const std::string & vocoder_gguf) {
+    for (const std::string * p : {&encoder_gguf, &flow_matching_gguf, &flow_extra_gguf, &vocoder_gguf}) {
+        std::ifstream f(*p);
+        if (!f.good()) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Load the LLM weights once and wrap them in a shared model collection.
 // No deduplication: call once per configuration.
 std::shared_ptr<omni_models> omni_models_load(struct common_params * params,
@@ -6242,11 +6269,7 @@ std::shared_ptr<omni_models> omni_models_load(struct common_params * params,
                                               const std::string & tts_bin_dir,
                                               const std::string & token2wav_device,
                                               omni::OmniVersion version_request) {
-    // TTS/T2W weights are not part of the shared collection yet.
-    (void) load_tts;
-    (void) tts_gpu_layers;
-    (void) tts_bin_dir;
-    (void) token2wav_device;
+    (void) tts_gpu_layers;  // TTS weights are not part of the shared collection yet.
     if (params == nullptr || params->model.path.empty()) {
         LOG_ERR("%s: model path is empty\n", __func__);
         return nullptr;
@@ -6310,6 +6333,42 @@ std::shared_ptr<omni_models> omni_models_load(struct common_params * params,
                     __func__, params->vpm_model.c_str());
         }
     }
+
+    // T2W weights: flow/encoder, the vocoder (hifigan2 for o4.5, causal HiFT
+    // for O5) and the voice template, loaded once. Missing files or a failed
+    // load are not fatal: sessions fall back to loading their own copy.
+    if (load_tts && !params->tts_model.empty()) {
+        const std::string t2w_dir = token2wav_model_dir_from_tts_bin(tts_bin_dir);
+        const std::string enc     = t2w_dir + "/encoder.gguf";
+        const std::string fm      = t2w_dir + "/flow_matching.gguf";
+        const std::string fe      = t2w_dir + "/flow_extra.gguf";
+        const std::string tmpl    = t2w_dir + "/prompt_cache.gguf";
+        const bool is_o5          = models->version == omni::OmniVersion::O5;
+        const std::string voc     = t2w_dir + (is_o5 ? "/causal_hift.gguf" : "/hifigan2.gguf");
+        if (token2wav_files_exist(enc, fm, fe, voc)) {
+            std::shared_ptr<omni::flow::t2w_weights> t2w_w;
+            if (is_o5) {
+                t2w_w = omni::flow::t2w_weights_load_o5(
+                    enc, fm, fe, voc, token2wav_device, /*device_vocoder=*/"", tmpl,
+                    omni::flow::T2WConfig::deployment_defaults(omni::flow::T2WVersion::O5));
+            } else {
+                t2w_w = omni::flow::t2w_weights_load(enc, fm, fe, voc, token2wav_device,
+                                                     /*device_vocoder=*/"", tmpl);
+            }
+            if (t2w_w != nullptr) {
+                models->t2w                   = t2w_w;
+                models->t2w_encoder_path      = enc;
+                models->t2w_vocoder_path      = voc;
+                models->t2w_device_token2mel  = token2wav_device;
+                models->t2w_device_vocoder    = t2w_w->device_vocoder;
+            } else {
+                LOG_WRN("%s: T2W weights load failed; sessions will load their own\n", __func__);
+            }
+        } else {
+            LOG_WRN("%s: T2W model files not found in %s; sessions will load their own\n",
+                    __func__, t2w_dir.c_str());
+        }
+    }
     return models;
 }
 
@@ -6355,7 +6414,8 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
     }
     // Shared load + single-user context: this context holds the only reference,
     // same lifetime as the old "load and own the model" path.
-    auto models = omni_models_load(params, false, -1, "", "gpu:0", version_request);
+    auto models = omni_models_load(params, use_tts && !params->tts_model.empty(), tts_gpu_layers,
+                                   tts_bin_dir, token2wav_device, version_request);
     if (models == nullptr) {
         return NULL;
     }
@@ -6390,7 +6450,8 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
                               duplex_mode, nullptr, existing_model, existing_ctx, base_output_dir,
                               version_request, fc_mode, token2wav_dir, token2wav_steps);
     }
-    auto models = omni_models_load(params, false, -1, "", "gpu:0", version_request);
+    auto models = omni_models_load(params, use_tts && !params->tts_model.empty(), tts_gpu_layers,
+                                   tts_bin_dir, token2wav_device, version_request);
     if (models == nullptr) {
         return NULL;
     }
@@ -6857,10 +6918,8 @@ static struct omni_context * omni_init_impl(struct common_params * params, int m
         
         if (all_files_exist && !skip_cpp_token2wav) {
             print_with_timestamp("Token2Wav: all model files found, initializing session...\n");
-            ctx_omni->token2wav_session = std::make_unique<omni::flow::Token2WavSession>();
-            
-            std::string device_token2mel = token2wav_device;
 
+            std::string device_token2mel = token2wav_device;
             const char * voc_dev_env = getenv("OMNI_VOC_DEVICE");
             std::string device_vocoder;
             if (voc_dev_env) {
@@ -6870,22 +6929,16 @@ static struct omni_context * omni_init_impl(struct common_params * params, int m
                 device_vocoder = token2wav_device;
                 print_with_timestamp("Token2Wav: vocoder using %s\n", device_vocoder.c_str());
             }
-            
+
             // Only non-strict deployments may rebuild from a local prompt bundle.
             std::string prompt_bundle_dir = "tools/omni/assets/default_ref_audio";
-            std::string spk_file = prompt_bundle_dir + "/spk_f32.bin";
-            std::string tokens_file = prompt_bundle_dir + "/prompt_tokens_i32.bin";
-            std::string mel_file = prompt_bundle_dir + "/prompt_mel_btc_f32.bin";
-            
             bool use_prompt_bundle = false;
             {
-                std::ifstream f1(spk_file), f2(tokens_file), f3(mel_file);
+                std::ifstream f1(prompt_bundle_dir + "/spk_f32.bin"),
+                              f2(prompt_bundle_dir + "/prompt_tokens_i32.bin"),
+                              f3(prompt_bundle_dir + "/prompt_mel_btc_f32.bin");
                 use_prompt_bundle = f1.good() && f2.good() && f3.good();
             }
-            
-            bool init_ok = false;
-            print_with_timestamp("Token2Wav: using prompt_cache from %s (steps=%d, strict=%d)\n",
-                                 prompt_cache_gguf.c_str(), ctx_omni->t2w_config.n_timesteps, (int) strict_cache);
 
             std::string coreml_model_path;
             if (!ctx_omni->params->token2wav_coreml_model_path.empty()) {
@@ -6931,47 +6984,111 @@ static struct omni_context * omni_init_impl(struct common_params * params, int m
                 print_with_timestamp("Token2Wav: TRT vocoder engine = %s\n", trt_vocoder_engine.c_str());
             }
 
-            init_ok = ctx_omni->token2wav_session->init_from_prompt_cache_gguf(
-                    encoder_gguf, flow_matching_gguf, flow_extra_gguf, prompt_cache_gguf,
-                    vocoder_gguf, device_token2mel, device_vocoder, ctx_omni->t2w_config, coreml_model_path,
-                    trt_vocoder_engine);
-            if (!init_ok && use_prompt_bundle && !strict_cache && token2wav_dir.empty()) {
-                print_with_timestamp("Token2Wav: prompt_cache failed, fallback to prompt_bundle from %s\n", prompt_bundle_dir.c_str());
-                init_ok = ctx_omni->token2wav_session->init_from_prompt_bundle(
-                        encoder_gguf, flow_matching_gguf, flow_extra_gguf, prompt_bundle_dir,
-                        vocoder_gguf, device_token2mel, device_vocoder, ctx_omni->t2w_config,
-                        coreml_model_path, trt_vocoder_engine);
-            }
-            // Fallback to CPU only for default/auto device specifiers (not invalid or out-of-range explicit indices)
-            const bool allow_cpu_retry =
-                (device_token2mel == "cpu" || omni_t2w_device_allows_cpu_fallback(device_token2mel)) &&
-                (device_vocoder   == "cpu" || omni_t2w_device_allows_cpu_fallback(device_vocoder)) &&
-                (device_token2mel != "cpu" || device_vocoder != "cpu");
-            if (!init_ok && allow_cpu_retry) {
-                LOG_WRN("Token2Wav: initialization failed; retrying on CPU with cache=%s, steps=%d\n",
-                        prompt_cache_gguf.c_str(), ctx_omni->t2w_config.n_timesteps);
-                ctx_omni->token2wav_session.reset();
+            const bool is_o5_t2w = ctx_omni->version == omni::OmniVersion::O5;
+            const auto flow_t2w_version = is_o5_t2w ? omni::flow::T2WVersion::O5 : omni::flow::T2WVersion::O45;
+            const bool shared_match =
+                shared != nullptr && shared->t2w != nullptr &&
+                shared->t2w->version == flow_t2w_version &&
+                shared->t2w_encoder_path == encoder_gguf &&
+                shared->t2w_vocoder_path == vocoder_gguf &&
+                shared->t2w_device_token2mel == token2wav_device &&
+                (!is_o5_t2w || shared->t2w->config.n_timesteps == ctx_omni->t2w_config.n_timesteps);
+
+            if (is_o5_t2w && shared_match) {
+                // O5: borrow the shared flow/encoder + causal HiFT weights and the
+                // prompt template; only this session's runner, backend and stream
+                // caches are created.
+                auto session = std::make_unique<omni::flow::Token2WavSession>();
+                if (session->init_from_weights_o5(shared->t2w)) {
+                    ctx_omni->t2w_w = shared->t2w;
+                    ctx_omni->token2wav_session = std::move(session);
+                    ctx_omni->token2wav_initialized = true;
+                    ctx_omni->token2wav_buffer.clear();  // O5 has no 3 silence prefix tokens
+                    ctx_omni->token2wav_wav_idx = 0;
+                    print_with_timestamp("Token2Wav: initialized from shared O5 weights (loaded once)\n");
+                } else {
+                    // Weights match but this session's caches/compute failed (likely
+                    // memory); loading another copy would only use more memory.
+                    print_with_timestamp("Token2Wav: session init from shared O5 weights failed\n");
+                }
+            } else if (is_o5_t2w) {
+                // O5 fallback when the shared set is unavailable or does not match.
+                print_with_timestamp("Token2Wav: using prompt_cache from %s (steps=%d, strict=%d)\n",
+                                     prompt_cache_gguf.c_str(), ctx_omni->t2w_config.n_timesteps, (int) strict_cache);
                 ctx_omni->token2wav_session = std::make_unique<omni::flow::Token2WavSession>();
-                init_ok = ctx_omni->token2wav_session->init_from_prompt_cache_gguf(
+                bool init_ok = ctx_omni->token2wav_session->init_from_prompt_cache_gguf(
                         encoder_gguf, flow_matching_gguf, flow_extra_gguf, prompt_cache_gguf,
-                        vocoder_gguf, "cpu", "cpu", ctx_omni->t2w_config);
+                        vocoder_gguf, device_token2mel, device_vocoder, ctx_omni->t2w_config, coreml_model_path,
+                        trt_vocoder_engine);
                 if (!init_ok && use_prompt_bundle && !strict_cache && token2wav_dir.empty()) {
+                    print_with_timestamp("Token2Wav: prompt_cache failed, fallback to prompt_bundle from %s\n", prompt_bundle_dir.c_str());
                     init_ok = ctx_omni->token2wav_session->init_from_prompt_bundle(
                             encoder_gguf, flow_matching_gguf, flow_extra_gguf, prompt_bundle_dir,
-                            vocoder_gguf, "cpu", "cpu", ctx_omni->t2w_config);
+                            vocoder_gguf, device_token2mel, device_vocoder, ctx_omni->t2w_config,
+                            coreml_model_path, trt_vocoder_engine);
                 }
-            }
-            
-            if (init_ok) {
-                ctx_omni->token2wav_initialized = true;
-                // Initialize token2wav buffer with 3 silence tokens (4218) as Python does
-                ctx_omni->token2wav_buffer.clear();
-                if (ctx_omni->version == omni::OmniVersion::O45) { ctx_omni->token2wav_buffer = {4218, 4218, 4218}; }
-                ctx_omni->token2wav_wav_idx = 0;
-                print_with_timestamp("Token2Wav: initialized successfully\n");
+                const bool allow_cpu_retry =
+                    (device_token2mel == "cpu" || omni_t2w_device_allows_cpu_fallback(device_token2mel)) &&
+                    (device_vocoder   == "cpu" || omni_t2w_device_allows_cpu_fallback(device_vocoder)) &&
+                    (device_token2mel != "cpu" || device_vocoder != "cpu");
+                if (!init_ok && allow_cpu_retry) {
+                    LOG_WRN("Token2Wav: initialization failed; retrying on CPU with cache=%s, steps=%d\n",
+                            prompt_cache_gguf.c_str(), ctx_omni->t2w_config.n_timesteps);
+                    ctx_omni->token2wav_session.reset();
+                    ctx_omni->token2wav_session = std::make_unique<omni::flow::Token2WavSession>();
+                    init_ok = ctx_omni->token2wav_session->init_from_prompt_cache_gguf(
+                            encoder_gguf, flow_matching_gguf, flow_extra_gguf, prompt_cache_gguf,
+                            vocoder_gguf, "cpu", "cpu", ctx_omni->t2w_config);
+                    if (!init_ok && use_prompt_bundle && !strict_cache && token2wav_dir.empty()) {
+                        init_ok = ctx_omni->token2wav_session->init_from_prompt_bundle(
+                                encoder_gguf, flow_matching_gguf, flow_extra_gguf, prompt_bundle_dir,
+                                vocoder_gguf, "cpu", "cpu", ctx_omni->t2w_config);
+                    }
+                }
+                if (init_ok) {
+                    ctx_omni->token2wav_initialized = true;
+                    ctx_omni->token2wav_buffer.clear();
+                    ctx_omni->token2wav_wav_idx = 0;
+                    print_with_timestamp("Token2Wav: initialized successfully\n");
+                } else {
+                    ctx_omni->token2wav_session.reset();
+                    print_with_timestamp("Token2Wav: initialization failed\n");
+                }
             } else {
-                ctx_omni->token2wav_session.reset();
-                print_with_timestamp("Token2Wav: initialization failed\n");
+                // o4.5: borrow the shared T2W weights when paths/device match;
+                // otherwise load a private set. Device fallback is handled inside
+                // t2w_weights_load; a failure degrades to no T2W for this session.
+                std::shared_ptr<omni::flow::t2w_weights> tw;
+                if (shared_match) {
+                    tw = shared->t2w;
+                    print_with_timestamp("Token2Wav: weights from shared set (loaded once)\n");
+                } else {
+                    tw = omni::flow::t2w_weights_load(encoder_gguf, flow_matching_gguf, flow_extra_gguf, vocoder_gguf,
+                                                      token2wav_device, /*device_vocoder=*/"", prompt_cache_gguf);
+                    if (tw != nullptr) {
+                        print_with_timestamp("Token2Wav: weights loaded for this session\n");
+                    }
+                }
+                if (tw != nullptr) {
+                    ctx_omni->t2w_w = tw;
+                    ctx_omni->token2wav_session = std::make_unique<omni::flow::Token2WavSession>();
+                    const bool init_ok = ctx_omni->token2wav_session->init_from_weights(
+                            tw, prompt_bundle_dir, use_prompt_bundle && !strict_cache, coreml_model_path);
+                    if (init_ok) {
+                        ctx_omni->token2wav_initialized = true;
+                        // Python seeds the buffer with 3 silence tokens (4218).
+                        ctx_omni->token2wav_buffer.clear();
+                        ctx_omni->token2wav_buffer = {4218, 4218, 4218};
+                        ctx_omni->token2wav_wav_idx = 0;
+                        print_with_timestamp("Token2Wav: initialized successfully\n");
+                    } else {
+                        ctx_omni->token2wav_session.reset();
+                        ctx_omni->t2w_w.reset();
+                        print_with_timestamp("Token2Wav: warning: session init failed, T2W disabled for this session\n");
+                    }
+                } else {
+                    print_with_timestamp("Token2Wav: warning: weights unavailable, T2W disabled for this session\n");
+                }
             }
         } else {
             print_with_timestamp("Token2Wav: model files not found in %s\n", ctx_omni->token2wav_model_dir.c_str());
@@ -7427,12 +7544,13 @@ void omni_free(struct omni_context * ctx_omni) {
             ctx_omni->head_code_weight = nullptr;
         }
         
-        // Free C++ Token2Wav session
+        // Free C++ Token2Wav session, then drop the weights reference
         if (ctx_omni->token2wav_session) {
             ctx_omni->token2wav_session.reset();
             ctx_omni->token2wav_initialized = false;
             LOG_INF("Token2Wav (C++): session released\n");
         }
+        ctx_omni->t2w_w.reset();
         
         if (ctx_omni->python_t2w_initialized) {
             stop_python_t2w_service(ctx_omni);

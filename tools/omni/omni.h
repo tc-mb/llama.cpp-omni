@@ -38,6 +38,7 @@ class tts_output_head;
 namespace omni {
 namespace flow {
 class Token2WavSession;
+struct t2w_weights;
 }
 }
 
@@ -403,6 +404,17 @@ struct omni_models {
     std::shared_ptr<audition_weights> apm;
     std::string vpm_path;
     std::string apm_path;
+
+    // T2W weights: flow/encoder, the vocoder (hifigan2 for o4.5, causal HiFT
+    // for O5) and the read-only prompt voice template. Loaded only when TTS is
+    // requested. Sessions build their own runner, compute backends, graph
+    // caches and stream caches and borrow the weight tensors here. A user
+    // whose paths/device differ from the recorded ones loads its own set.
+    std::shared_ptr<omni::flow::t2w_weights> t2w;
+    std::string t2w_encoder_path;
+    std::string t2w_vocoder_path;
+    std::string t2w_device_token2mel;
+    std::string t2w_device_vocoder;
 };
 
 struct omni_context {
@@ -727,6 +739,8 @@ struct omni_context {
     
     // C++ Token2Wav session for audio synthesis
     std::unique_ptr<omni::flow::Token2WavSession> token2wav_session;
+    // T2W weights this session borrows (shared set or a private load).
+    std::shared_ptr<omni::flow::t2w_weights> t2w_w;
     bool token2wav_initialized = false;
     std::string token2wav_model_dir;  // Directory containing token2wav GGUF models
 
