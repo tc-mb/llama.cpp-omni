@@ -277,12 +277,23 @@ struct projector_layer {
     struct ggml_tensor * linear2_bias   = nullptr;  // [out_dim]
 };
 
-struct projector_model {
+// Projector weight owner: tensors (in ctx_w), weight ctx/buffer and the backend
+// the weight buffer lives on. Loaded and allocated once; execution models borrow
+// these tensors.
+struct projector_weights {
     projector_hparams hparams;
     projector_layer layer;
-    
+
     struct ggml_context * ctx_w = nullptr;
     ggml_backend_buffer_t buf_w = nullptr;
+    ggml_backend_t backend = nullptr;
+    bool initialized = false;
+};
+
+// Per-session projector execution: own backend and cached forward graphs; the
+// weight tensors are borrowed from projector_weights.
+struct projector_model {
+    const projector_weights * w = nullptr;
     ggml_backend_t backend = nullptr;
     ggml_backend_buffer_type_t buf_type = nullptr;
     bool initialized = false;
@@ -296,6 +307,46 @@ struct projector_model {
         ggml_backend_buffer_t buf    = nullptr;
     };
     std::map<int, graph> graphs;
+};
+
+// TTS weight owner: the TTS llama model, the arrays extracted from its GGUF
+// (emb_code, emb_text, projector_semantic, head_code), the projector weights and
+// the condition-graph emb_text device copy. Loaded once and borrowed per session.
+struct tts_weights {
+    std::shared_ptr<llama_model> model;
+    std::string path;
+    int gpu_layers = -1;
+
+    // GGUF extra arrays (host float arrays), loaded by load_tts_weights_from_gguf.
+    // emb_code: (num_audio_tokens=6562, hidden_size=768)
+    float * emb_code_weight = nullptr;
+    int emb_code_vocab_size = 0;
+    int emb_code_hidden_size = 0;
+    bool emb_code_stored_as_transposed = false;
+
+    // Native text embedding rows; the shared owner keeps their storage alive.
+    std::shared_ptr<const ggml_tensor> emb_text_weight;
+
+    // projector_semantic: two-layer MLP (4096 -> 768 -> 768), legacy float fallback.
+    float * projector_semantic_linear1_weight = nullptr;
+    float * projector_semantic_linear1_bias = nullptr;
+    float * projector_semantic_linear2_weight = nullptr;
+    float * projector_semantic_linear2_bias = nullptr;
+    int projector_semantic_input_dim = 0;
+    int projector_semantic_output_dim = 0;
+
+    // head_code: Linear layer (hidden_size=768 -> num_audio_tokens=6562)
+    tts_output_head * head_code_weight = nullptr;
+    int head_code_hidden_size = 0;
+    int head_code_num_audio_tokens = 0;
+
+    // Projector GGUF weights (optional; fallback is legacy projector_semantic).
+    struct projector_weights proj;
+
+    // Device copy of emb_text for the condition graph (shared across sessions).
+    struct tts_condition_weights cond;
+
+    ~tts_weights();
 };
 
 // ============================================================================
@@ -380,9 +431,8 @@ struct vision_weights;
 struct audition_weights;
 
 // Model weights loaded once per process and referenced through shared_ptr by
-// every omni_context that uses them. Currently holds the LLM and the vision /
-// audio encoder weights; TTS and Token2Wav weights move in here in later steps.
-// The last reference releases the weights.
+// every omni_context that uses them: LLM, vision/audio encoders, TTS and
+// Token2Wav weights. The last reference releases the weights.
 struct omni_models {
     // LLM weights; the deleter calls llama_free_model.
     std::shared_ptr<llama_model> llm;
@@ -415,6 +465,11 @@ struct omni_models {
     std::string t2w_vocoder_path;
     std::string t2w_device_token2mel;
     std::string t2w_device_vocoder;
+
+    // TTS weights: TTS llama model, GGUF extra arrays, projector weights and
+    // condition graph emb_text device copy. Loaded only when TTS is requested.
+    std::shared_ptr<tts_weights> tts;
+    std::string tts_path;
 };
 
 struct omni_context {
@@ -448,8 +503,12 @@ struct omni_context {
     float length_penalty = 1.0f;
 
     struct llama_context * ctx_tts_llama = NULL;
+    // model_tts is a non-owning alias of tts_w->model; omni_free does not free it.
     struct llama_model * model_tts = NULL;
     struct common_sampler * ctx_tts_sampler = NULL;
+    // TTS weights: borrowed from shared_models->tts, or a private load when the
+    // shared set is absent / path differs.
+    std::shared_ptr<tts_weights> tts_w;
     
     // struct TTSContext * ctx_tts = NULL;
     struct vocal_ctx * vocal = NULL;
@@ -678,38 +737,14 @@ struct omni_context {
 
     std::mutex llama_mtx;
     
-    // TTS weights loaded from GGUF file
-    // emb_code: (num_audio_tokens=6562, hidden_size=768) - for converting audio token IDs to embeddings
-    float * emb_code_weight = nullptr;
-    int emb_code_vocab_size = 0;  // num_audio_tokens = 6562
-    int emb_code_hidden_size = 0; // hidden_size = 768
-    bool emb_code_stored_as_transposed = false; // true if stored as [hidden_size, num_audio_tokens] = [768, 6562]
-    
-    // Native text embedding rows; the shared owner keeps their storage alive.
-    std::shared_ptr<const ggml_tensor> emb_text_weight;
-
     // TTS protocol token ids (LLM-vocabulary ids, resolved per version).
     int tts_audio_bos_token_id = 151687;
     int tts_text_eos_token_id   = 151692;
-    
-    // projector_semantic: two-layer MLP (4096 -> 768 -> 768)
-    // Legacy float* weights (kept for backward compatibility)
-    float * projector_semantic_linear1_weight = nullptr;  // (4096, 768)
-    float * projector_semantic_linear1_bias = nullptr;   // (768,)
-    float * projector_semantic_linear2_weight = nullptr; // (768, 768)
-    float * projector_semantic_linear2_bias = nullptr;  // (768,)
-    int projector_semantic_input_dim = 0;  // 4096
-    int projector_semantic_output_dim = 0;  // 768
-    
 
+    // Per-session projector/condition-graph execution state; weights are
+    // borrowed from tts_w->proj / tts_w->cond.
     struct projector_model projector;
     struct tts_condition_graph_model tts_condition_graph;
-    
-    // head_code: Linear layer (hidden_size=768 -> num_audio_tokens=6562)
-    // Note: num_vq=1, so we only need one head_code layer
-    tts_output_head * head_code_weight = nullptr;
-    int head_code_hidden_size = 0;  // 768
-    int head_code_num_audio_tokens = 0;  // 6562
     
     // TTS condition embeddings (for first audio token re-forward)
     // Used to store the condition embeddings so we can re-forward them for the first audio token
@@ -1168,7 +1203,7 @@ bool stop_speek(struct omni_context * ctx_omni);
 bool clean_kvcache(struct omni_context * ctx_omni);
 
 
-bool load_tts_weights_from_gguf(struct omni_context * ctx_omni, const char * tts_model_path);
+bool load_tts_weights_from_gguf(struct tts_weights * w, const char * tts_model_path);
 bool prefill_with_emb_tts(struct omni_context* ctx_omni, common_params* params, float* embed, int n_pos, int n_batch, int* n_past_tts);
 
 
@@ -1178,7 +1213,9 @@ bool prefill_with_emb_tts(struct omni_context* ctx_omni, common_params* params, 
 llama_token sample_tts_token(struct common_sampler * smpl, struct omni_context * ctx_omni, common_params* params, int * n_past_tts, const std::vector<llama_token> * all_generated_tokens = nullptr, const std::vector<llama_token> * chunk_generated_tokens = nullptr, int token_index_in_chunk = 0, bool force_no_eos = false);
 
 
-bool projector_init(projector_model & model, const std::string & fname, bool use_cuda);
+bool projector_weights_load(projector_weights & w, const std::string & fname, bool use_cuda);
+void projector_weights_free(projector_weights & w);
+bool projector_init(projector_model & model, const projector_weights * w, bool use_cuda);
 void projector_free(projector_model & model);
 std::vector<float> projector_forward(projector_model & model, const float * input_data, int n_tokens);
 

@@ -28,19 +28,20 @@ static struct ggml_cgraph * tts_condition_graph_build(
         struct ggml_tensor  ** out_merged) {
     struct ggml_cgraph * gf = ggml_new_graph(ctx);
 
+    const projector_weights & pw = *ctx_omni->projector.w;
     struct ggml_tensor * llm_embeds = ggml_get_rows(
         ctx,
-        ctx_omni->tts_condition_graph.emb_text_weight,
+        ctx_omni->tts_condition_graph.w->emb_text_weight,
         token_ids);
 
     struct ggml_tensor * projected = ggml_mul_mat(
         ctx,
-        ctx_omni->projector.layer.linear1_weight,
+        pw.layer.linear1_weight,
         llm_hidden);
-    projected = ggml_add(ctx, projected, ctx_omni->projector.layer.linear1_bias);
+    projected = ggml_add(ctx, projected, pw.layer.linear1_bias);
     projected = ggml_relu(ctx, projected);
-    projected = ggml_mul_mat(ctx, ctx_omni->projector.layer.linear2_weight, projected);
-    projected = ggml_add(ctx, projected, ctx_omni->projector.layer.linear2_bias);
+    projected = ggml_mul_mat(ctx, pw.layer.linear2_weight, projected);
+    projected = ggml_add(ctx, projected, pw.layer.linear2_bias);
 
     struct ggml_tensor * normalized = tts_condition_graph_build_l2_normalize(ctx, projected, eps);
     struct ggml_tensor * merged = ggml_add(ctx, llm_embeds, normalized);
@@ -53,6 +54,58 @@ static struct ggml_cgraph * tts_condition_graph_build(
         *out_merged = merged;
     }
     return gf;
+}
+
+bool tts_condition_weights_load(struct tts_condition_weights & w,
+                                const struct ggml_tensor * table,
+                                ggml_backend_t backend) {
+    if (w.initialized) {
+        return true;
+    }
+    if (table == nullptr || backend == nullptr) {
+        return false;
+    }
+    const size_t ctx_size = ggml_tensor_overhead() * 1;
+    struct ggml_init_params ctx_params = {
+        /*.mem_size   = */ ctx_size,
+        /*.mem_buffer = */ nullptr,
+        /*.no_alloc   = */ true,
+    };
+    w.ctx_w = ggml_init(ctx_params);
+    if (!w.ctx_w) {
+        LOG_ERR("TTS condition weights: failed to create weight context\n");
+        return false;
+    }
+    w.tts_hidden_dim  = (int32_t) table->ne[0];
+    w.text_vocab_size = (int32_t) table->ne[1];
+    w.emb_text_weight = ggml_new_tensor_2d(
+        w.ctx_w,
+        table->type,
+        w.tts_hidden_dim,
+        w.text_vocab_size);
+    ggml_set_name(w.emb_text_weight, "tts_condition_emb_text_weight");
+
+    w.buf_w = ggml_backend_alloc_ctx_tensors(w.ctx_w, backend);
+    if (!w.buf_w) {
+        LOG_ERR("TTS condition weights: failed to allocate emb_text backend buffer\n");
+        tts_condition_weights_free(w);
+        return false;
+    }
+    ggml_backend_tensor_set(w.emb_text_weight, table->data, 0, ggml_nbytes(table));
+    w.initialized = true;
+    LOG_INF("TTS condition weights: uploaded (vocab=%d, hidden=%d)\n",
+            w.text_vocab_size, w.tts_hidden_dim);
+    return true;
+}
+
+void tts_condition_weights_free(struct tts_condition_weights & w) {
+    if (w.buf_w) {
+        ggml_backend_buffer_free(w.buf_w);
+    }
+    if (w.ctx_w) {
+        ggml_free(w.ctx_w);
+    }
+    w = tts_condition_weights{};
 }
 
 bool tts_condition_graph_init(struct omni_context * ctx_omni) {
@@ -73,65 +126,32 @@ bool tts_condition_graph_init(struct omni_context * ctx_omni) {
         model.init_failed = true;
     };
 
-    if (!ctx_omni->projector.initialized || !ctx_omni->projector.backend) {
+    if (!ctx_omni->projector.initialized || !ctx_omni->projector.backend || !ctx_omni->projector.w) {
         fail("projector graph is not initialized");
         return false;
     }
-    if (!ctx_omni->emb_text_weight) {
-        fail("emb_text weights are not loaded");
+    if (!ctx_omni->tts_w || !ctx_omni->tts_w->cond.initialized || !ctx_omni->tts_w->cond.emb_text_weight) {
+        fail("shared emb_text weights are not loaded");
         return false;
     }
-    if (!ctx_omni->projector.layer.linear1_weight || !ctx_omni->projector.layer.linear1_bias ||
-        !ctx_omni->projector.layer.linear2_weight || !ctx_omni->projector.layer.linear2_bias) {
+    const projector_layer & layer = ctx_omni->projector.w->layer;
+    if (!layer.linear1_weight || !layer.linear1_bias ||
+        !layer.linear2_weight || !layer.linear2_bias) {
         fail("projector tensors are incomplete");
         return false;
     }
 
-    const auto & table = *ctx_omni->emb_text_weight;
-    model.llm_hidden_dim  = ctx_omni->projector.hparams.in_dim;
-    model.tts_hidden_dim  = table.ne[0];
-    model.text_vocab_size = table.ne[1];
+    const tts_condition_weights & cw = ctx_omni->tts_w->cond;
+    model.llm_hidden_dim  = ctx_omni->projector.w->hparams.in_dim;
+    model.tts_hidden_dim  = cw.tts_hidden_dim;
+    model.text_vocab_size = cw.text_vocab_size;
     model.backend         = ctx_omni->projector.backend;
-
-    const size_t ctx_size = ggml_tensor_overhead() * 1;
-    struct ggml_init_params ctx_params = {
-        /*.mem_size   = */ ctx_size,
-        /*.mem_buffer = */ nullptr,
-        /*.no_alloc   = */ true,
-    };
-
-    model.ctx_w = ggml_init(ctx_params);
-    if (!model.ctx_w) {
-        fail("failed to create weight context");
-        return false;
-    }
-
-    model.emb_text_weight = ggml_new_tensor_2d(
-        model.ctx_w,
-        table.type,
-        model.tts_hidden_dim,
-        model.text_vocab_size);
-    ggml_set_name(model.emb_text_weight, "tts_condition_emb_text_weight");
-
-    model.buf_w = ggml_backend_alloc_ctx_tensors(model.ctx_w, model.backend);
-    if (!model.buf_w) {
-        fail("failed to allocate emb_text backend buffer");
-        ggml_free(model.ctx_w);
-        model.ctx_w = nullptr;
-        model.emb_text_weight = nullptr;
-        return false;
-    }
-
-    ggml_backend_tensor_set(model.emb_text_weight, table.data, 0, ggml_nbytes(&table));
+    model.w               = &cw;
 
     model.galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(model.backend));
     if (!model.galloc) {
         fail("failed to create ggml_gallocr");
-        ggml_backend_buffer_free(model.buf_w);
-        ggml_free(model.ctx_w);
-        model.buf_w = nullptr;
-        model.ctx_w = nullptr;
-        model.emb_text_weight = nullptr;
+        model.w = nullptr;
         return false;
     }
 
@@ -147,23 +167,15 @@ void tts_condition_graph_free(struct omni_context * ctx_omni) {
     }
 
     // NOTE: this borrows the backend and the linear1/linear2 tensors from
-    // ctx_omni->projector, so it must be freed BEFORE the projector itself
-    // (omni_free currently does this).
+    // ctx_omni->projector and the emb_text table from ctx_omni->tts_w, so it
+    // must be freed BEFORE the projector / tts weights.
     tts_condition_graph_model & model = ctx_omni->tts_condition_graph;
     if (model.galloc) {
         ggml_gallocr_free(model.galloc);
     }
-    if (model.buf_w) {
-        ggml_backend_buffer_free(model.buf_w);
-    }
-    if (model.ctx_w) {
-        ggml_free(model.ctx_w);
-    }
 
-    model.ctx_w           = nullptr;
-    model.buf_w           = nullptr;
     model.galloc          = nullptr;
-    model.emb_text_weight = nullptr;
+    model.w               = nullptr;
     model.backend         = nullptr;
     model.initialized     = false;
     model.init_failed     = false;
