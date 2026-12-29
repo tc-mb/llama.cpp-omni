@@ -6325,7 +6325,9 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
         
         llama_context_params tts_ctx_params = common_context_params_to_llama(*params);
         if (ctx_omni->version == omni::OmniVersion::O5) {
-            tts_ctx_params.n_ctx = (uint32_t) llama_model_n_ctx_train(tts_model);
+            tts_ctx_params.n_ctx = params->tts_n_ctx > 0
+                ? (uint32_t) params->tts_n_ctx
+                : (uint32_t) llama_model_n_ctx_train(tts_model);
         } else {
             tts_ctx_params.n_ctx = params->n_ctx;
         }
@@ -7035,6 +7037,7 @@ void omni_prepare_for_reuse(struct omni_context * ctx_omni) {
     ctx_omni->llm_fail_reason.store(nullptr);
     ctx_omni->audio_failed.store(false);
     ctx_omni->force_listen_next.store(false);
+    ctx_omni->o5_window_overrides = O5WindowOverrides{};
     ctx_omni->strategy_hd = false;
     ctx_omni->strategy_hd_max_slice_nums = 4;
     {
@@ -14584,6 +14587,20 @@ bool stream_prefill(struct omni_context * ctx_omni, std::string aud_fname, std::
             wc.kv_surgery_batch_units      = env_int("OMNI_O5_BATCH_UNITS", wc.kv_surgery_batch_units);
             wc.context_max_tokens          = env_int("OMNI_O5_CONTEXT_MAX_TOKENS", wc.context_max_tokens);
             wc.context_low_tokens          = env_int("OMNI_O5_CONTEXT_LOW_TOKENS", wc.context_low_tokens);
+            // Session-init window keys win over the process defaults above.
+            const O5WindowOverrides & ov = ctx_omni->o5_window_overrides;
+            if (ov.any) {
+                if (ov.set_mode)                            wc.mode = ov.mode;
+                if (ov.set_basic_window_high_tokens)        wc.basic_window_high_tokens = ov.basic_window_high_tokens;
+                if (ov.set_basic_window_low_tokens)         wc.basic_window_low_tokens = ov.basic_window_low_tokens;
+                if (ov.set_context_max_units)               wc.context_max_units = ov.context_max_units;
+                if (ov.set_context_previous_max_tokens)     wc.context_previous_max_tokens = ov.context_previous_max_tokens;
+                if (ov.set_text_sink)                       wc.text_sink = ov.text_sink;
+                if (ov.set_text_sliding_window)             wc.text_sliding_window = ov.text_sliding_window;
+                if (ov.set_kv_surgery_batch_units)          wc.kv_surgery_batch_units = ov.kv_surgery_batch_units;
+                if (ov.set_context_max_tokens)              wc.context_max_tokens = ov.context_max_tokens;
+                if (ov.set_context_low_tokens)              wc.context_low_tokens = ov.context_low_tokens;
+            }
             omni_o5_window_configure(ctx_omni, wc);
         }
 

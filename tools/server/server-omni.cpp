@@ -18,11 +18,34 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <atomic>
+#include <chrono>
+#include <csignal>
+#include <filesystem>
+
+#include <unistd.h>
 
 #include "httplib.h"
 #include <nlohmann/json.hpp>
 
 using json = nlohmann::json;
+
+namespace {
+
+volatile std::sig_atomic_t g_omni_shutdown_requested = 0;
+
+void omni_signal_handler(int) {
+    g_omni_shutdown_requested = 1;
+}
+
+// /tmp/omni_ws_<pid>
+std::string make_temp_root() {
+    const auto id = static_cast<unsigned long long>(getpid());
+    return (std::filesystem::temp_directory_path() /
+            ("omni_ws_" + std::to_string(id))).string();
+}
+
+} // namespace
 
 static json format_error_response(const std::string & message, const std::string & type = "invalid_request_error") {
     return json{{"error", {{"message", message}, {"type", type}}}};
@@ -85,9 +108,12 @@ static bool ensure_omni_model_paths_from_llm(common_params & params) {
 }
 
 struct omni_server_state {
+    explicit omni_server_state(std::string root) : temp_root(std::move(root)) {}
+
     omni_context * octx = nullptr;    // WS backend uses this as shared_octx
     std::mutex octx_mutex;            // protects omni_context lifecycle + prefill/decode entry
     SessionManager session_mgr;       // WS backend session management
+    std::string temp_root;            // process-owned WS output root
 };
 
 int main(int argc, char ** argv) {
@@ -145,7 +171,21 @@ int main(int argc, char ** argv) {
         LOG_INF("Using explicit omni model paths from args\n");
     }
 
-    omni_server_state state;
+    omni_server_state state(make_temp_root());
+    {
+        std::error_code temp_root_ec;
+        std::filesystem::create_directories(state.temp_root, temp_root_ec);
+        if (temp_root_ec) {
+            LOG_ERR("failed to create WS temp root %s: %s\n",
+                    state.temp_root.c_str(), temp_root_ec.message().c_str());
+            return 1;
+        }
+    }
+
+    std::signal(SIGINT, omni_signal_handler);
+#ifdef SIGTERM
+    std::signal(SIGTERM, omni_signal_handler);
+#endif
 
     // GET /health
     svr.Get("/health", [&](const httplib::Request &, httplib::Response & res) {
@@ -462,7 +502,7 @@ int main(int argc, char ** argv) {
     svr.WebSocket("/backend", [&](const httplib::Request &, httplib::ws::WebSocket & ws) {
         handle_ws_backend(ws, state.session_mgr, params,
                           /*model*/nullptr, /*ctx*/nullptr,
-                          state.octx, state.octx_mutex);
+                          state.octx, state.octx_mutex, state.temp_root);
     });
 
     svr.Post("/sessions/:session_id/close", [&](const httplib::Request & req, httplib::Response & res) {
@@ -522,12 +562,32 @@ int main(int argc, char ** argv) {
     });
 
     // start server
+    std::atomic<bool> shutdown_watcher_done{false};
+    std::thread shutdown_watcher([&]() {
+        while (!shutdown_watcher_done.load()) {
+            if (g_omni_shutdown_requested) {
+                // Wake every WS handler first: stop() only closes the listen
+                // socket, and listen() waits for handlers blocked in ws.read().
+                state.session_mgr.request_shutdown();
+                svr.stop();
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    });
+
     const bool listen_ok = svr.listen(params.hostname, params.port);
-    if (!listen_ok) {
+    if (!listen_ok && !g_omni_shutdown_requested) {
         LOG_ERR("Failed to listen on %s://%s:%d\n", use_tls ? "https" : "http", params.hostname.c_str(), params.port);
     }
 
+    shutdown_watcher_done.store(true);
+    if (shutdown_watcher.joinable()) {
+        shutdown_watcher.join();
+    }
+
     // cleanup
+    state.session_mgr.shutdown();
     {
         std::lock_guard<std::mutex> lock(state.octx_mutex);
         if (state.octx) {
@@ -535,7 +595,15 @@ int main(int argc, char ** argv) {
             state.octx = nullptr;
         }
     }
+    {
+        std::error_code temp_cleanup_ec;
+        std::filesystem::remove_all(state.temp_root, temp_cleanup_ec);
+        if (temp_cleanup_ec) {
+            LOG_WRN("failed to remove WS temp root %s: %s\n",
+                    state.temp_root.c_str(), temp_cleanup_ec.message().c_str());
+        }
+    }
     llama_backend_free();
 
-    return listen_ok ? 0 : 1;
+    return (listen_ok || g_omni_shutdown_requested) ? 0 : 1;
 }

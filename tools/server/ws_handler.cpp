@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -25,6 +26,7 @@
 #include "protocol.h"
 #include "omni.h"
 #include "common.h"
+#include "sampling.h"
 #include "llama.h"
 #include "log.h"
 #include "audition.h"
@@ -112,6 +114,58 @@ static std::string o5_default_ref_audio_path() {
         return std::string(path.data());
     }();
     return embedded;
+}
+
+// O5 sessions ignore config.keep_output / save_dir unless the server is started
+// with OMNI_O5_ALLOW_SAVE_DIR=1: a client could otherwise make the server copy
+// the session directory to an arbitrary path. O4.5 keeps the old behaviour.
+static bool o5_allow_session_save() {
+    static const bool allowed = [] {
+        const char * e = std::getenv("OMNI_O5_ALLOW_SAVE_DIR");
+        return e != nullptr && e[0] == '1';
+    }();
+    return allowed;
+}
+
+static void remove_session_output_dir(const std::string & path) {
+    if (path.empty()) {
+        return;
+    }
+    std::error_code ec;
+    fs::remove_all(path, ec);
+    if (ec) {
+        LOG_WRN("WS /backend: failed to remove session output directory %s: %s\n",
+                path.c_str(), ec.message().c_str());
+    }
+}
+
+// Copy the session directory tree to save_dir (timestamp suffix if it already
+// exists). Returns false on failure so the caller can keep the temp directory.
+static bool save_session_output(const std::string & src, const std::string & save_dir) {
+    std::error_code ec;
+    if (!fs::exists(src, ec)) {
+        return true; // nothing produced
+    }
+    fs::path dst(save_dir);
+    if (fs::exists(dst, ec)) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        dst += "_" + std::to_string(ms);
+    }
+    fs::create_directories(dst.parent_path(), ec);
+    if (ec) {
+        LOG_ERR("WS /backend: failed to create save directory %s: %s\n",
+                dst.parent_path().c_str(), ec.message().c_str());
+        return false;
+    }
+    fs::copy(src, dst, fs::copy_options::recursive, ec);
+    if (ec) {
+        LOG_ERR("WS /backend: failed to save session output %s -> %s: %s\n",
+                src.c_str(), dst.c_str(), ec.message().c_str());
+        return false;
+    }
+    LOG_INF("WS /backend: session output saved to %s\n", dst.c_str());
+    return true;
 }
 
 static double elapsed_ms(std::chrono::steady_clock::time_point start,
@@ -368,6 +422,7 @@ static void reset_octx_for_session(omni_context * octx, const ParsedSessionInit 
     // following session trigger sliding early and "remember" the prior
     // conversation. sliding_window_reset() clears it (plus the fields above,
     // re-cleared here for clarity).
+    octx->o5_window_overrides = O5WindowOverrides{};
     sliding_window_reset(octx);
 
     octx->tts_all_generated_tokens.clear();
@@ -451,9 +506,77 @@ static void apply_ls_decision_config(omni_context * octx, const json & cfg) {
             (int) octx->ls_strict_unit, (int) octx->ls_log_prob);
 }
 
-// Apply the optional opaque init.config (sampling/decoding knobs, §6) onto the
-// context and params. Unknown/missing keys are left at model defaults.
-static void apply_session_config(common_params & params, omni_context * octx, const ParsedSessionInit & init) {
+// Session-level default slice count for O5 frames that carry none: config
+// wins over the payload field, range 1..9 (-1 = unset).
+static int session_max_slice_nums(const ParsedSessionInit & init) {
+    int v = init.max_slice_nums;
+    if (init.config.is_object() && init.config.contains("max_slice_nums") &&
+        init.config.at("max_slice_nums").is_number_integer()) {
+        v = init.config.at("max_slice_nums").get<int>();
+    }
+    if (v == -1) {
+        return -1;
+    }
+    if (v < 1 || v > 9) {
+        LOG_WRN("WS /backend: session max_slice_nums=%d out of [1, 9], ignored\n", v);
+        return -1;
+    }
+    LOG_INF("WS /backend: session max_slice_nums=%d\n", v);
+    return v;
+}
+
+// Sampling keys of session.init. They must be applied before the sampler is
+// created (omni_init / common_sampler_init) so they actually take effect.
+static void apply_sampling_config(common_params & params, const ParsedSessionInit & init) {
+    if (!init.config.is_object()) {
+        return;
+    }
+    const json & cfg = init.config;
+    if (cfg.contains("temperature") && cfg.at("temperature").is_number()) {
+        params.sampling.temp = cfg.at("temperature").get<float>();
+    }
+    if (cfg.contains("top_p") && cfg.at("top_p").is_number()) {
+        params.sampling.top_p = cfg.at("top_p").get<float>();
+    }
+    if (cfg.contains("top_k") && cfg.at("top_k").is_number_integer()) {
+        params.sampling.top_k = cfg.at("top_k").get<int>();
+    }
+    // text repetition penalty (HF DuplexConfig keys); 1.0 disables it
+    if (cfg.contains("text_repetition_penalty") && cfg.at("text_repetition_penalty").is_number()) {
+        params.sampling.penalty_repeat = cfg.at("text_repetition_penalty").get<float>();
+    }
+    if (cfg.contains("text_repetition_window_size") && cfg.at("text_repetition_window_size").is_number_integer()) {
+        params.sampling.penalty_last_n = std::max(0, cfg.at("text_repetition_window_size").get<int>());
+    }
+    // Fixed seed makes sessions reproducible; unset keeps LLAMA_DEFAULT_SEED (random per session).
+    if (cfg.contains("seed") && cfg.at("seed").is_number_integer()) {
+        const int64_t seed = cfg.at("seed").get<int64_t>();
+        if (seed >= 0 && seed <= 0xFFFFFFFFLL) {
+            params.sampling.seed = static_cast<uint32_t>(seed);
+        }
+    }
+}
+
+// Rebuild the context's LLM sampler so the session's sampling parameters take
+// effect (the sampler was created at omni_init / omni_init_from_models).
+static void rebuild_session_sampler(omni_context * octx, common_params & params) {
+    if (!octx || !octx->model) {
+        return;
+    }
+    common_sampler * sampler = common_sampler_init(octx->model, params.sampling);
+    if (sampler == nullptr) {
+        return;
+    }
+    if (octx->ctx_sampler) {
+        common_sampler_free(octx->ctx_sampler);
+    }
+    octx->ctx_sampler = sampler;
+}
+
+// Apply the optional opaque init.config (decoding knobs, §6) onto the context.
+// Sampling keys are applied earlier by apply_sampling_config. Unknown/missing
+// keys are left at model defaults.
+static void apply_session_config(omni_context * octx, const ParsedSessionInit & init) {
     if (!init.config.is_object()) {
         return;
     }
@@ -515,22 +638,6 @@ static void apply_session_config(common_params & params, omni_context * octx, co
     if (init.config.contains("tts_temperature") && init.config.at("tts_temperature").is_number()) {
         octx->tts_temperature = init.config.at("tts_temperature").get<float>();
     }
-    if (init.config.contains("temperature") && init.config.at("temperature").is_number()) {
-        params.sampling.temp = init.config.at("temperature").get<float>();
-    }
-    if (init.config.contains("top_p") && init.config.at("top_p").is_number()) {
-        params.sampling.top_p = init.config.at("top_p").get<float>();
-    }
-    if (init.config.contains("top_k") && init.config.at("top_k").is_number_integer()) {
-        params.sampling.top_k = init.config.at("top_k").get<int>();
-    }
-    // text repetition penalty (HF DuplexConfig keys); 1.0 disables it
-    if (init.config.contains("text_repetition_penalty") && init.config.at("text_repetition_penalty").is_number()) {
-        params.sampling.penalty_repeat = init.config.at("text_repetition_penalty").get<float>();
-    }
-    if (init.config.contains("text_repetition_window_size") && init.config.at("text_repetition_window_size").is_number_integer()) {
-        params.sampling.penalty_last_n = std::max(0, init.config.at("text_repetition_window_size").get<int>());
-    }
     // LS decision policy and strategy_hd are duplex options ignored by FC sessions
     // (FC samples through its FSM and always feeds one unsliced frame per unit).
     if (!octx->fc_mode) {
@@ -549,6 +656,58 @@ static void apply_session_config(common_params & params, omni_context * octx, co
         if (octx->strategy_hd) {
             LOG_INF("WS /backend: strategy_hd on, %d slices after a speak unit\n",
                     octx->strategy_hd_max_slice_nums);
+        }
+    }
+    // O5 duplex window keys (HF DuplexWindowConfig): read into the session's
+    // O5WindowOverrides and merged over OMNI_O5_* defaults at first prefill.
+    // FC sessions keep using the legacy kv_surgery config above.
+    if (!octx->fc_mode && octx->version == omni::OmniVersion::O5 &&
+        init.config.contains("sliding_window_mode")) {
+        const json & cfg = init.config;
+        if (!cfg.at("sliding_window_mode").is_string()) {
+            LOG_WRN("WS /backend: sliding_window_mode must be a string; keeping defaults\n");
+        } else {
+            const std::string name = cfg.at("sliding_window_mode").get<std::string>();
+            O5WindowConfig wc;
+            if (!omni_o5_window_mode_parse(name, &wc.mode)) {
+                LOG_WRN("WS /backend: unknown sliding_window_mode '%s', keeping the capacity window\n", name.c_str());
+            } else {
+                O5WindowOverrides ov;
+                ov.any = true;
+                ov.set_mode = true;
+                ov.mode = wc.mode;
+                auto set_optional = [&](const char * key, bool & flag, int & dst) {
+                    if (cfg.contains(key) && cfg.at(key).is_number_integer()) {
+                        flag = true;
+                        dst = cfg.at(key).get<int>();
+                    }
+                };
+                set_optional("basic_window_high_tokens", ov.set_basic_window_high_tokens, ov.basic_window_high_tokens);
+                set_optional("basic_window_low_tokens", ov.set_basic_window_low_tokens, ov.basic_window_low_tokens);
+                set_optional("context_max_units", ov.set_context_max_units, ov.context_max_units);
+                set_optional("context_previous_max_tokens", ov.set_context_previous_max_tokens, ov.context_previous_max_tokens);
+                set_optional("text_sink", ov.set_text_sink, ov.text_sink);
+                set_optional("text_sliding_window", ov.set_text_sliding_window, ov.text_sliding_window);
+                set_optional("kv_surgery_batch_units", ov.set_kv_surgery_batch_units, ov.kv_surgery_batch_units);
+                if (wc.mode == O5WindowMode::KV_SURGERY) {
+                    auto get_threshold = [&](const char * key, bool & flag, int & dst) {
+                        if (!cfg.contains(key)) return;
+                        const auto & value = cfg.at(key);
+                        if (!value.is_number_integer() || value < 0 ||
+                            value.get<json::number_unsigned_t>() > INT_MAX) {
+                            LOG_WRN("WS /backend: config.%s must be an integer in [0, %d], using 0\n",
+                                    key, INT_MAX);
+                            return;
+                        }
+                        flag = true;
+                        dst = value.get<int>();
+                    };
+                    get_threshold("context_max_tokens", ov.set_context_max_tokens, ov.context_max_tokens);
+                    get_threshold("context_low_tokens", ov.set_context_low_tokens, ov.context_low_tokens);
+                }
+                octx->o5_window_overrides = ov;
+                LOG_INF("WS /backend: O5 window mode=%s from session.init\n", name.c_str());
+            }
         }
     }
 }
@@ -855,6 +1014,8 @@ static omni_context * create_session_octx(common_params & params, const ParsedSe
     if (fc_mode && init.config.is_object() && !init.config.contains("temperature")) {
         p.sampling.temp = 0.7f;
     }
+    // Session sampling keys must be visible to common_sampler_init in omni_init.
+    apply_sampling_config(p, init);
 
     // Reuse the server-owned context if it matches this session's mode (avoids
     // reloading the model); otherwise tear it down and build a fresh one.
@@ -863,7 +1024,8 @@ static omni_context * create_session_octx(common_params & params, const ParsedSe
         && shared_octx->fc_mode == fc_mode) {
         reset_octx_for_session(shared_octx, init, output_dir);
         apply_o5_duplex_defaults(p, shared_octx, init);
-        apply_session_config(p, shared_octx, init);
+        apply_session_config(shared_octx, init);
+        rebuild_session_sampler(shared_octx, p);
         if (shared_octx->version == omni::OmniVersion::O5 && duplex_mode && init.ref_audio_b64.empty()) {
             shared_octx->ref_audio_path = o5_default_ref_audio_path();
         }
@@ -890,7 +1052,8 @@ static omni_context * create_session_octx(common_params & params, const ParsedSe
     octx->async = true;
     octx->duplex_mode = duplex_mode;
     apply_o5_duplex_defaults(p, octx, init);
-    apply_session_config(p, octx, init);
+    apply_session_config(octx, init);
+    rebuild_session_sampler(octx, p);
     if (octx->version == omni::OmniVersion::O5 && duplex_mode && init.ref_audio_b64.empty()) {
         octx->ref_audio_path = o5_default_ref_audio_path();
     }
@@ -975,19 +1138,32 @@ static void fc_enqueue(FcOutboundQueue & out, json ev, bool best_effort = false)
 
 // Serializes every WebSocket write and close in one session. The terminal flag
 // prevents queued audio/events from being written after session.closed.
+// The socket pointer is detached when the handler returns so a cross-thread
+// close (HTTP close, server shutdown) cannot touch a destroyed WebSocket.
 struct WsSendState {
-    httplib::ws::WebSocket & ws;
+    httplib::ws::WebSocket * ws;
     std::mutex mtx;
     std::atomic<bool> terminated{false};
+    std::string session_id; // set once allocated, guarded by mtx
 
-    explicit WsSendState(httplib::ws::WebSocket & socket) : ws(socket) {}
+    explicit WsSendState(httplib::ws::WebSocket & socket) : ws(&socket) {}
+
+    void detach() {
+        std::lock_guard<std::mutex> lk(mtx);
+        ws = nullptr;
+    }
+
+    void set_session_id(const std::string & id) {
+        std::lock_guard<std::mutex> lk(mtx);
+        session_id = id;
+    }
 
     bool send(const json & ev) {
         std::lock_guard<std::mutex> lk(mtx);
-        if (terminated.load() || !ws.is_open()) {
+        if (terminated.load() || !ws || !ws->is_open()) {
             return false;
         }
-        return ws.send(ev.dump());
+        return ws->send(ev.dump());
     }
 
     void send_terminal(const json & ev) {
@@ -995,8 +1171,8 @@ struct WsSendState {
         if (terminated.exchange(true)) {
             return;
         }
-        if (ws.is_open()) {
-            ws.send(ev.dump());
+        if (ws && ws->is_open()) {
+            ws->send(ev.dump());
         }
     }
 
@@ -1004,13 +1180,28 @@ struct WsSendState {
     // a send failure with open() true means the write itself failed (peer not reading).
     bool is_open() {
         std::lock_guard<std::mutex> lk(mtx);
-        return !terminated.load() && ws.is_open();
+        return !terminated.load() && ws && ws->is_open();
     }
 
     void close(httplib::ws::CloseStatus status = httplib::ws::CloseStatus::Normal,
                const std::string & reason = "") {
         std::lock_guard<std::mutex> lk(mtx);
-        ws.close(status, reason);
+        if (ws) {
+            ws->close(status, reason);
+        }
+    }
+
+    // Emit session.closed (when a session exists and no terminal frame was sent
+    // yet) and close the socket; used by shutdown and transport-close paths.
+    void close_session(const std::string & reason, httplib::ws::CloseStatus status) {
+        std::lock_guard<std::mutex> lk(mtx);
+        if (!ws || !ws->is_open()) {
+            return;
+        }
+        if (!terminated.exchange(true) && !session_id.empty()) {
+            ws->send(make_session_closed(session_id, reason).dump());
+        }
+        ws->close(status, reason);
     }
 };
 
@@ -1483,6 +1674,19 @@ static void fc_normalize_upstream_message(json & msg, std::string & msg_type) {
     msg = std::move(normalized);
 }
 
+// Connection registration scope guard: unregister and detach the socket
+// whenever the handler returns, from any path.
+struct WsConnectionGuard {
+    SessionManager & mgr;
+    std::shared_ptr<WsSendState> send_state;
+    size_t id;
+
+    ~WsConnectionGuard() {
+        mgr.unregister_connection(id);
+        send_state->detach();
+    }
+};
+
 // ============================================================================
 // Main WS handler
 // ============================================================================
@@ -1493,8 +1697,11 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                         llama_model * model,
                         llama_context * ctx,
                         omni_context *& shared_octx,
-                        std::mutex & octx_mutex) {
-    const std::string temp_dir = (fs::temp_directory_path() / "omni_ws").string();
+                        std::mutex & octx_mutex,
+                        const std::string & temp_root) {
+    const std::string temp_dir = temp_root.empty()
+        ? (fs::temp_directory_path() / "omni_ws").string()
+        : temp_root;
     fs::create_directories(temp_dir);
     int msg_counter = 0;
     std::vector<std::string> retained_media_files;
@@ -1503,6 +1710,15 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
     // shared_ptr to it so late audio can be sent without racing the handler.
     auto send_state = std::make_shared<WsSendState>(ws);
     std::shared_ptr<FcOutboundWriter> fc_writer;
+
+    // Register as soon as the connection opens (no session yet) so shutdown can
+    // wake a handler blocked waiting for session.init.
+    WsConnectionGuard conn_guard{
+        session_mgr, send_state,
+        session_mgr.register_connection([send_state]() {
+            send_state->close_session("server_shutdown", httplib::ws::CloseStatus::GoingAway);
+        })
+    };
 
     // Helper: send a JSON event over WS
     auto send_event = [&](const json & ev) -> bool {
@@ -1588,6 +1804,8 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
         }
     }
 
+    const int session_max_slice = session_max_slice_nums(parsed_init);
+    send_state->set_session_id(session_id);
     std::string session_output_dir = (fs::path(temp_dir) / session_id).string();
 
     omni_context * octx = nullptr;
@@ -1599,6 +1817,37 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
         fail_fast(session_id, "omni_init_failed");
         return;
     }
+
+    // config.keep_output=true: on close copy the session directory to
+    // <save_root>/<session_id> (save_root defaults to ./save; config.save_dir
+    // overrides it), then delete the temp directory only if the copy succeeded.
+    std::string save_dir;
+    const bool is_o5 = octx->version == omni::OmniVersion::O5;
+    const bool save_allowed = !is_o5 || o5_allow_session_save();
+    if (!save_allowed && parsed_init.config.is_object() &&
+        (parsed_init.config.contains("keep_output") || parsed_init.config.contains("save_dir"))) {
+        LOG_WRN("WS /backend: session %s: config.keep_output / config.save_dir ignored "
+                "(disabled for O5; set OMNI_O5_ALLOW_SAVE_DIR=1 to enable)\n", session_id.c_str());
+    }
+    if (save_allowed && parsed_init.config.is_object() &&
+        parsed_init.config.contains("keep_output") &&
+        parsed_init.config.at("keep_output").is_boolean() &&
+        parsed_init.config.at("keep_output").get<bool>()) {
+        std::string save_root = "./save";
+        if (parsed_init.config.contains("save_dir") && parsed_init.config.at("save_dir").is_string()) {
+            std::string custom_root = parsed_init.config.at("save_dir").get<std::string>();
+            if (!custom_root.empty()) {
+                save_root = std::move(custom_root);
+            }
+        }
+        save_dir = (fs::path(save_root) / session_id).string();
+    }
+    session_mgr.set_output_cleanup(session_id, [session_output_dir, save_dir]() {
+        if (!save_dir.empty() && !save_session_output(session_output_dir, save_dir)) {
+            return;
+        }
+        remove_session_output_dir(session_output_dir);
+    });
 
     // Full-duplex requires index=0 prefill before the first frame. This
     // initializes the system prompt and starts the duplex encoder/LLM pipeline.
@@ -2025,8 +2274,8 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
             {
                 std::lock_guard<std::mutex> lock(octx_mutex);
                 int max_slice = parsed_input.max_slice_nums;
-                if (max_slice < 1 && parsed_init.max_slice_nums >= 1) {
-                    max_slice = std::min(std::max(parsed_init.max_slice_nums, 1), 9);
+                if (max_slice < 1 && session_max_slice >= 1) {
+                    max_slice = session_max_slice;
                 }
                 if (!stream_prefill(octx, audio_path, image_path, input_index, max_slice)) {
                     fail_fast(session_id, "prefill_failed");
@@ -2475,10 +2724,14 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
 
             // Prefill
             {
+                int max_slice = parsed_input.max_slice_nums;
+                if (octx->version == omni::OmniVersion::O5 && max_slice < 1 && session_max_slice >= 1) {
+                    max_slice = session_max_slice;
+                }
                 const auto t_prefill_start = std::chrono::steady_clock::now();
                 std::lock_guard<std::mutex> lock(octx_mutex);
                 if (!stream_prefill(octx, tmp_files.audio_path, tmp_files.image_path,
-                                    input_index, parsed_input.max_slice_nums)) {
+                                    input_index, max_slice)) {
                     tmp_files.cleanup();
                     fail_fast(session_id, "prefill_failed");
                     return;
