@@ -5,6 +5,7 @@
 #include "token2wav-profile.h"
 
 #include <atomic>
+#include <charconv>
 #include <filesystem>
 #include <cstdio>
 #include <string>
@@ -164,6 +165,104 @@ void omni_set_cuda_disable_graph(ggml_backend_t backend, bool disable) {
     if (setter) {
         setter(backend, disable);
     }
+}
+
+bool omni_t2w_device_allows_cpu_fallback(const std::string & device) {
+    return device == "gpu" || device == "gpu:0" || device == "auto";
+}
+
+int omni_t2w_device_index(const std::string & device) {
+    const auto colon = device.find(':');
+    if (colon == std::string::npos) {
+        return 0;
+    }
+    const char * first = device.data() + colon + 1;
+    const char * last = device.data() + device.size();
+    int index = 0;
+    const auto parsed = std::from_chars(first, last, index);
+    if (parsed.ec != std::errc() || parsed.ptr != last || *first == '-') {
+        std::fprintf(stderr, "Token2Wav: invalid device index '%s'\n", device.c_str());
+        return -1;
+    }
+    return index;
+}
+
+ggml_backend_t omni_init_t2w_backend(const std::string & device, std::string * backend_name_out) {
+    ggml_backend_load_all();
+    ggml_backend_t backend = nullptr;
+    if (device == "cpu") {
+        backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+    } else {
+        const std::string kind = device.substr(0, device.find(':'));
+        const bool generic = kind == "gpu" || device == "auto";
+        ggml_backend_reg_t reg = nullptr;
+        if (kind == "cuda") {
+            reg = ggml_backend_reg_by_name("CUDA");
+        } else if (kind == "metal") {
+            reg = ggml_backend_reg_by_name("MTL");
+            if (!reg) reg = ggml_backend_reg_by_name("Metal");
+        }
+        if (!generic && !reg) {
+            std::fprintf(stderr, "Token2Wav: unavailable device '%s'\n", device.c_str());
+            return nullptr;
+        }
+        const int index = omni_t2w_device_index(device);
+        if (index < 0) return nullptr;
+
+        int seen = 0;
+        ggml_backend_dev_t selected = nullptr;
+        for (auto type : { GGML_BACKEND_DEVICE_TYPE_GPU, GGML_BACKEND_DEVICE_TYPE_IGPU }) {
+            for (size_t i = 0; !selected && i < ggml_backend_dev_count(); ++i) {
+                auto dev = ggml_backend_dev_get(i);
+                if (ggml_backend_dev_type(dev) != type || (reg && ggml_backend_dev_backend_reg(dev) != reg)) continue;
+                if (seen++ == index) selected = dev;
+            }
+        }
+        if (selected) {
+            backend = ggml_backend_dev_init(selected, nullptr);
+        } else if (!seen && omni_t2w_device_allows_cpu_fallback(device)) {
+            backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+        } else {
+            std::fprintf(stderr, "Token2Wav: device '%s' not found (%d available)\n", device.c_str(), seen);
+            return nullptr;
+        }
+    }
+
+    if (backend) {
+        if (backend_name_out) {
+            *backend_name_out = ggml_backend_name(backend);
+        }
+        omni_try_enable_cuda_batched_add(backend);
+    }
+    return backend;
+}
+
+bool omni_graph_device_supports_all_ops(ggml_backend_dev_t dev,
+                                        ggml_cgraph *      gf,
+                                        const char *       label) {
+    if (!dev || !gf) {
+        return false;
+    }
+    const int n_nodes = ggml_graph_n_nodes(gf);
+    for (int i = 0; i < n_nodes; ++i) {
+        const ggml_tensor * node = ggml_graph_node(gf, i);
+        if (!node) {
+            continue;
+        }
+        if (node->op == GGML_OP_NONE || node->op == GGML_OP_RESHAPE || node->op == GGML_OP_VIEW ||
+            node->op == GGML_OP_PERMUTE || node->op == GGML_OP_TRANSPOSE) {
+            continue;
+        }
+        if (!ggml_backend_dev_supports_op(dev, node)) {
+            std::fprintf(stderr, "%s: device %s does not support op %s (type=%s)\n",
+                         label ? label : "vocoder",
+                         ggml_backend_dev_name(dev),
+                         ggml_op_name(node->op),
+                         ggml_type_name(node->type));
+            return false;
+        }
+    }
+    return true;
 }
 
 #if ENABLE_STDERR_LOG
@@ -2685,14 +2784,12 @@ void backend_tensor_set(ggml_backend_t backend,
                                       ggml_tensor *  tensor,
                                       const void *   data,
                                       size_t         size_bytes) {
-    if (!backend || !tensor || !data) {
+    if (!backend || !tensor || !data || size_bytes == 0) {
         return;
     }
-    if (fm_loader_backend_is_device(backend)) {
-        ggml_backend_tensor_set_async(backend, tensor, data, 0, size_bytes);
-    } else {
-        ggml_backend_tensor_set(tensor, data, 0, size_bytes);
-    }
+    // Always use synchronous H2D copies: callers pass stack arrays, local vectors,
+    // or reused staging buffers that do not outlive asynchronous DMA on backends such as CANN.
+    ggml_backend_tensor_set(tensor, data, 0, size_bytes);
 }
 // 把 gguf 权重绑定到 DiT 模型
 void fm_loader_bind_all_weights(fmFlowMatchingModelLoaderGGUF & loader, fmDiT & dit) {
@@ -2746,51 +2843,6 @@ void fm_loader_bind_all_weights(fmFlowMatchingModelLoaderGGUF & loader, fmDiT & 
                        loader.get_tensor("estimator.final_layer.linear.weight"),
                        loader.get_tensor("estimator.final_layer.linear.bias"));
 }
-// 初始化 CPU backend
-ggml_backend_t fm_loader_init_backend_cpu(std::string & backend_name_out) {
-    ggml_backend_t backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
-    if (backend) {
-        backend_name_out = ggml_backend_name(backend);
-    }
-    return backend;
-}
-// 解析设备字符串中的GPU索引 (e.g., "gpu:1" -> 1, "gpu" -> 0)
-int parse_gpu_index(const std::string & device) {
-    if (device.find("gpu:") == 0 && device.size() > 4) {
-        try {
-            return std::stoi(device.substr(4));
-        } catch (...) {
-            return 0;
-        }
-    }
-    return 0; // default to first GPU
-}
-// 初始化指定索引的 GPU backend
-ggml_backend_t fm_loader_init_backend_gpu_idx(int gpu_idx, std::string & backend_name_out) {
-    ggml_backend_t backend = nullptr;
-#ifdef GGML_USE_CUDA
-    backend = ggml_backend_cuda_init(gpu_idx);
-#endif
-    if (!backend) {
-        // fallback to generic GPU init
-        backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nullptr);
-    }
-    if (!backend) {
-        backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU, nullptr);
-    }
-    if (!backend) {
-        backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
-    }
-    if (backend) {
-        backend_name_out = ggml_backend_name(backend);
-        omni_try_enable_cuda_batched_add(backend);
-    }
-    return backend;
-}
-// 优先初始化 GPU backend (第一个GPU)
-ggml_backend_t fm_loader_init_backend_gpu_first(std::string & backend_name_out) {
-    return fm_loader_init_backend_gpu_idx(0, backend_name_out);
-}
 }  // namespace
 fmFlowMatchingGGUFModelLoader::fmFlowMatchingGGUFModelLoader() = default;
 fmFlowMatchingGGUFModelLoader::~fmFlowMatchingGGUFModelLoader() {
@@ -2816,15 +2868,9 @@ bool fmFlowMatchingGGUFModelLoader::init_backend(const std::string & device) {
     if (backend_) {
         return true;
     }
-    // Support "gpu", "gpu:0", "gpu:1" etc.
-    if (device.find("gpu") == 0) {
-        int gpu_idx = parse_gpu_index(device);
-        backend_ = fm_loader_init_backend_gpu_idx(gpu_idx, backend_name_);
-        std::fprintf(stderr, "fmFlowMatchingGGUFModelLoader: init_backend device=%s, gpu_idx=%d, backend=%s\n", 
-                device.c_str(), gpu_idx, backend_name_.c_str());
-    } else {
-        backend_ = fm_loader_init_backend_cpu(backend_name_);
-    }
+    backend_ = omni_init_t2w_backend(device, &backend_name_);
+    std::fprintf(stderr, "fmFlowMatchingGGUFModelLoader: init_backend device=%s, backend=%s\n",
+            device.c_str(), backend_ ? backend_name_.c_str() : "null");
     if (!backend_) {
         LOG_ERROR( "fmFlowMatchingGGUFModelLoader: failed to init backend\n");
         return false;
@@ -3624,11 +3670,7 @@ void backend_tensor_set(ggml_backend_t backend,
     if (!backend || !tensor || !data || size_bytes == 0) {
         return;
     }
-    if (ue_loader_backend_is_device(backend)) {
-        ggml_backend_tensor_set_async(backend, tensor, data, 0, size_bytes);
-    } else {
-        ggml_backend_tensor_set(tensor, data, 0, size_bytes);
-    }
+    ggml_backend_tensor_set(tensor, data, 0, size_bytes);
 }
 // 绑定 gguf 权重
 void ue_loader_bind_all_weights(const ueUpsampleEncoderModelLoaderGGUF & loader, ueUpsampleConformerEncoderV2 & m) {
@@ -3710,50 +3752,6 @@ void ue_loader_bind_all_weights(const ueUpsampleEncoderModelLoaderGGUF & loader,
     }
     m.set_after_norm_parameters(loader.get_tensor("after_norm.weight"), loader.get_tensor("after_norm.bias"));
 }
-// 初始化 CPU 后端
-ggml_backend_t ue_loader_init_backend_cpu(std::string & backend_name_out) {
-    ggml_backend_t backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
-    if (backend) {
-        backend_name_out = ggml_backend_name(backend);
-    }
-    return backend;
-}
-// 解析设备字符串中的GPU索引 (e.g., "gpu:1" -> 1, "gpu" -> 0)
-int ue_parse_gpu_index(const std::string & device) {
-    if (device.find("gpu:") == 0 && device.size() > 4) {
-        try {
-            return std::stoi(device.substr(4));
-        } catch (...) {
-            return 0;
-        }
-    }
-    return 0;
-}
-// 初始化指定索引的 GPU 后端
-ggml_backend_t ue_loader_init_backend_gpu_idx(int gpu_idx, std::string & backend_name_out) {
-    ggml_backend_t backend = nullptr;
-#ifdef GGML_USE_CUDA
-    backend = ggml_backend_cuda_init(gpu_idx);
-#endif
-    if (!backend) {
-        backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nullptr);
-    }
-    if (!backend) {
-        backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU, nullptr);
-    }
-    if (!backend) {
-        backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
-    }
-    if (backend) {
-        backend_name_out = ggml_backend_name(backend);
-        omni_try_enable_cuda_batched_add(backend);
-    }
-    return backend;
-}
-// 优先初始化 GPU 后端 (第一个GPU)
-ggml_backend_t ue_loader_init_backend_gpu_first(std::string & backend_name_out) {
-    return ue_loader_init_backend_gpu_idx(0, backend_name_out);
-}
 }  // namespace
 ueUpsampleEncoderGGUFModelRunner::ueUpsampleEncoderGGUFModelRunner() = default;
 ueUpsampleEncoderGGUFModelRunner::~ueUpsampleEncoderGGUFModelRunner() {
@@ -3780,15 +3778,9 @@ bool ueUpsampleEncoderGGUFModelRunner::init_backend(const std::string & device) 
     if (backend_) {
         return true;
     }
-    // Support "gpu", "gpu:0", "gpu:1" etc.
-    if (device.find("gpu") == 0) {
-        int gpu_idx = ue_parse_gpu_index(device);
-        backend_ = ue_loader_init_backend_gpu_idx(gpu_idx, backend_name_);
-        std::fprintf(stderr, "ueUpsampleEncoderGGUFModelRunner: init_backend device=%s, gpu_idx=%d, backend=%s\n",
-                device.c_str(), gpu_idx, backend_name_.c_str());
-    } else {
-        backend_ = ue_loader_init_backend_cpu(backend_name_);
-    }
+    backend_ = omni_init_t2w_backend(device, &backend_name_);
+    std::fprintf(stderr, "ueUpsampleEncoderGGUFModelRunner: init_backend device=%s, backend=%s\n",
+            device.c_str(), backend_ ? backend_name_.c_str() : "null");
     if (!backend_) {
         LOG_ERROR( "ueUpsampleEncoderGGUFModelRunner: failed to init backend\n");
         return false;
@@ -7046,11 +7038,7 @@ inline void hg_backend_tensor_set(ggml_backend_t backend,
     if (!backend || !tensor || !data || nbytes == 0) {
         return;
     }
-    if (hg_backend_is_device(backend)) {
-        ggml_backend_tensor_set_async(backend, tensor, data, 0, nbytes);
-    } else {
-        ggml_backend_tensor_set(tensor, data, 0, nbytes);
-    }
+    ggml_backend_tensor_set(tensor, data, 0, nbytes);
 }
 // 读取张量到 host
 bool hg_read_tensor_2d_tb_f32(ggml_backend_t backend, ggml_tensor * t, std::vector<float> & out_tb) {
@@ -7129,40 +7117,14 @@ bool voc_hg2_model::voc_hg2_model_init_from_gguf(const std::string & gguf_path_i
     voc_hg2_model_free();
     gguf_path   = gguf_path_in;
     num_threads = num_threads_in > 0 ? num_threads_in : 1;
-    ggml_backend_load_all();
-    // Support "gpu", "gpu:0", "gpu:1" etc.
-    if (device.find("gpu") == 0) {
-        int gpu_idx = 0;
-        if (device.find("gpu:") == 0 && device.size() > 4) {
-            try {
-                gpu_idx = std::stoi(device.substr(4));
-            } catch (...) {
-                gpu_idx = 0;
-            }
-        }
-#ifdef GGML_USE_CUDA
-        backend = ggml_backend_cuda_init(gpu_idx);
-#endif
-        if (!backend) {
-            backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nullptr);
-        }
-        if (!backend) {
-            backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU, nullptr);
-        }
-        if (!backend) {
-            backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
-        }
-        std::fprintf(stderr, "voc_hg2_model: init_backend device=%s, gpu_idx=%d, backend=%s\n",
-                device.c_str(), gpu_idx, backend ? ggml_backend_name(backend) : "null");
-    } else {
-        backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
-    }
+    backend = omni_init_t2w_backend(device);
+    std::fprintf(stderr, "voc_hg2_model: init_backend device=%s, backend=%s\n",
+            device.c_str(), backend ? ggml_backend_name(backend) : "null");
     if (!backend) {
         LOG_ERROR( "voc_hg2_model_init_from_gguf: failed to init backend\n");
         voc_hg2_model_free();
         return false;
     }
-    omni_try_enable_cuda_batched_add(backend);
 
     if (!hg_backend_is_device(backend) && num_threads > 1) {
         ggml_backend_cpu_set_n_threads(backend, num_threads);
@@ -7184,6 +7146,42 @@ bool voc_hg2_model::voc_hg2_model_init_from_gguf(const std::string & gguf_path_i
     }
 
     weights_owner = loader;
+
+    // Preflight the full representative HiFiGAN2 forward graph against the selected
+    // accelerator (direct graph_compute has no scheduler CPU fallback).
+    if (device != "cpu" && hg_backend_is_device(backend)) {
+        ggml_init_params probe_params{};
+        probe_params.mem_size   = 64ull * 1024ull * 1024ull;
+        probe_params.mem_buffer = nullptr;
+        probe_params.no_alloc   = true;
+        ggml_context * probe_ctx = ggml_init(probe_params);
+        bool ops_ok = false;
+        if (probe_ctx) {
+            ggml_tensor * speech_upload = ggml_new_tensor_3d(probe_ctx, GGML_TYPE_F32, 4, 80, 1);
+            ggml_tensor * speech_feat   = ggml_cont(probe_ctx, ggml_permute(probe_ctx, speech_upload, 1, 0, 2, 3));
+            // Use non-zero Tc (< Ts = 4 * 480) so hg_hift_cache_overwrite_prefix also preflights ggml_concat.
+            ggml_tensor * cache_source  = ggml_new_tensor_3d(probe_ctx, GGML_TYPE_F32, 480, 1, 1);
+            ggml_tensor * wave_t_b      = nullptr;
+            ggml_tensor * source_t1_b   = nullptr;
+            ggml_cgraph * probe_gf      = ggml_new_graph_custom(probe_ctx, GGML_DEFAULT_GRAPH_SIZE * 64, false);
+            voc_hg2_runner probe_runner;
+            probe_runner.model = this;
+            if (probe_runner.voc_hg2_runner_build_graph(
+                    probe_ctx, probe_gf, speech_feat, cache_source, &wave_t_b, &source_t1_b)) {
+                ops_ok = omni_graph_device_supports_all_ops(
+                    ggml_backend_get_device(backend), probe_gf, "voc_hg2_model");
+            }
+            ggml_free(probe_ctx);
+        }
+        // Invalid/missing device requests already failed above. If the chosen
+        // accelerator is valid but lacks vocoder ops, fall back to CPU vocoder.
+        if (!ops_ok) {
+            std::fprintf(stderr, "voc_hg2_model: device %s lacks required vocoder ops; falling back to CPU vocoder\n",
+                         ggml_backend_name(backend));
+            return voc_hg2_model_init_from_gguf(gguf_path_in, "cpu", num_threads_in);
+        }
+    }
+
     ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(backend);
     galloc                          = ggml_gallocr_new(buft);
     if (!galloc) {
@@ -7716,28 +7714,6 @@ ggml_tensor * flowExtraModelLoaderGGUF::get_tensor(const std::string & name) con
 }  // namespace omni
 namespace omni {
 namespace flow {
-namespace {
-ggml_backend_t flow_loader_init_backend_cpu(std::string & backend_name_out) {
-    ggml_backend_t backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
-    if (backend) {
-        backend_name_out = ggml_backend_name(backend);
-    }
-    return backend;
-}
-ggml_backend_t flow_loader_init_backend_gpu_first(std::string & backend_name_out) {
-    ggml_backend_t backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nullptr);
-    if (!backend) {
-        backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU, nullptr);
-    }
-    if (!backend) {
-        backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
-    }
-    if (backend) {
-        backend_name_out = ggml_backend_name(backend);
-    }
-    return backend;
-}
-}  // namespace
 flowGGUFModelLoader::flowGGUFModelLoader() = default;
 flowGGUFModelLoader::~flowGGUFModelLoader() {
     reset();
@@ -7761,33 +7737,9 @@ bool flowGGUFModelLoader::init_backend(const std::string & device) {
     if (backend_) {
         return true;
     }
-    // Support "gpu", "gpu:0", "gpu:1", "cuda", "cuda:0", etc.
-    if (device.find("gpu") == 0 || device.find("cuda") == 0 || device == "auto") {
-        int gpu_idx = 0;
-        // Parse "gpu:N" or "cuda:N" format
-        auto colon_pos = device.find(':');
-        if (colon_pos != std::string::npos && colon_pos + 1 < device.size()) {
-            try {
-                gpu_idx = std::stoi(device.substr(colon_pos + 1));
-            } catch (...) {
-                gpu_idx = 0;
-            }
-        }
-#ifdef GGML_USE_CUDA
-        backend_ = ggml_backend_cuda_init(gpu_idx);
-#endif
-        if (!backend_) {
-            backend_ = flow_loader_init_backend_gpu_first(backend_name_);
-        }
-        if (backend_) {
-            backend_name_ = ggml_backend_name(backend_);
-            omni_try_enable_cuda_batched_add(backend_);
-        }
-        std::fprintf(stderr, "flowGGUFModelLoader: init_backend device=%s, gpu_idx=%d, backend=%s\n",
-                device.c_str(), gpu_idx, backend_name_.c_str());
-    } else {
-        backend_ = flow_loader_init_backend_cpu(backend_name_);
-    }
+    backend_ = omni_init_t2w_backend(device, &backend_name_);
+    std::fprintf(stderr, "flowGGUFModelLoader: init_backend device=%s, backend=%s\n",
+            device.c_str(), backend_ ? backend_name_.c_str() : "null");
     if (!backend_) {
         LOG_ERROR( "flowGGUFModelLoader: failed to init backend\n");
         return false;
@@ -7895,14 +7847,10 @@ void backend_tensor_set(ggml_backend_t backend,
                                       ggml_tensor *  tensor,
                                       const void *   data,
                                       size_t         size_bytes) {
-    if (!backend || !tensor || !data) {
+    if (!backend || !tensor || !data || size_bytes == 0) {
         return;
     }
-    if (runner_backend_is_device(backend)) {
-        ggml_backend_tensor_set_async(backend, tensor, data, 0, size_bytes);
-    } else {
-        ggml_backend_tensor_set(tensor, data, 0, size_bytes);
-    }
+    ggml_backend_tensor_set(tensor, data, 0, size_bytes);
 }
 bool runner_read_tensor_bytes(ggml_backend_t backend, ggml_tensor * t, std::vector<uint8_t> & out) {
     out.clear();
@@ -8463,6 +8411,7 @@ bool flowGGUFModelRunner::o5_setup_cache(const int32_t * tokens, int64_t count, 
     if (!tokens || !mel_btc || !spk || count <= 3 || frames != (count - 3) * 2 || steps < 1 || steps > 16) {
         return false;
     }
+    prompt_cache_gguf_path_.clear();
     o5_ = std::make_unique<O5Session>();
     o5_->steps = steps;
     o5_->temperature = temperature;
@@ -8606,8 +8555,10 @@ bool flowGGUFModelRunner::o5_init_cache(const flowStreamCacheHost & cache, const
         return false;
     }
     flow_mem_mark("o5: after first restore");
-    o5_->base.cache.release();
-    flow_mem_mark("o5: base.cache released");
+    if (!prompt_cache_gguf_path_.empty()) {
+        o5_->base.cache.release();
+        flow_mem_mark("o5: base.cache released");
+    }
     return true;
 }
 
@@ -8970,6 +8921,7 @@ flowGGUFModelRunner::~flowGGUFModelRunner() {
 }
 void flowGGUFModelRunner::reset() {
     if (loader_.backend()) { ggml_backend_synchronize(loader_.backend()); }
+    prompt_cache_gguf_path_.clear();
     o5_.reset();
     if (sess_) {
         sess_->clear();
@@ -9004,6 +8956,7 @@ void flowGGUFModelRunner::set_num_threads(int n_threads) {
 }
 void flowGGUFModelRunner::reset_stream() {
     if (loader_.backend()) { ggml_backend_synchronize(loader_.backend()); }
+    prompt_cache_gguf_path_.clear();
     o5_.reset();
     if (sess_) {
         sess_->clear();
@@ -10111,7 +10064,7 @@ bool Token2Mel::load_model(const std::string & encoder_gguf,
     }
     runner_.set_num_threads(threads);
     if (!runner_.load_from_gguf(encoder_gguf, flow_matching_gguf, flow_extra_gguf, device)) {
-        if (device != "cpu") {
+        if (omni_t2w_device_allows_cpu_fallback(device)) {
             LOG_ERROR( "Token2Mel.load_model: load_from_gguf(%s) failed, fallback to cpu\n", device.c_str());
             if (!runner_.load_from_gguf(encoder_gguf, flow_matching_gguf, flow_extra_gguf, "cpu")) {
                 LOG_ERROR( "Token2Mel.load_model: fallback cpu failed\n");
@@ -10366,11 +10319,12 @@ bool Token2Mel::start_stream_with_prompt_cache_gguf(const std::string & prompt_c
         return true;
     }
 
+    runner_.set_prompt_cache_gguf_path(prompt_cache_gguf_path);
     if (!runner_.init_from_host_caches(cache_host, spk_bc.data(), B, config_)) {
+        runner_.set_prompt_cache_gguf_path("");
         LOG_ERROR( "Token2Mel.start_stream_with_prompt_cache_gguf: runner.init_from_host_caches failed\n");
         return false;
     }
-    runner_.set_prompt_cache_gguf_path(prompt_cache_gguf_path);
     cache_host.release();
     flow_mem_mark("after init_from_host_caches+release");
 

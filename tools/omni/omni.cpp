@@ -6725,8 +6725,12 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
                         vocoder_gguf, device_token2mel, device_vocoder, ctx_omni->t2w_config,
                         coreml_model_path, trt_vocoder_engine);
             }
-            // Fallback to CPU
-            if (!init_ok) {
+            // Fallback to CPU only for default/auto device specifiers (not invalid or out-of-range explicit indices)
+            const bool allow_cpu_retry =
+                (device_token2mel == "cpu" || omni_t2w_device_allows_cpu_fallback(device_token2mel)) &&
+                (device_vocoder   == "cpu" || omni_t2w_device_allows_cpu_fallback(device_vocoder)) &&
+                (device_token2mel != "cpu" || device_vocoder != "cpu");
+            if (!init_ok && allow_cpu_retry) {
                 LOG_WRN("Token2Wav: initialization failed; retrying on CPU with cache=%s, steps=%d\n",
                         prompt_cache_gguf.c_str(), ctx_omni->t2w_config.n_timesteps);
                 ctx_omni->token2wav_session.reset();
@@ -6734,6 +6738,11 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
                 init_ok = ctx_omni->token2wav_session->init_from_prompt_cache_gguf(
                         encoder_gguf, flow_matching_gguf, flow_extra_gguf, prompt_cache_gguf,
                         vocoder_gguf, "cpu", "cpu", ctx_omni->t2w_config);
+                if (!init_ok && use_prompt_bundle && !strict_cache && token2wav_dir.empty()) {
+                    init_ok = ctx_omni->token2wav_session->init_from_prompt_bundle(
+                            encoder_gguf, flow_matching_gguf, flow_extra_gguf, prompt_bundle_dir,
+                            vocoder_gguf, "cpu", "cpu", ctx_omni->t2w_config);
+                }
             }
             
             if (init_ok) {

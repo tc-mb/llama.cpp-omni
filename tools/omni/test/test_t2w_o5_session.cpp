@@ -358,6 +358,8 @@ void check_estimator_suffix(const Token2WavSession::Snapshot & before, const Tok
 
 // Exercise the deployment crop and the reference crop with the same prompt.
 void check_prompt_turns(const std::string & models, const std::string & prompt, const std::string & device, int steps) {
+    omni::vocoder::CausalHiFTModel vocoder;
+    require(!vocoder.load(models + "/causal_hift.gguf", "gpu:0junk"), "Vocoder accepted a partial device index");
     auto config = T2WConfig::deployment_defaults(T2WVersion::O5);
     require(config.preserve_o5_prompt, "O5 deployment must preserve the voice prompt");
     config.n_timesteps = steps;
