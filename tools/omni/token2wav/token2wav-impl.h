@@ -8,6 +8,7 @@
 #include "ggml.h"
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <string>
 #include <unordered_map>
@@ -1746,6 +1747,32 @@ struct O5FlowSnapshot {
     int revision = 1;
     bool finalized = false;
 };
+// O5 turn-start flow cache (the four device caches filled from the voice prompt
+// template) kept once per shared t2w_weights set. begin_turn copies these device
+// tensors into the session caches (device-to-device) instead of streaming the
+// ~1.1 GB host template into every session every turn.
+// Shapes and device come from the first session that starts from this template;
+// later sessions whose shapes/device do not match fall back to the host restore.
+struct O5SharedFlowBase {
+    const flowStreamCacheHost * source = nullptr;
+    std::mutex mtx;
+    ggml_backend_buffer_type_t buft = nullptr;
+    ggml_context * ctx = nullptr;
+    ggml_backend_buffer_t buffer = nullptr;
+    // conf_cnn, conf_att, est_cnn, est_att (same order as O5Session).
+    ggml_tensor * tensors[4] = {nullptr, nullptr, nullptr, nullptr};
+    O5SharedFlowBase() = default;
+    O5SharedFlowBase(const O5SharedFlowBase &) = delete;
+    O5SharedFlowBase & operator=(const O5SharedFlowBase &) = delete;
+    ~O5SharedFlowBase() {
+        if (buffer) {
+            ggml_backend_buffer_free(buffer);
+        }
+        if (ctx) {
+            ggml_free(ctx);
+        }
+    }
+};
 struct O5FlowGraph;  // token2wav-impl.cpp
 class flowGGUFModelRunner {
   public:
@@ -1770,6 +1797,8 @@ class flowGGUFModelRunner {
     void set_export_caches_to_host(bool enable) { export_caches_to_host_ = enable; }
     bool set_version(T2WVersion version, bool preserve_o5_prompt = false);
     void set_cuda_graphs(bool enabled) { cuda_graphs_enabled_ = enabled; }
+    // Shared O5 device turn-start cache; null keeps the per-session host restore.
+    void set_o5_shared_flow_base(std::shared_ptr<O5SharedFlowBase> base) { o5_shared_base_ = std::move(base); }
     void set_reference_noise(std::vector<float> bct) { reference_noise_ = std::move(bct); }
     void set_prompt_cache_gguf_path(std::string path) { prompt_cache_gguf_path_ = std::move(path); }
     bool snapshot(O5FlowSnapshot & out) const;
@@ -1854,6 +1883,9 @@ class flowGGUFModelRunner {
     bool cuda_graphs_enabled_ = true;
     std::vector<float> reference_noise_;
     std::unique_ptr<O5Session> o5_;
+    std::shared_ptr<O5SharedFlowBase> o5_shared_base_;
+    bool o5_attach_shared_base(const flowStreamCacheHost & cache);
+    bool o5_reset_from_device_base();
     std::string prompt_cache_gguf_path_;
     struct streamSession;
     struct streamSessionEncOnly;
@@ -2494,6 +2526,8 @@ struct t2w_weights {
     std::vector<float>  prompt_spk_bc;
     int                 prompt_n_timesteps = 0;
     float               prompt_temperature = 1.0f;
+    // O5 turn-start device caches (filled by the first session from prompt_cache).
+    std::shared_ptr<O5SharedFlowBase> o5_flow_base;
 
     // Load config and size snapshot, for the "loaded once" checks.
     std::string encoder_path, flow_matching_path, flow_extra_path, vocoder_path;
