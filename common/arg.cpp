@@ -4270,6 +4270,17 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
 
+    add_opt(common_arg(
+        {"--tts-ctx-size"}, "N",
+        string_format("MiniCPM-o 5.5: TTS context size, separate from -c (default: %d, 0 = the TTS model's trained context)", params.tts_n_ctx),
+        [](common_params & params, int value) {
+            if (value < 0) {
+                throw std::invalid_argument("invalid --tts-ctx-size: must be >= 0");
+            }
+            params.tts_n_ctx = value;
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_TTS_CTX_SIZE"));
+
     return ctx_arg;
 }
 

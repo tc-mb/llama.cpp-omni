@@ -6325,7 +6325,9 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
         
         llama_context_params tts_ctx_params = common_context_params_to_llama(*params);
         if (ctx_omni->version == omni::OmniVersion::O5) {
-            tts_ctx_params.n_ctx = (uint32_t) llama_model_n_ctx_train(tts_model);
+            tts_ctx_params.n_ctx = params->tts_n_ctx > 0
+                ? (uint32_t) params->tts_n_ctx
+                : (uint32_t) llama_model_n_ctx_train(tts_model);
         } else {
             tts_ctx_params.n_ctx = params->n_ctx;
         }
