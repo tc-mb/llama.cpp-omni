@@ -18,6 +18,12 @@ static double now_seconds() {
     ).count();
 }
 
+static int64_t now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()
+    ).count();
+}
+
 std::string SessionManager::generate_uuid() {
     static std::random_device rd;
     static std::mt19937_64 gen(rd());
@@ -40,10 +46,15 @@ std::string SessionManager::allocate() {
         return ""; // fail-fast: only one active session; no new sessions while shutting down
     }
 
-    auto session = std::make_unique<OmniSession>();
+    auto session = std::make_shared<OmniSession>();
     session->session_id = generate_uuid();
     session->state = SessionState::UNINITIALIZED;
     session->created_at = now_seconds();
+    // Heartbeats start at allocation; a zero last_progress_ns would make /live
+    // report a brand-new session as stalled before its first frame finishes.
+    const int64_t t_create_ns = now_ns();
+    session->last_input_ns.store(t_create_ns, std::memory_order_relaxed);
+    session->last_progress_ns.store(t_create_ns, std::memory_order_relaxed);
 
     std::string id = session->session_id;
     active_ = std::move(session);
@@ -75,6 +86,14 @@ OmniSession * SessionManager::get(const std::string & session_id) {
     return active_.get();
 }
 
+std::shared_ptr<OmniSession> SessionManager::get_shared(const std::string & session_id) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (!active_ || active_->session_id != session_id) {
+        return nullptr;
+    }
+    return active_;
+}
+
 void SessionManager::set_close_callback(const std::string & session_id, std::function<void()> cb) {
     std::lock_guard<std::mutex> lock(mtx_);
 
@@ -100,7 +119,7 @@ void SessionManager::request_transport_close(const std::string & session_id) {
 }
 
 void SessionManager::close(const std::string & session_id) {
-    std::unique_ptr<OmniSession> to_free;
+    std::shared_ptr<OmniSession> to_free;
     {
         std::lock_guard<std::mutex> lock(mtx_);
 
@@ -129,7 +148,7 @@ void SessionManager::close(const std::string & session_id) {
 }
 
 void SessionManager::on_disconnect() {
-    std::unique_ptr<OmniSession> to_free;
+    std::shared_ptr<OmniSession> to_free;
     {
         std::lock_guard<std::mutex> lock(mtx_);
 
@@ -206,8 +225,22 @@ bool SessionManager::has_active() const {
     return active_ && active_->state == SessionState::ACTIVE;
 }
 
+std::vector<SessionManager::SessionLiveness> SessionManager::liveness_snapshot() const {
+    std::vector<SessionLiveness> out;
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (active_) {
+        out.push_back(SessionLiveness{
+            active_->session_id,
+            active_->state,
+            active_->last_input_ns.load(std::memory_order_relaxed),
+            active_->last_progress_ns.load(std::memory_order_relaxed),
+        });
+    }
+    return out;
+}
+
 void SessionManager::shutdown() {
-    std::unique_ptr<OmniSession> to_free;
+    std::shared_ptr<OmniSession> to_free;
     {
         std::lock_guard<std::mutex> lock(mtx_);
         to_free = std::move(active_);
