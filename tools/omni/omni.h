@@ -374,6 +374,25 @@ inline std::string omni_resolve_vision_coreml(const std::string & dir) {
     return dir + "/coreml_minicpmo45_vit_all_f16.mlmodelc";
 }
 
+struct common_params;
+
+// Model weights loaded once per process and referenced through shared_ptr by
+// every omni_context that uses them. Currently holds the LLM; encoder, TTS and
+// Token2Wav weights move in here in later steps. The last reference releases
+// the weights.
+struct omni_models {
+    // LLM weights; the deleter calls llama_free_model.
+    std::shared_ptr<llama_model> llm;
+
+    // Model version resolved when the LLM was loaded (qwen35* = O5, else O45).
+    omni::OmniVersion version = omni::OmniVersion::O45;
+
+    std::string llm_path;
+    int      llm_n_gpu_layers = -1;
+    uint64_t llm_size_bytes  = 0;
+    uint64_t llm_n_params    = 0;
+};
+
 struct omni_context {
     omni::OmniVersion version = omni::OmniVersion::O45;
 
@@ -389,7 +408,15 @@ struct omni_context {
 
 
 
+    // owns_model: weights are held through shared_models (true) or borrowed
+    // from the caller (false). owns_ctx_llama: ctx_llama is created by this
+    // context (true) or borrowed (false). Split so shared weights with a
+    // per-context llama_context work.
     bool owns_model = true;
+    bool owns_ctx_llama = true;
+
+    // Shared model collection when owns_model is true; empty when borrowed.
+    std::shared_ptr<omni_models> shared_models;
 
 
 
@@ -907,6 +934,28 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
                                 omni::OmniVersion version_request,
                                 bool fc_mode,
                                 const std::string & token2wav_dir, int token2wav_steps = 0);
+
+// Load the LLM weights once and wrap them in a shared model collection. The
+// returned models can back multiple contexts; each context creates its own
+// llama_context. No deduplication: call once per configuration.
+std::shared_ptr<omni_models> omni_models_load(struct common_params * params,
+                                              bool load_tts = false,
+                                              int tts_gpu_layers = -1,
+                                              const std::string & tts_bin_dir = "",
+                                              const std::string & token2wav_device = "gpu:0",
+                                              omni::OmniVersion version_request = omni::OmniVersion::Auto);
+
+// Create a context from shared models: new llama_context, sampler and the rest
+// of the per-user state; the weights are not loaded again. Returns nullptr if
+// models is empty or not loaded. A failure rolls back only this context.
+struct omni_context * omni_init_from_models(std::shared_ptr<omni_models> models,
+                                            struct common_params * params, int media_type, bool use_tts,
+                                            std::string tts_bin_dir,
+                                            int tts_gpu_layers = -1,
+                                            const std::string & token2wav_device = "gpu:0",
+                                            bool duplex_mode = false,
+                                            const std::string & base_output_dir = "./tools/omni/output",
+                                            bool fc_mode = false);
 
 // Request the existing cooperative break and wake the TTS/T2W workers.
 void omni_abort_audio(struct omni_context * ctx_omni);
