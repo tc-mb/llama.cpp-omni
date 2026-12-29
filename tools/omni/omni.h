@@ -375,11 +375,13 @@ inline std::string omni_resolve_vision_coreml(const std::string & dir) {
 }
 
 struct common_params;
+struct vision_weights;
+struct audition_weights;
 
 // Model weights loaded once per process and referenced through shared_ptr by
-// every omni_context that uses them. Currently holds the LLM; encoder, TTS and
-// Token2Wav weights move in here in later steps. The last reference releases
-// the weights.
+// every omni_context that uses them. Currently holds the LLM and the vision /
+// audio encoder weights; TTS and Token2Wav weights move in here in later steps.
+// The last reference releases the weights.
 struct omni_models {
     // LLM weights; the deleter calls llama_free_model.
     std::shared_ptr<llama_model> llm;
@@ -391,6 +393,16 @@ struct omni_models {
     int      llm_n_gpu_layers = -1;
     uint64_t llm_size_bytes  = 0;
     uint64_t llm_n_params    = 0;
+
+    // Encoder weights: VPM/APM loaded once; user contexts borrow the tensors
+    // via *_init_from_weights. A missing or failing APM makes omni_models_load
+    // fail (omni needs APM); a VPM failure does not block (video sessions run
+    // with ctx_vision = null and warn). If a user's params path differs from
+    // the recorded one, that user loads its own copy of the weights.
+    std::shared_ptr<vision_weights>   vpm;
+    std::shared_ptr<audition_weights> apm;
+    std::string vpm_path;
+    std::string apm_path;
 };
 
 struct omni_context {
