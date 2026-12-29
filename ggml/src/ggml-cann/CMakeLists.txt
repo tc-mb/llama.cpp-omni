@@ -15,6 +15,8 @@ function(detect_ascend_soc_type SOC_VERSION)
     if("${npu_info}" STREQUAL "" OR ${npu_result})
         message(FATAL_ERROR "Auto-detech ascend soc type failed, please specify manually or check ascend device working normally.")
     endif()
+    # Some drivers already include the Ascend prefix (e.g. Ascend910).
+    string(REGEX REPLACE "^[Aa]scend" "" npu_info "${npu_info}")
     set(${SOC_VERSION} "Ascend${npu_info}" PARENT_SCOPE)
 endfunction()
 
@@ -27,7 +29,12 @@ endif()
 string(TOLOWER ${SOC_TYPE} SOC_VERSION) # SOC_VERSION need lower
 
 # Construct Soc specify compile option: ASCEND_#Soc_Major_SN. Such as ASCEND_910B, ASCEND_310P.
-string(REGEX MATCH "[0-9]+[a-zA-Z]" SOC_TYPE_MAJOR_SN "${SOC_VERSION}")
+# npu-smi can report only 910; do not infer an A3 from that generic name.
+# An explicit Ascend910_93xx from aclrtGetSocName selects the A3 family.
+string(REGEX MATCH "910_93|[0-9]+[a-z]?" SOC_TYPE_MAJOR_SN "${SOC_VERSION}")
+if(SOC_VERSION MATCHES "^(ascend)?950pr_95[0-9][0-9]$")
+    set(SOC_TYPE_MAJOR_SN "950pr")
+endif()
 set(SOC_TYPE_COMPILE_OPTION "ASCEND_${SOC_TYPE_MAJOR_SN}")
 string(TOUPPER ${SOC_TYPE_COMPILE_OPTION} SOC_TYPE_COMPILE_OPTION)
 message(STATUS "CANN: SOC_VERSION =  ${SOC_VERSION}")

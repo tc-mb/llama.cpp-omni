@@ -1462,9 +1462,16 @@ struct test_case {
         if (fused_nodes_to_verify.size() == 0 && run_whole_graph()) {
             fused_nodes_to_verify.push_back(out);
         }
+        // A second execution must see the original inputs, even if the first result was correct.
+        std::array<ggml_tensor *, GGML_MAX_SRC> inputs;
+        std::copy_n(out->src, inputs.size(), inputs.begin());
         const bool cmp_ok = ggml_backend_compare_graph_backend(backend1, backend2, gf, callback, &ud,
                                                                run_whole_graph() ? fused_nodes_to_verify.data() : nullptr,
                                                                fused_nodes_to_verify.size());
+        if (!std::equal(inputs.begin(), inputs.end(), out->src)) {
+            printf("[%s] backend changed graph inputs ", ggml_op_desc(out));
+            ud.ok = false;
+        }
 
         ggml_backend_buffer_free(buf);
 
@@ -8067,7 +8074,10 @@ struct test_generic_op : public test_case {
         }
 
         ggml_tensor * out;
-        if (inplace && source_count > 0) {
+        if (op == GGML_OP_SET_ROWS && source_count == 3) {
+            // SET_ROWS aliases the existing cache, including the untouched rows.
+            out = ggml_set_rows(ctx, source_tensors[2], source_tensors[0], source_tensors[1]);
+        } else if (inplace && source_count > 0) {
             out = ggml_view_tensor(ctx, source_tensors[0]);
         } else {
             out = ggml_new_tensor_4d(ctx, type, ne[0], ne[1], ne[2], ne[3]);
@@ -8113,6 +8123,14 @@ struct test_generic_op : public test_case {
     void initialize_tensors(ggml_context * ctx) override {
         ggml_tensor * out = ggml_get_tensor(ctx, "out");
 
+        // This initializer visits only the op inputs. Reused sentinel storage can
+        // contain arbitrary quantized bytes (including NaNs when read as F32).
+        std::array<float, sentinel_size> guard;
+        guard.fill(1.25f);
+        for (ggml_tensor * sentinel : sentinels) {
+            ggml_backend_tensor_set(sentinel, guard.data(), 0, ggml_nbytes(sentinel));
+        }
+
         std::random_device rd;
         std::default_random_engine rng(rd());
 
@@ -8121,6 +8139,12 @@ struct test_generic_op : public test_case {
             if (!t) {
                 break;
             }
+            if (ggml_is_empty(t)) {
+                continue;
+            }
+            // Strided inputs are views of dedicated backing tensors. A flat write
+            // of nelements(t) would leave later rows (including row IDs) unset.
+            ggml_tensor * storage = t->view_src ? t->view_src : t;
 
             // FLASH_ATTN_EXT: src[3] is the KQ mask
             if (op == GGML_OP_FLASH_ATTN_EXT && i == 3) {
@@ -8129,15 +8153,15 @@ struct test_generic_op : public test_case {
             }
 
             if (t->type == GGML_TYPE_I32 || t->type == GGML_TYPE_I64) {
-                if (op == GGML_OP_GET_ROWS || op == GGML_OP_GET_ROWS_BACK) {
-                    const int64_t num_rows = sources[0].ne[1];
-                    const int64_t nels = ggml_nelements(t);
+                if (i == 1 && (op == GGML_OP_GET_ROWS || op == GGML_OP_GET_ROWS_BACK)) {
+                    const int64_t num_rows = op == GGML_OP_GET_ROWS ? sources[0].ne[1] : ne[1];
+                    const int64_t nels = ggml_nelements(storage);
                     std::vector<int32_t> data(nels);
                     std::uniform_int_distribution<int32_t> dist(0, num_rows - 1);
                     for (int64_t i = 0; i < nels; i++) {
                         data[i] = dist(rng);
                     }
-                    ggml_backend_tensor_set(t, data.data(), 0, nels * sizeof(int32_t));
+                    ggml_backend_tensor_set(storage, data.data(), 0, nels * sizeof(int32_t));
                 } else if (op == GGML_OP_SET_ROWS) {
                     init_set_rows_row_ids(t, ne[1]);
                 } else if (op == GGML_OP_ROPE) {
@@ -8169,10 +8193,10 @@ struct test_generic_op : public test_case {
                         ggml_backend_tensor_set(t, data.data(), r * t->nb[1], t->ne[0] * sizeof(int32_t));
                     }
                 } else {
-                    init_tensor_uniform(t);
+                    init_tensor_uniform(storage);
                 }
             } else {
-                init_tensor_uniform(t);
+                init_tensor_uniform(storage);
             }
         }
     }
@@ -8625,6 +8649,9 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     std::default_random_engine rng(0);
 
     // unary ops
+    // Short oscillator window with nine harmonics, including a padded in-place view.
+    test_cases.emplace_back(new test_unary(GGML_UNARY_OP_FLOOR, GGML_TYPE_F32, { 13, 9, 1, 1 }, 0));
+    test_cases.emplace_back(new test_unary(GGML_UNARY_OP_FLOOR, GGML_TYPE_F32, { 13, 9, 1, 1 }, 7));
     for (ggml_type type : {GGML_TYPE_F16, GGML_TYPE_F32}) {
         test_cases.emplace_back(new test_unary(GGML_UNARY_OP_NEG, type, { 7, 5, 3, 5 }, 5));
         test_cases.emplace_back(new test_unary(GGML_UNARY_OP_NEG, type, { 7, 5, 3, 5 }, 7));
@@ -8723,6 +8750,16 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     }
 
     test_cases.emplace_back(new test_get_rows(GGML_TYPE_F32, 1, 8, 2, 1, 1, false));
+    // Top-8 indices are a view of the full 256-expert argsort for each token.
+    test_cases.emplace_back(new test_generic_op(GGML_OP_GET_ROWS, GGML_TYPE_F32, {1, 8, 32, 1}, {}, {
+        {GGML_TYPE_F32, {1, 256, 32, 1}, {}},
+        {GGML_TYPE_I32, {8, 32, 1, 1}, {4, 1024, 32768, 32768}},
+    }, "strided_top_k"));
+    test_cases.emplace_back(new test_generic_op(GGML_OP_SET_ROWS, GGML_TYPE_F16, {512, 64, 1, 1}, {}, {
+        {GGML_TYPE_F32, {512, 3, 1, 1}, {}},
+        {GGML_TYPE_I64, {3, 1, 1, 1}, {}},
+        {GGML_TYPE_F16, {512, 64, 1, 1}, {}},
+    }, "partial_kv_update"));
     for (ggml_type type : all_types) {
         for (int b : {1, 7}) {
             for (bool v : {false, true}) {
@@ -8776,6 +8813,17 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
                 test_cases.emplace_back(new test_rope_set_rows(type, GGML_TYPE_I64, { 128, 32, ne2, 3 }, mode));
             }
         }
+    }
+
+    for (ggml_op_pool pool_type : {GGML_OP_POOL_AVG, GGML_OP_POOL_MAX}) {
+        for (int k0 : {3, 5}) {
+            for (int s0 : {1, 2, 5}) {
+                for (int p0 : {0, 1}) {
+                    test_cases.emplace_back(new test_pool1d(pool_type, GGML_TYPE_F32, {50, 16, 2, 1}, k0, s0, p0));
+                }
+            }
+        }
+        test_cases.emplace_back(new test_pool1d(pool_type, GGML_TYPE_F32, {50, 2048, 1, 1}, 5, 5, 0));
     }
 
     for (ggml_type type_input : {GGML_TYPE_F32}) {
@@ -8837,6 +8885,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_im2col_matmul(65, 1, 1, true, true));
 
     // im2col 1D
+    test_cases.emplace_back(new test_im2col(GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_F32, {16, 80, 1, 1},
+                                            {4, 80, 512, 1}, 1, 0, 0, 0, 1, 0, false));
+    test_cases.emplace_back(new test_im2col(GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_F32, {37, 39, 1, 1},
+                                            {7, 39, 11, 1}, 2, 0, 5, 0, 3, 0, false));
     // Channel and kernel rows spanning one full threadgroup and a partial group.
     for (ggml_type dst : {GGML_TYPE_F32, GGML_TYPE_F16}) {
         test_cases.emplace_back(new test_im2col(GGML_TYPE_F32, dst, dst, {37, 39, 2, 1},
@@ -9347,6 +9399,8 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_bin_bcast(ggml_add, GGML_TYPE_F32, {16, 5, 4, 3}, {1, 1, 1, 1}, 16));
 
     test_cases.emplace_back(new test_scale());
+    test_cases.emplace_back(new test_scale(GGML_TYPE_F32, {1, 256, 1, 1}, 1.0f,  0.25f));
+    test_cases.emplace_back(new test_scale(GGML_TYPE_F32, {1,  64, 1, 1}, 1.0f, -0.25f, true));
     test_cases.emplace_back(new test_scale(GGML_TYPE_F32, {10, 10, 10, 10}, 2.0f, 1.0f));
     test_cases.emplace_back(new test_scale(GGML_TYPE_F32, {10, 10, 10, 10}, 2.0f, 1.0f, true)); // inplace test
     test_cases.emplace_back(new test_scale(GGML_TYPE_F32, {100, 10, 10, 10}, 2.0f, 1.0f));
@@ -10832,6 +10886,92 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_from_file(const c
     return test_cases;
 }
 
+static bool op_filter_matches_tensor_get(const char * op_names_filter) {
+    if (op_names_filter == nullptr) {
+        return true;
+    }
+    std::istringstream iss(op_names_filter);
+    std::string token;
+    while (std::getline(iss, token, ',')) {
+        if (token == "GET_ROWS" || token == "TENSOR_GET") {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool test_partial_quant_tensor_get(ggml_backend_t backend) {
+    ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(backend);
+    const int64_t ne0 = 128;
+    const int64_t ne1 = 7;
+
+    std::vector<float> src_f32((size_t) (ne0 * ne1));
+    for (size_t i = 0; i < src_f32.size(); ++i) {
+        src_f32[i] = std::sin(0.13f * (float) i + 0.7f) * (1.0f + 0.25f * (float) ((i / (size_t) ne0) % 5));
+    }
+
+    for (ggml_type type : { GGML_TYPE_Q4_0, GGML_TYPE_Q8_0 }) {
+        struct ggml_init_params params = {
+            /* .mem_size   = */ ggml_tensor_overhead() * 4,
+            /* .mem_buffer = */ nullptr,
+            /* .no_alloc   = */ true,
+        };
+        ggml_context * ctx = ggml_init(params);
+        GGML_ASSERT(ctx != nullptr);
+
+        ggml_tensor * t = ggml_new_tensor_2d(ctx, type, ne0, ne1);
+        const size_t row_bytes   = ggml_row_size(type, ne0);
+        const size_t block_bytes = ggml_type_size(type);
+        const size_t total_bytes = ggml_nbytes(t);
+        ggml_tensor * v = ggml_view_2d(ctx, t, ne0, ne1 - 2, row_bytes, 2 * row_bytes);
+
+        ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx, buft);
+        if (!buf) {
+            ggml_free(ctx);
+            continue;
+        }
+
+        std::vector<uint8_t> ref(total_bytes);
+        ggml_quantize_chunk(type, src_f32.data(), ref.data(), 0, ne1, ne0, nullptr);
+        ggml_backend_tensor_set(t, ref.data(), 0, total_bytes);
+
+        auto verify_slice = [&](const char * label, const ggml_tensor * target, size_t target_offs, size_t ref_offs, size_t sz) -> bool {
+            std::vector<uint8_t> out(sz + 16, 0xA5);
+            ggml_backend_tensor_get(target, out.data() + 8, target_offs, sz);
+            for (size_t k = 0; k < 8; ++k) {
+                if (out[k] != 0xA5 || out[8 + sz + k] != 0xA5) {
+                    fprintf(stderr, "  partial %s tensor_get (%s): guard byte corrupted on %s\n",
+                            ggml_type_name(type), label, ggml_backend_name(backend));
+                    return false;
+                }
+            }
+            if (sz > 0 && memcmp(out.data() + 8, ref.data() + ref_offs, sz) != 0) {
+                fprintf(stderr, "  partial %s tensor_get (%s): data mismatch on %s\n",
+                        ggml_type_name(type), label, ggml_backend_name(backend));
+                return false;
+            }
+            return true;
+        };
+
+        const bool ok =
+            verify_slice("full",      t, 0,             0,             total_bytes) &&
+            verify_slice("mid_row",   t, 3 * row_bytes, 3 * row_bytes, row_bytes) &&
+            verify_slice("last_row",  t, 6 * row_bytes, 6 * row_bytes, row_bytes) &&
+            verify_slice("unaligned", t, 5,             5,             block_bytes + 7) &&
+            verify_slice("empty",     t, row_bytes,     row_bytes,     0) &&
+            verify_slice("view_row",  v, row_bytes,     3 * row_bytes, row_bytes);
+
+        ggml_backend_buffer_free(buf);
+        ggml_free(ctx);
+        if (!ok) {
+            return false;
+        }
+    }
+
+    printf("  Partial Q4_0/Q8_0 tensor_get contract (%s): OK\n", ggml_backend_name(backend));
+    return true;
+}
+
 static bool test_backend(ggml_backend_t backend, ggml_backend_dev_t dev, test_mode mode, const char * op_names_filter, const char * params_filter,
                          printer * output_printer, const char * test_file_path, int parallel_workers) {
     auto filter_test_cases = [](std::vector<std::unique_ptr<test_case>> & test_cases, const char * params_filter) {
@@ -11274,6 +11414,10 @@ int main(int argc, char ** argv) {
                                                              total / 1024 / 1024, free / 1024 / 1024, true));
 
         bool ok = test_backend(backend, dev, mode, op_names_filter, params_filter, output_printer.get(), test_file_path, parallel_workers);
+        if (ok && mode == MODE_TEST && test_file_path == NULL && params_filter == NULL &&
+            op_filter_matches_tensor_get(op_names_filter)) {
+            ok = test_partial_quant_tensor_get(backend);
+        }
 
         if (ok) {
             n_ok++;

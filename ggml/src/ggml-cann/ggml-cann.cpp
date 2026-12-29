@@ -812,7 +812,10 @@ struct ggml_backend_cann_buffer_context {
     /**
      * @brief Destructor to free the device memory allocated for the buffer.
      */
-    ~ggml_backend_cann_buffer_context() { ACL_CHECK(aclrtFree(dev_ptr)); }
+    ~ggml_backend_cann_buffer_context() {
+        ggml_cann_set_device(device);
+        ACL_CHECK(aclrtFree(dev_ptr));
+    }
 
     /**
      * @brief Get or create a tracker for the given tensor.
@@ -923,13 +926,13 @@ static void * ggml_backend_cann_buffer_get_base(ggml_backend_buffer_t buffer) {
 static void ggml_backend_cann_transform_q4_0(ggml_tensor * tensor, const void * src, void * dst) {
     int64_t n_elems     = ggml_nelements(tensor);
     int64_t groups      = n_elems / QK4_0;
-    size_t  quant_bytes = n_elems * sizeof(uint8_t) / 2;
+    size_t  quant_bytes = (size_t) groups * (QK4_0 / 2);
 
     uint8_t *  quant_offset = (uint8_t *) dst;
     uint16_t * scale_offset = (uint16_t *) ((char *) dst + quant_bytes);
 
-    for (int i = 0; i < groups; i++) {
-        const block_q4_0 * group = (const block_q4_0 *) ((const char *) src + i * sizeof(block_q4_0));
+    for (int64_t i = 0; i < groups; i++) {
+        const block_q4_0 * group = (const block_q4_0 *) ((const char *) src + (size_t) i * sizeof(block_q4_0));
         *scale_offset            = group->d;
         scale_offset++;
 
@@ -954,36 +957,21 @@ static void ggml_backend_cann_transform_q4_0(ggml_tensor * tensor, const void * 
     }
 }
 
-/**
- * @brief Transform CANN processed data back into quantized Q4.0 format.
- *
- * This function transforms CANN processed data back into quantized Q4.0 format.
- * It reverses the transformation performed by
- * ggml_backend_cann_transform_q4_0(), converting the data back into its
- * original quantized form.
- *
- * @param tensor Pointer to the tensor information.
- * @param src Pointer to the source buffer containing transformed data.
- * @param dst Pointer to the destination buffer where the Q4.0 formatted data
- * will be stored.
- */
-static void ggml_backend_cann_transform_back_q4_0(const ggml_tensor * tensor, void * src, void * dst) {
-    int64_t n_elems     = ggml_nelements(tensor);
-    int64_t groups      = n_elems / QK4_0;
-    size_t  quant_bytes = n_elems * sizeof(uint8_t) / 2;
+static void ggml_backend_cann_transform_back_q4_0_blocks(int64_t          groups,
+                                                         void *           quant_src,
+                                                         const uint16_t * scale_src,
+                                                         void *           dst) {
+    const size_t quant_bytes = (size_t) groups * (QK4_0 / 2);
 
-    uint8_t *  quant_offset = (uint8_t *) src;
-    uint16_t * scale_offset = (uint16_t *) ((char *) src + quant_bytes);
-
-    for (; quant_offset < (uint8_t *) src + quant_bytes; quant_offset++) {
-        (*quant_offset) ^= 0x88;
+    uint8_t * quant_offset = (uint8_t *) quant_src;
+    for (size_t i = 0; i < quant_bytes; ++i) {
+        quant_offset[i] ^= 0x88;
     }
-    quant_offset = (uint8_t *) src;
 
-    for (int i = 0; i < groups; i++) {
-        block_q4_0 * group = (block_q4_0 *) ((char *) dst + i * sizeof(block_q4_0));
-        group->d           = *scale_offset;
-        scale_offset++;
+    const uint16_t * scale_offset = scale_src;
+    for (int64_t i = 0; i < groups; ++i) {
+        block_q4_0 * group = (block_q4_0 *) ((char *) dst + (size_t) i * sizeof(block_q4_0));
+        group->d           = *scale_offset++;
 
         // 0-15
         for (int j = 0; j < QK4_0 / 2; j += 2) {
@@ -1002,6 +990,26 @@ static void ggml_backend_cann_transform_back_q4_0(const ggml_tensor * tensor, vo
 }
 
 /**
+ * @brief Transform CANN processed data back into quantized Q4.0 format.
+ *
+ * This function transforms CANN processed data back into quantized Q4.0 format.
+ * It reverses the transformation performed by
+ * ggml_backend_cann_transform_q4_0(), converting the data back into its
+ * original quantized form.
+ *
+ * @param tensor Pointer to the tensor information.
+ * @param src Pointer to the source buffer containing transformed data.
+ * @param dst Pointer to the destination buffer where the Q4.0 formatted data
+ * will be stored.
+ */
+static void ggml_backend_cann_transform_back_q4_0(const ggml_tensor * tensor, void * src, void * dst) {
+    const int64_t groups      = ggml_nelements(tensor) / QK4_0;
+    const size_t  quant_bytes = (size_t) groups * (QK4_0 / 2);
+    const uint16_t * scale_src = (const uint16_t *) ((const char *) src + quant_bytes);
+    ggml_backend_cann_transform_back_q4_0_blocks(groups, src, scale_src, dst);
+}
+
+/**
  * @brief Transform quantized Q8.0 tensor data into a format suitable for CANN
  * processing.
  *
@@ -1017,17 +1025,33 @@ static void ggml_backend_cann_transform_back_q4_0(const ggml_tensor * tensor, vo
 static void ggml_backend_cann_transform_q8_0(ggml_tensor * tensor, const void * src, void * dst) {
     int64_t n_elems     = ggml_nelements(tensor);
     int64_t groups      = n_elems / QK8_0;
-    size_t  quant_bytes = n_elems * sizeof(uint8_t);
+    size_t  quant_bytes = (size_t) groups * QK8_0;
 
     uint8_t *  quant_offset = (uint8_t *) dst;
     uint16_t * scale_offset = (uint16_t *) ((char *) dst + quant_bytes);
 
-    for (int i = 0; i < groups; i++) {
-        const block_q8_0 * group = (const block_q8_0 *) ((const char *) src + i * sizeof(block_q8_0));
+    for (int64_t i = 0; i < groups; i++) {
+        const block_q8_0 * group = (const block_q8_0 *) ((const char *) src + (size_t) i * sizeof(block_q8_0));
         *scale_offset            = group->d;
         scale_offset++;
         size_t group_quant_size = QK8_0 * sizeof(uint8_t);
         memcpy(quant_offset, group->qs, group_quant_size);
+        quant_offset += group_quant_size;
+    }
+}
+
+static void ggml_backend_cann_transform_back_q8_0_blocks(int64_t          groups,
+                                                         const void *     quant_src,
+                                                         const uint16_t * scale_src,
+                                                         void *           dst) {
+    const uint8_t *  quant_offset = (const uint8_t *) quant_src;
+    const uint16_t * scale_offset = scale_src;
+
+    for (int64_t i = 0; i < groups; ++i) {
+        block_q8_0 * group = (block_q8_0 *) ((char *) dst + (size_t) i * sizeof(block_q8_0));
+        group->d           = *scale_offset++;
+        const size_t group_quant_size = QK8_0 * sizeof(uint8_t);
+        memcpy(group->qs, quant_offset, group_quant_size);
         quant_offset += group_quant_size;
     }
 }
@@ -1046,21 +1070,10 @@ static void ggml_backend_cann_transform_q8_0(ggml_tensor * tensor, const void * 
  * will be stored.
  */
 static void ggml_backend_cann_transform_back_q8_0(const ggml_tensor * tensor, const void * src, void * dst) {
-    int64_t n_elems     = ggml_nelements(tensor);
-    int64_t groups      = n_elems / QK8_0;
-    size_t  quant_bytes = n_elems * sizeof(uint8_t);
-
-    const uint8_t *  quant_offset = (const uint8_t *) src;
-    const uint16_t * scale_offset = (const uint16_t *) ((const char *) src + quant_bytes);
-
-    for (int i = 0; i < groups; i++) {
-        block_q8_0 * group = (block_q8_0 *) ((char *) dst + i * sizeof(block_q8_0));
-        group->d           = *scale_offset;
-        scale_offset++;
-        size_t group_quant_size = QK8_0 * sizeof(uint8_t);
-        memcpy(group->qs, quant_offset, group_quant_size);
-        quant_offset += group_quant_size;
-    }
+    const int64_t groups      = ggml_nelements(tensor) / QK8_0;
+    const size_t  quant_bytes = (size_t) groups * QK8_0;
+    const uint16_t * scale_src = (const uint16_t *) ((const char *) src + quant_bytes);
+    ggml_backend_cann_transform_back_q8_0_blocks(groups, src, scale_src, dst);
 }
 
 /**
@@ -1155,6 +1168,8 @@ static enum ggml_status ggml_backend_cann_buffer_init_tensor(ggml_backend_buffer
         size_t padded_size   = ggml_backend_buft_get_alloc_size(buffer->buft, tensor);
 
         if (padded_size > original_size && tensor->view_src == nullptr) {
+            ggml_backend_cann_buffer_context * ctx = (ggml_backend_cann_buffer_context *) buffer->context;
+            ggml_cann_set_device(ctx->device);
             size_t memset_size = padded_size - original_size;
             ACL_CHECK(aclrtMemset((char *) tensor->data + original_size, memset_size, 0, memset_size));
         }
@@ -1286,7 +1301,7 @@ static void ggml_backend_cann_buffer_set_tensor(ggml_backend_buffer_t buffer,
     static bool weight_to_nz = parse_bool(get_env_as_lowercase("GGML_CANN_WEIGHT_NZ").value_or("on"));
 
     bool is_quantized = need_transform(tensor->type);
-    bool is_nz        = !is_quantized && tensor->type != GGML_TYPE_BF16 && weight_to_nz &&
+    bool is_nz        = tensor->type == GGML_TYPE_F16 && tensor->ne[2] == 1 && tensor->ne[3] == 1 && weight_to_nz &&
                  is_matmul_weight((const ggml_tensor *) tensor);
 
     // Plain tensor (not quantized, not NZ): direct copy, no tracking needed
@@ -1368,17 +1383,76 @@ static void ggml_backend_cann_buffer_get_tensor(ggml_backend_buffer_t buffer,
                                                 void *                data,
                                                 size_t                offset,
                                                 size_t                size) {
+    if (size == 0) {
+        return;
+    }
+
     ggml_backend_cann_buffer_context * ctx = (ggml_backend_cann_buffer_context *) buffer->context;
 
     ggml_cann_set_device(ctx->device);
 
     if (!need_transform(tensor->type)) {
-        ACL_CHECK(aclrtMemcpy(data, size, (char *) tensor->data + offset, size, ACL_MEMCPY_DEVICE_TO_HOST));
+        ACL_CHECK(aclrtMemcpy(data, size, (const char *) tensor->data + offset, size, ACL_MEMCPY_DEVICE_TO_HOST));
+        return;
+    }
+
+    // CANN stores Q4_0/Q8_0 weights as two contiguous planes (all quant payloads
+    // followed by all FP16 scales) for the base tensor. Slice only the covering
+    // block range so partial reads (e.g. single-row token embedding lookups) do
+    // not overrun the caller's destination buffer.
+    const ggml_tensor * base = tensor;
+    size_t effective_offset  = offset;
+    while (base->view_src != nullptr) {
+        effective_offset += base->view_offs;
+        base = base->view_src;
+    }
+    GGML_ASSERT(base->type == tensor->type);
+
+    const size_t total_bytes = ggml_nbytes(base);
+    GGML_ASSERT(effective_offset <= total_bytes && size <= total_bytes - effective_offset);
+
+    const bool    is_q4             = (base->type == GGML_TYPE_Q4_0);
+    const int64_t blck_size         = is_q4 ? QK4_0 : QK8_0;
+    const size_t  block_bytes       = is_q4 ? sizeof(block_q4_0) : sizeof(block_q8_0);
+    const size_t  block_quant_bytes = is_q4 ? (size_t) (QK4_0 / 2) : (size_t) QK8_0;
+    const int64_t total_groups      = ggml_nelements(base) / blck_size;
+    const size_t  total_quant_bytes = (size_t) total_groups * block_quant_bytes;
+
+    const size_t  group_start       = effective_offset / block_bytes;
+    const size_t  group_end         = (effective_offset + size + block_bytes - 1) / block_bytes;
+    const int64_t groups            = (int64_t) (group_end - group_start);
+    const size_t  head_skip         = effective_offset - group_start * block_bytes;
+    const size_t  slice_quant_bytes = (size_t) groups * block_quant_bytes;
+    const size_t  slice_scale_bytes = (size_t) groups * sizeof(uint16_t);
+    const size_t  slice_block_bytes = (size_t) groups * block_bytes;
+
+    std::vector<uint8_t>  quant_buf(slice_quant_bytes);
+    std::vector<uint16_t> scale_buf((size_t) groups);
+
+    const char * base_dev = (const char *) base->data;
+    ACL_CHECK(aclrtMemcpy(quant_buf.data(), slice_quant_bytes,
+                          base_dev + group_start * block_quant_bytes, slice_quant_bytes,
+                          ACL_MEMCPY_DEVICE_TO_HOST));
+    ACL_CHECK(aclrtMemcpy(scale_buf.data(), slice_scale_bytes,
+                          base_dev + total_quant_bytes + group_start * sizeof(uint16_t), slice_scale_bytes,
+                          ACL_MEMCPY_DEVICE_TO_HOST));
+
+    const bool block_aligned = (head_skip == 0 && size == slice_block_bytes);
+    std::vector<uint8_t> tmp_blocks;
+    void * dst = data;
+    if (!block_aligned) {
+        tmp_blocks.resize(slice_block_bytes);
+        dst = tmp_blocks.data();
+    }
+
+    if (is_q4) {
+        ggml_backend_cann_transform_back_q4_0_blocks(groups, quant_buf.data(), scale_buf.data(), dst);
     } else {
-        void * transform_buffer = malloc(size);
-        ACL_CHECK(aclrtMemcpy(transform_buffer, size, (char *) tensor->data + offset, size, ACL_MEMCPY_DEVICE_TO_HOST));
-        ggml_backend_cann_transform_back(tensor, transform_buffer, data);
-        free(transform_buffer);
+        ggml_backend_cann_transform_back_q8_0_blocks(groups, quant_buf.data(), scale_buf.data(), dst);
+    }
+
+    if (!block_aligned) {
+        memcpy(data, tmp_blocks.data() + head_skip, size);
     }
 }
 
@@ -1405,6 +1479,7 @@ static bool ggml_backend_cann_buffer_cpy_tensor(ggml_backend_buffer_t buffer,
         size_t memcpy_size = ggml_nbytes(src);
         // Same device.
         if (src_ctx->device == dst_ctx->device) {
+            ggml_cann_set_device(dst_ctx->device);
             ACL_CHECK(aclrtMemcpy((char *) dst->data, memcpy_size, (const char *) src->data, memcpy_size,
                                   ACL_MEMCPY_DEVICE_TO_DEVICE));
             return true;
@@ -1563,7 +1638,7 @@ static size_t ggml_backend_cann_buffer_type_get_alloc_size(ggml_backend_buffer_t
         if (ne0 % MATRIX_ROW_PADDING != 0) {
             size += ggml_row_size(tensor->type, MATRIX_ROW_PADDING - ne0 % MATRIX_ROW_PADDING);
         }
-    } else if (weight_to_nz && tensor->type != GGML_TYPE_BF16
+    } else if (weight_to_nz && tensor->type == GGML_TYPE_F16 && tensor->ne[2] == 1 && tensor->ne[3] == 1
                && is_matmul_weight((const ggml_tensor *) tensor)) {
         // NZ format weight are not support quantized yet.
         // If ND tensor transform to NZ, size may changed.
@@ -1842,6 +1917,11 @@ static bool ggml_cann_compute_forward(ggml_backend_cann_context & ctx, struct gg
                 case GGML_UNARY_OP_EXP:
                     GGML_CANN_CALL_OP_UNARY(Exp);
                     break;
+#ifdef ASCEND_950PR
+                case GGML_UNARY_OP_FLOOR:
+                    GGML_CANN_CALL_OP_UNARY(Floor);
+                    break;
+#endif
                 case GGML_UNARY_OP_ELU:
                     ggml_cann_elu(ctx, dst);
                     break;
@@ -1922,9 +2002,9 @@ static bool ggml_cann_compute_forward(ggml_backend_cann_context & ctx, struct gg
             ggml_cann_scale(ctx, dst);
             break;
         case GGML_OP_SQR:
-            GGML_ASSERT(dst->src[1] == nullptr);
-            dst->src[1] = dst->src[0];
-            ggml_cann_binary_op<aclnn_mul>(ctx, dst);
+            ggml_cann_op_unary([](ggml_backend_cann_context & ctx, aclTensor * src, aclTensor * out) {
+                aclnn_mul(ctx, src, src, out);
+            }, ctx, dst);
             break;
         case GGML_OP_SQRT:
             GGML_CANN_CALL_OP_UNARY(Sqrt);
@@ -1958,6 +2038,9 @@ static bool ggml_cann_compute_forward(ggml_backend_cann_context & ctx, struct gg
             break;
         case GGML_OP_IM2COL:
             ggml_cann_im2col(ctx, dst);
+            break;
+        case GGML_OP_POOL_1D:
+            ggml_cann_pool1d(ctx, dst);
             break;
         case GGML_OP_POOL_2D:
             ggml_cann_pool2d(ctx, dst);
@@ -2055,6 +2138,7 @@ static const char * ggml_backend_cann_name(ggml_backend_t backend) {
  */
 static void ggml_backend_cann_free(ggml_backend_t backend) {
     ggml_backend_cann_context * cann_ctx = (ggml_backend_cann_context *) backend->context;
+    ggml_cann_set_device(cann_ctx->device);
     ACL_CHECK(aclrtSynchronizeDevice());
     ACL_CHECK(aclrtResetDevice(cann_ctx->device));
 
@@ -2084,6 +2168,7 @@ static void ggml_backend_cann_set_tensor_async(ggml_backend_t backend,
     GGML_ASSERT(buf->buft == ggml_backend_cann_buffer_type(cann_ctx->device) && "unsupported buffer type");
     GGML_ASSERT(!ggml_is_quantized(tensor->type));
 
+    ggml_cann_set_device(cann_ctx->device);
     ACL_CHECK(aclrtMemcpyAsync((char *) tensor->data + offset, size, data, size, ACL_MEMCPY_HOST_TO_DEVICE,
                                cann_ctx->stream()));
 }
@@ -2110,6 +2195,7 @@ static void ggml_backend_cann_get_tensor_async(ggml_backend_t      backend,
     GGML_ASSERT(buf->buft == ggml_backend_cann_buffer_type(cann_ctx->device) && "unsupported buffer type");
     GGML_ASSERT(!ggml_is_quantized(tensor->type));
 
+    ggml_cann_set_device(cann_ctx->device);
     ACL_CHECK(aclrtMemcpyAsync(data, size, (char *) tensor->data + offset, size, ACL_MEMCPY_DEVICE_TO_HOST,
                                cann_ctx->stream()));
 }
@@ -2149,17 +2235,18 @@ static bool ggml_backend_cann_cpy_tensor_async(ggml_backend_t      backend_src,
     if (copy_size == 0) {
         return true;
     }
-    if (backend_src != backend_dst) {
+
+    ggml_backend_cann_buffer_context * buf_ctx_src = (ggml_backend_cann_buffer_context *) buf_src->context;
+    ggml_backend_cann_buffer_context * buf_ctx_dst = (ggml_backend_cann_buffer_context *) buf_dst->context;
+
+    GGML_ASSERT(cann_ctx_src->device == buf_ctx_src->device);
+    GGML_ASSERT(cann_ctx_dst->device == buf_ctx_dst->device);
+
+    if (cann_ctx_src->device != cann_ctx_dst->device) {
 #ifdef ASCEND_310P
         // TODO: Support 310p P2P copy
         return false;
 #endif
-        ggml_backend_cann_buffer_context * buf_ctx_src = (ggml_backend_cann_buffer_context *) buf_src->context;
-        ggml_backend_cann_buffer_context * buf_ctx_dst = (ggml_backend_cann_buffer_context *) buf_dst->context;
-
-        GGML_ASSERT(cann_ctx_src->device == buf_ctx_src->device);
-        GGML_ASSERT(cann_ctx_dst->device == buf_ctx_dst->device);
-
         int32_t canAccessPeer = 0;
         ACL_CHECK(aclrtDeviceCanAccessPeer(&canAccessPeer, cann_ctx_src->device, cann_ctx_dst->device));
         if (!canAccessPeer) {
@@ -2167,6 +2254,7 @@ static bool ggml_backend_cann_cpy_tensor_async(ggml_backend_t      backend_src,
         }
 
         // need open both directions for memcpyasync between devices.
+        ggml_cann_set_device(cann_ctx_dst->device);
         ACL_CHECK(aclrtDeviceEnablePeerAccess(cann_ctx_src->device, 0));
         ggml_cann_set_device(cann_ctx_src->device);
         ACL_CHECK(aclrtDeviceEnablePeerAccess(cann_ctx_dst->device, 0));
@@ -2186,7 +2274,11 @@ static bool ggml_backend_cann_cpy_tensor_async(ggml_backend_t      backend_src,
         // ACL_CHECK(aclrtStreamWaitEvent(cann_ctx_dst->stream(), cann_ctx_src->copy_event));
         ACL_CHECK(aclrtSynchronizeStream(cann_ctx_src->stream()));
     } else {
-        // src and dst are on the same backend
+        // src and dst are on the same device
+        ggml_cann_set_device(cann_ctx_dst->device);
+        if (backend_src != backend_dst) {
+            ACL_CHECK(aclrtSynchronizeStream(cann_ctx_src->stream()));
+        }
         ACL_CHECK(aclrtMemcpyAsync(dst->data, copy_size, src->data, copy_size, ACL_MEMCPY_DEVICE_TO_DEVICE,
                                    cann_ctx_dst->stream()));
     }
@@ -2326,7 +2418,11 @@ static void evaluate_and_capture_cann_graph(ggml_backend_cann_context * cann_ctx
 static enum ggml_status ggml_backend_cann_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
     ggml_backend_cann_context * cann_ctx = (ggml_backend_cann_context *) backend->context;
     ggml_cann_set_device(cann_ctx->device);
-    g_nz_workspaces[cann_ctx->device].clear();
+    {
+        auto & workspace = g_nz_workspaces[cann_ctx->device];
+        std::lock_guard<std::mutex> lock(workspace.mtx);
+        workspace.clear();
+    }
 
     // calculate rope cache for fist layer in current device.
     cann_ctx->rope_cache.cached = false;
@@ -2401,6 +2497,10 @@ static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_ten
     switch (op->op) {
         case GGML_OP_UNARY:
             switch (ggml_get_unary_op(op)) {
+#ifdef ASCEND_950PR
+                case GGML_UNARY_OP_FLOOR:
+                    return op->src[0]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
+#endif
                 case GGML_UNARY_OP_SILU:
                     return op->src[0]->type != GGML_TYPE_BF16;
                 case GGML_UNARY_OP_ABS:
@@ -2514,9 +2614,10 @@ static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_ten
                     return false;
                 }
 #else
-                if ((op->type != GGML_TYPE_F32 && op->type != GGML_TYPE_F16 && op->type != GGML_TYPE_BF16) ||
-                    (src->type != GGML_TYPE_F32 && src->type != GGML_TYPE_F16 && src->type != GGML_TYPE_BF16)) {
-                    // only support F32, F16 and BF16.
+                auto supported_cpy = [](ggml_type t) {
+                    return t == GGML_TYPE_F32 || t == GGML_TYPE_F16 || t == GGML_TYPE_BF16 || t == GGML_TYPE_I32;
+                };
+                if (!supported_cpy(op->type) || !supported_cpy(src->type)) {
                     return false;
                 }
 #endif
@@ -2566,6 +2667,27 @@ static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_ten
                     return false;
                 }
                 return true;
+            }
+        case GGML_OP_POOL_1D:
+            {
+                if (op->src[0]->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32 ||
+                    !ggml_is_contiguous(op->src[0]) || !ggml_is_contiguous(op)) {
+                    return false;
+                }
+                const int32_t *   opts = (const int32_t *) op->op_params;
+                enum ggml_op_pool opt  = static_cast<ggml_op_pool>(opts[0]);
+#ifdef ASCEND_310P
+                if (opt == GGML_OP_POOL_MAX) {
+                    return false;
+                }
+#endif
+                if (opt != GGML_OP_POOL_AVG && opt != GGML_OP_POOL_MAX) {
+                    return false;
+                }
+                const int k0 = opts[1];
+                const int s0 = opts[2];
+                const int p0 = opts[3];
+                return k0 > 0 && s0 > 0 && p0 >= 0 && p0 <= (k0 / 2);
             }
         case GGML_OP_POOL_2D:
             {
@@ -2649,8 +2771,15 @@ static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_ten
             return true;
         case GGML_OP_SCALE:
             float bias;
-            memcpy(&bias, (const float *) (op->op_params) + 1, sizeof(float));
-            return bias == 0.0f;  // TODO: support bias != 0.0f
+            memcpy(&bias, op->op_params + 1, sizeof(bias));
+#ifdef ASCEND_950PR
+            if (bias != 0.0f) {
+                float scale;
+                memcpy(&scale, op->op_params, sizeof(scale));
+                return scale == 1.0f && op->src[0]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
+            }
+#endif
+            return bias == 0.0f;
         case GGML_OP_SOFT_MAX:
             // TODO: support attention sinks [TAG_ATTN_SINKS]
             if (op->src[2]) {
@@ -2663,6 +2792,10 @@ static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_ten
                 // FA not support on 310p device
                 return false;
 #endif
+                // This backend uses aclnnFusedInferAttentionScoreV2. Ascend 950 rejects V1-V4.
+                if (std::string_view(ggml_backend_dev_description(dev)).rfind("Ascend950", 0) == 0) {
+                    return false;
+                }
                 // derived from [ggml-cuda.cu]
                 if (op->src[1]->type != GGML_TYPE_F16 || op->src[2]->type != GGML_TYPE_F16) {
                     return false;
@@ -2718,6 +2851,7 @@ static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_ten
  */
 static void ggml_backend_cann_event_record(ggml_backend_t backend, ggml_backend_event_t event) {
     ggml_backend_cann_context * cann_ctx = (ggml_backend_cann_context *) backend->context;
+    ggml_cann_set_device(cann_ctx->device);
     ACL_CHECK(aclrtRecordEvent((aclrtEvent) event->context, cann_ctx->stream()));
 }
 
@@ -2734,6 +2868,7 @@ static void ggml_backend_cann_event_record(ggml_backend_t backend, ggml_backend_
 static void ggml_backend_cann_event_wait(ggml_backend_t backend, ggml_backend_event_t event) {
     ggml_backend_cann_context * cann_ctx = (ggml_backend_cann_context *) backend->context;
     if (ggml_backend_is_cann(backend)) {
+        ggml_cann_set_device(cann_ctx->device);
         ACL_CHECK(aclrtStreamWaitEvent(cann_ctx->stream(), (aclrtEvent) event->context));
     } else {
         GGML_ABORT("fatal error");
@@ -2915,10 +3050,11 @@ static ggml_backend_event_t ggml_backend_cann_device_event_new(ggml_backend_dev_
  * @param event Pointer to the event structure to be freed.
  */
 static void ggml_backend_cann_device_event_free(ggml_backend_dev_t dev, ggml_backend_event_t event) {
+    ggml_backend_cann_device_context * dev_ctx = (ggml_backend_cann_device_context *) dev->context;
+    ggml_cann_set_device(dev_ctx->device);
     ACL_CHECK(aclrtDestroyEvent((aclrtEvent) event->context));
 
     delete event;
-    GGML_UNUSED(dev);
 }
 
 /**
@@ -2929,9 +3065,9 @@ static void ggml_backend_cann_device_event_free(ggml_backend_dev_t dev, ggml_bac
  * @param event Pointer to the event structure to be synchronized.
  */
 static void ggml_backend_cann_device_event_synchronize(ggml_backend_dev_t dev, ggml_backend_event_t event) {
+    ggml_backend_cann_device_context * dev_ctx = (ggml_backend_cann_device_context *) dev->context;
+    ggml_cann_set_device(dev_ctx->device);
     ACL_CHECK(aclrtSynchronizeEvent((aclrtEvent) event->context));
-
-    GGML_UNUSED(dev);
 }
 
 static const ggml_backend_device_i ggml_backend_cann_device_interface = {

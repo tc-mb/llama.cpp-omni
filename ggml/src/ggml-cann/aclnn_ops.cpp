@@ -507,6 +507,17 @@ void ggml_cann_scale(ggml_backend_cann_context & ctx, ggml_tensor * dst) {
     acl_tensor_ptr acl_src = ggml_cann_create_tensor(src);
     acl_tensor_ptr acl_dst = ggml_cann_create_tensor(dst);
 
+#ifdef ASCEND_950PR
+    float bias;
+    memcpy(&bias, dst->op_params + 1, sizeof(bias));
+    if (bias != 0.0f) {
+        // Adds computes src + alpha * other, not alpha * src + other.
+        GGML_ASSERT(v == 1.0f && src->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
+        acl_scalar_ptr offset = ggml_cann_create_scalar(&bias, aclDataType::ACL_FLOAT);
+        GGML_CANN_CALL_ACLNN_OP(ctx, Adds, acl_src.get(), offset.get(), scale.get(), acl_dst.get());
+        return;
+    }
+#endif
     GGML_CANN_CALL_ACLNN_OP(ctx, Muls, acl_src.get(), scale.get(), acl_dst.get());
 }
 
@@ -1044,6 +1055,85 @@ static void ggml_cann_max_pool2d(ggml_backend_cann_context & ctx, ggml_tensor * 
                             paddings_max.get(), dilations.get(), ceil_mode, acl_dst.get());
 }
 
+void ggml_cann_pool1d(ggml_backend_cann_context & ctx, ggml_tensor * dst) {
+    ggml_tensor * src = dst->src[0];
+    GGML_ASSERT(src->type == GGML_TYPE_F32);
+    GGML_ASSERT(dst->type == GGML_TYPE_F32);
+    GGML_ASSERT(ggml_is_contiguous(src));
+    GGML_ASSERT(ggml_is_contiguous(dst));
+
+    const int32_t *   opts = (const int32_t *) dst->op_params;
+    enum ggml_op_pool op   = static_cast<ggml_op_pool>(opts[0]);
+    const int         k0   = opts[1];
+    const int         s0   = opts[2];
+    const int         p0   = opts[3];
+
+    const size_t  elem       = ggml_element_size(src);
+    const int64_t batch      = src->ne[2] * src->ne[3];
+    int64_t       src_ne[4]  = { src->ne[0], 1, src->ne[1], batch };
+    size_t        src_nb[4]  = { elem, (size_t) src->ne[0] * elem, (size_t) src->ne[0] * elem,
+                                 (size_t) src->ne[0] * (size_t) src->ne[1] * elem };
+    int64_t       dst_ne[4]  = { dst->ne[0], 1, dst->ne[1], batch };
+    size_t        dst_nb[4]  = { elem, (size_t) dst->ne[0] * elem, (size_t) dst->ne[0] * elem,
+                                 (size_t) dst->ne[0] * (size_t) dst->ne[1] * elem };
+
+    acl_tensor_ptr acl_src = ggml_cann_create_tensor(src->data, ACL_FLOAT, elem, src_ne, src_nb, 4, ACL_FORMAT_NCHW);
+    acl_tensor_ptr acl_dst = ggml_cann_create_tensor(dst->data, ACL_FLOAT, elem, dst_ne, dst_nb, 4, ACL_FORMAT_NCHW);
+
+    std::vector<int64_t> kernel_dims = { 1, k0 };
+    std::vector<int64_t> stride_dims = { 1, s0 };
+    acl_int_array_ptr    kernel_size = ggml_cann_create_int_array(kernel_dims.data(), 2);
+    acl_int_array_ptr    strides     = ggml_cann_create_int_array(stride_dims.data(), 2);
+
+    switch (op) {
+        case GGML_OP_POOL_AVG:
+            {
+                std::vector<int64_t> padding_avg_dims = { 0, p0 };
+                acl_int_array_ptr    paddings_avg     = ggml_cann_create_int_array(padding_avg_dims.data(), 2);
+                bool                 ceil_mode        = false;
+                // ggml_pool_1d averages only over in-bounds elements.
+                bool                 count_include_pad = false;
+                int64_t              divisor_override  = 0;
+                int8_t               cube_math_type    = 0;
+#ifdef ASCEND_310P
+                cube_math_type = 1;
+#endif
+                GGML_CANN_CALL_ACLNN_OP(ctx, AvgPool2d, acl_src.get(), kernel_size.get(), strides.get(),
+                                        paddings_avg.get(), ceil_mode, count_include_pad, divisor_override,
+                                        cube_math_type, acl_dst.get());
+            }
+            break;
+        case GGML_OP_POOL_MAX:
+            {
+                acl_tensor_ptr       pool_input = std::move(acl_src);
+                ggml_cann_pool_alloc temp_buffer_allocator(ctx.pool());
+                if (p0 > 0) {
+                    int64_t temp_ne[4] = { src->ne[0] + p0 * 2, 1, src->ne[1], batch };
+                    size_t  temp_nb[4] = { elem, (size_t) temp_ne[0] * elem, (size_t) temp_ne[0] * elem,
+                                           (size_t) temp_ne[0] * (size_t) temp_ne[2] * elem };
+                    void *  buffer     = temp_buffer_allocator.alloc(temp_nb[3] * (size_t) temp_ne[3]);
+                    acl_tensor_ptr tmp =
+                        ggml_cann_create_tensor(buffer, ACL_FLOAT, elem, temp_ne, temp_nb, 4, ACL_FORMAT_NCHW);
+                    int64_t paddings[8] = { p0, p0, 0, 0, 0, 0, 0, 0 };
+                    aclnn_pad(ctx, pool_input.get(), tmp.get(), paddings, -FLT_MAX);
+                    pool_input = std::move(tmp);
+                }
+                std::vector<int64_t> padding_max_dims = { 0, 0, 0, 0 };
+                std::vector<int64_t> dilation_size    = { 1, 1 };
+                acl_int_array_ptr    paddings_max     = ggml_cann_create_int_array(padding_max_dims.data(), 4);
+                acl_int_array_ptr    dilations        = ggml_cann_create_int_array(dilation_size.data(), 2);
+                bool                 ceil_mode        = false;
+                int64_t              auto_pads        = 0;
+                GGML_CANN_CALL_ACLNN_OP(ctx, MaxPool, pool_input.get(), kernel_size.get(), strides.get(), auto_pads,
+                                        paddings_max.get(), dilations.get(), ceil_mode, acl_dst.get());
+            }
+            break;
+        case GGML_OP_POOL_COUNT:
+            GGML_ABORT("fatal error");
+            break;
+    }
+}
+
 void ggml_cann_pool2d(ggml_backend_cann_context & ctx, ggml_tensor * dst) {
     const int32_t *   opts = (const int32_t *) dst->op_params;
     enum ggml_op_pool op   = static_cast<ggml_op_pool>(opts[0]);
@@ -1447,13 +1537,20 @@ void ggml_cann_im2col(ggml_backend_cann_context & ctx, ggml_tensor * dst) {
 
     GGML_TENSOR_BINARY_OP_LOCALS;
 
-    // aclnnIm2col only works on 2D. set s1, p1, d1 to 1 to perform 2D
-    // im2col and do post-processing to restore it to 1D.
-    const bool    is_2D = ((const int32_t *) (dst->op_params))[6] == 1;
+    // aclnnIm2col takes a 2D input. For 1D, the kernel covers the entire
+    // channel axis (H), so no vertical padding gives exactly one output row.
+    const bool is_2D = ggml_get_op_params_i32(dst, 6) == 1;
+#ifdef ASCEND_950PR
+    // With a single signal, permuting this row directly gives GGML's layout.
+    // Batched 1D inputs still need the channel-to-batch rearrangement below.
+    const bool direct_output = is_2D || (ne12 == 1 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
+#else
+    const bool direct_output = is_2D;
+#endif
     const int32_t s0    = ((const int32_t *) (dst->op_params))[0];
     const int32_t s1    = is_2D ? ((const int32_t *) (dst->op_params))[1] : 1;
     const int32_t p0    = ((const int32_t *) (dst->op_params))[2];
-    const int32_t p1    = is_2D ? ((const int32_t *) (dst->op_params))[3] : 1;
+    const int32_t p1    = is_2D ? ((const int32_t *) (dst->op_params))[3] : (direct_output ? 0 : 1);
     const int32_t d0    = ((const int32_t *) (dst->op_params))[4];
     const int32_t d1    = is_2D ? ((const int32_t *) (dst->op_params))[5] : 1;
 
@@ -1466,8 +1563,8 @@ void ggml_cann_im2col(ggml_backend_cann_context & ctx, ggml_tensor * dst) {
     const int64_t OH = is_2D ? ne2 : 1;
     const int64_t OW = ne1;
 
-    // memory allocated increased to 3x when is_2D == false
-    const int64_t n_bytes_factor = is_2D ? 1 : 3;
+    // The padded 1D path extracts the middle of three rows.
+    const int64_t n_bytes_factor = direct_output ? 1 : 3;
 
     // im2col: [N,C,H,W] -> [N, IC * KH * KW, OW * OH * n_bytes_factor]
     acl_tensor_ptr acl_src1        = ggml_cann_create_tensor(src1);
@@ -1520,7 +1617,7 @@ void ggml_cann_im2col(ggml_backend_cann_context & ctx, ggml_tensor * dst) {
     }
 
     // post-processing
-    if (is_2D) {
+    if (direct_output) {
         ggml_cann_im2col_2d_post_process(ctx, dst, src1, tmp_cast_tensor.get(), tmp_im2col_tensor.get());
     } else {
         std::vector<int64_t> im2col_op_params = { KH, KW, IW, IC, N, OH, OW, s0, p0, d0, n_bytes_factor };
@@ -2180,20 +2277,25 @@ static void ggml_cann_mat_mul_fp(ggml_backend_cann_context & ctx, ggml_tensor * 
 
     // Only check env once.
     static bool weight_to_nz = parse_bool(get_env_as_lowercase("GGML_CANN_WEIGHT_NZ").value_or("on"));
-    if (weight_to_nz && weight->type != GGML_TYPE_BF16 && is_matmul_weight(weight)) {
+    if (weight_to_nz && weight->type == GGML_TYPE_F16 && weight->ne[2] == 1 && weight->ne[3] == 1 &&
+        is_matmul_weight(weight)) {
         acl_weight_tensor = ggml_cann_create_tensor(weight, transpose_ne, transpose_nb, n_dims, ACL_FORMAT_FRACTAL_NZ);
     } else {
         acl_weight_tensor = ggml_cann_create_tensor(weight, transpose_ne, transpose_nb, n_dims, ACL_FORMAT_ND);
     }
     acl_tensor_ptr acl_dst = ggml_cann_create_tensor(dst, bcast_dst_ne, bcast_dst_nb, n_dims);
 
+    // Downcasting both F32 operands loses small differences in MoE gate dot products.
+    // Preserve the default precision policy for existing A2 builds.
+    const bool precise_mm = ctx.description.rfind("Ascend910_93", 0) == 0;
+    const bool keep_f32 = weight->type == GGML_TYPE_F32 && input->type == GGML_TYPE_F32 && precise_mm;
     switch (n_dims) {
         case 2:
-            GGML_CANN_CALL_ACLNN_OP(ctx, Mm, acl_input_tensor.get(), acl_weight_tensor.get(), acl_dst.get(), 2);
+            GGML_CANN_CALL_ACLNN_OP(ctx, Mm, acl_input_tensor.get(), acl_weight_tensor.get(), acl_dst.get(), keep_f32 ? 0 : 2);
             break;
         case 3:
             GGML_CANN_CALL_ACLNN_OP(ctx, BatchMatMul, acl_input_tensor.get(), acl_weight_tensor.get(), acl_dst.get(),
-                                    2);
+                                    keep_f32 ? 0 : 2);
             break;
         default:
             // ALLOW_FP32_DOWN_PRECISION, when input is
