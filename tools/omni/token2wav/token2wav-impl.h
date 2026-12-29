@@ -8,6 +8,7 @@
 #include "ggml.h"
 #include <functional>
 #include <memory>
+#include <random>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -307,12 +308,16 @@ class fmCausalConditionalCFM {
                              std::vector<float> & mel_bct_out, bool paired) const;
 
   private:
-    static ggml_tensor * deterministic_noise(ggml_context * ctx,
-                                             int64_t        C,
-                                             int64_t        T,
-                                             int64_t        B,
-                                             float          temperature,
-                                             int64_t        offset_ct);
+    // Noise generator per object (isolated per session): seed 42, consumed in
+    // order across chunks. reset_stream_state resets only chunk_call_id_ and
+    // does not reseed, which would start every chunk from the same numbers.
+    mutable std::mt19937 noise_gen_{42};
+    ggml_tensor * deterministic_noise(ggml_context * ctx,
+                                      int64_t        C,
+                                      int64_t        T,
+                                      int64_t        B,
+                                      float          temperature,
+                                      int64_t        offset_ct) const;
     static ggml_tensor * build_timestep_tensor(ggml_context * ctx, int64_t B_total, float t_value);
 };
 }  // namespace flow_matching
@@ -774,12 +779,14 @@ class fmFlowMatchingGGUFModelLoader {
     void reset();
     bool init_backend(const std::string & device);
     bool bind_parameters();
-    static void fill_noise_ctb(std::vector<float> & noise_ctb,
-                               int64_t              C,
-                               int64_t              T,
-                               int64_t              B,
-                               float                temperature,
-                               int64_t              offset_ct);
+    // Noise generator per object (isolated per session): seed 42, consumed in
+    // order across chunks, not reseeded.
+    void fill_noise_ctb(std::vector<float> & noise_ctb,
+                        int64_t              C,
+                        int64_t              T,
+                        int64_t              B,
+                        float                temperature,
+                        int64_t              offset_ct) const;
     static void fill_timestep_1d(std::vector<float> & t_host, int64_t B_total, float t_value);
     static void bct_to_ctb(const float * bct, int64_t B, int64_t C, int64_t T, std::vector<float> & ctb_out);
     static void bc_to_cb(const float * bc, int64_t B, int64_t C, std::vector<float> & cb_out);
@@ -808,6 +815,7 @@ class fmFlowMatchingGGUFModelLoader {
     std::shared_ptr<fmCausalConditionalCFM>        cfm_;
     ggml_gallocr_t galloc_ = nullptr;
     int chunk_call_id_ = 0;
+    mutable std::mt19937 noise_gen_{42};
 };
 }  // namespace flow_matching
 }  // namespace omni
@@ -1820,6 +1828,10 @@ class flowGGUFModelRunner {
     flowGGUFModelLoader            loader_;
     std::unique_ptr<streamSession>        sess_;
     std::unique_ptr<streamSessionEncOnly> sess_enc_only_;
+    // CFM noise generator belongs to this runner (per session): seed 42,
+    // consumed across chunks. Lives on the runner, not streamSession, so a
+    // graph rebuild via sess_->clear() does not interrupt the random sequence.
+    std::mt19937 noise_gen_{42};
 };
 }  // namespace flow
 }  // namespace omni
@@ -2219,9 +2231,10 @@ class Token2Mel {
     std::vector<std::vector<float>> ane_att_caches_;        // n_timesteps × (depth*B*nh*max_cache_len*head_dim*2)
     std::vector<float>              ane_spk_proj_b2_80_;    // (B=2, 80)，[spk; zeros] for CFG
     int                             ane_valid_cache_len_ = 0;
-    // Noise generator：跟 baseline GGUF 路径（fmCausalConditionalCFM::deterministic_noise 内
-    // 的 static std::mt19937 gen(42)）对齐——跨 chunk 顺序消费，**绝不能每个 chunk 重置 seed**，
-    // 否则每帧 x_init 都从同一组随机数开始，导致音色帧间不连续（听起来像"卡字"/重音节）。
+    // ANE path noise generator: same convention as the GGUF path, seed 42,
+    // consumed across chunks, never reseeded; reseeding would start every
+    // chunk's x_init from the same numbers and make timbre discontinuous.
+    std::mt19937 ane_noise_gen_{42};
 };
 
 struct Token2MelSession {
@@ -2373,6 +2386,10 @@ class Token2Wav {
     std::vector<float> voc_speech_window_;
 
     bool models_loaded_ = false;
+
+    // push_tokens_window call counter, only for timing/logging the first call;
+    // starts at 0 on construction and is not reset by start_stream.
+    int64_t profile_call_id_ = 0;
 };
 
 struct Token2WavSession {

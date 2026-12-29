@@ -1284,7 +1284,7 @@ ggml_tensor * fmCausalConditionalCFM::deterministic_noise(ggml_context * ctx,
                                                           int64_t        T,
                                                           int64_t        B,
                                                           float          temperature,
-                                                          int64_t        offset_ct) {
+                                                          int64_t        offset_ct) const {
     if (ctx == nullptr || C <= 0 || T <= 0 || B <= 0) {
         return nullptr;
     }
@@ -1293,10 +1293,9 @@ ggml_tensor * fmCausalConditionalCFM::deterministic_noise(ggml_context * ctx,
         float *       data  = static_cast<float *>(noise->data);
         const int64_t total = C * T * B;
         // 🔧 使用真随机数替代周期性伪噪声，避免音频伪影
-        static std::mt19937 gen(42);  // 固定种子保证可复现
         std::normal_distribution<float> dist(0.0f, 1.0f);
         for (int64_t i = 0; i < total; ++i) {
-            data[i] = temperature * dist(gen);
+            data[i] = temperature * dist(noise_gen_);
         }
     }
     return noise;
@@ -2912,14 +2911,13 @@ void fmFlowMatchingGGUFModelLoader::fill_noise_ctb(std::vector<float> & noise_ct
                                                    int64_t              T,
                                                    int64_t              B,
                                                    float                temperature,
-                                                   int64_t              offset_ct) {
+                                                   int64_t              offset_ct) const {
     noise_ctb.resize((size_t) C * (size_t) T * (size_t) B);
     const int64_t total = C * T * B;
     // 🔧 使用真随机数替代周期性伪噪声，避免音频伪影
-    static std::mt19937 gen(42);  // 固定种子保证可复现
     std::normal_distribution<float> dist(0.0f, 1.0f);
     for (int64_t i = 0; i < total; ++i) {
-        noise_ctb[(size_t) i] = temperature * dist(gen);
+        noise_ctb[(size_t) i] = temperature * dist(noise_gen_);
     }
 }
 void fmFlowMatchingGGUFModelLoader::fill_timestep_1d(std::vector<float> & t_host, int64_t B_total, float t_value) {
@@ -7982,7 +7980,8 @@ void runner_ctb_to_bct(const std::vector<float> & ctb, int64_t C, int64_t T, int
         }
     }
 }
-void runner_fill_noise_ctb(std::vector<float> & noise_ctb,
+void runner_fill_noise_ctb(std::mt19937 &       gen,
+                    std::vector<float> & noise_ctb,
                     int64_t              C,
                     int64_t              T,
                     int64_t              B,
@@ -7990,8 +7989,7 @@ void runner_fill_noise_ctb(std::vector<float> & noise_ctb,
                     int64_t              offset_ct) {
     noise_ctb.resize((size_t) C * (size_t) T * (size_t) B);
     const int64_t total = C * T * B;
-    // 🔧 使用真随机数替代周期性伪噪声，避免音频伪影
-    static std::mt19937 gen(42);  // 固定种子保证可复现
+    // 🔧 使用真随机数替代周期性伪噪声，避免音频伪影；gen 由调用方（会话）持有
     std::normal_distribution<float> dist(0.0f, 1.0f);
     for (int64_t i = 0; i < total; ++i) {
         noise_ctb[(size_t) i] = temperature * dist(gen);
@@ -8032,6 +8030,7 @@ void runner_feed_enc_stream_pos(ggml_backend_t                                  
 // 用于填充CFM噪声与时间步输入
 void runner_feed_cfm_noise_ts(ggml_backend_t backend,
                                   ggml_context * ctx,
+                                  std::mt19937 & gen,
                                   int            call_id,
                                   int            n_timesteps,
                                   float          temperature,
@@ -8049,7 +8048,7 @@ void runner_feed_cfm_noise_ts(ggml_backend_t backend,
         std::snprintf(noise_name, sizeof(noise_name), "fm_cfm_noise_chunk%d", call_id);
         if (ggml_tensor * t_noise = ggml_get_tensor(ctx, noise_name)) {
             std::vector<float> noise_ctb;
-            runner_fill_noise_ctb(noise_ctb, t_noise->ne[0], t_noise->ne[1], t_noise->ne[2], temperature, offset_ct);
+            runner_fill_noise_ctb(gen, noise_ctb, t_noise->ne[0], t_noise->ne[1], t_noise->ne[2], temperature, offset_ct);
             backend_tensor_set(backend, t_noise, noise_ctb.data(), noise_ctb.size() * sizeof(float));
         }
     }
@@ -9363,7 +9362,7 @@ bool flowGGUFModelRunner::setup_cache(const int32_t *       token_bt,
     backend_tensor_set(loader_.backend(), sess_->prompt_mel_ctb, mel_ctb.data(),
                                      mel_ctb.size() * sizeof(float));
     runner_feed_enc_stream_pos(loader_.backend(), sess_->ctx, loader_.encoder());
-    runner_feed_cfm_noise_ts(loader_.backend(), sess_->ctx, sess_->call_id_setup, n_timesteps, temperature, 0,
+    runner_feed_cfm_noise_ts(loader_.backend(), sess_->ctx, noise_gen_, sess_->call_id_setup, n_timesteps, temperature, 0,
                                  C_mel, T_mel, B);
     const ggml_status st = ggml_backend_graph_compute(loader_.backend(), sess_->gf_setup);
     if (st != GGML_STATUS_SUCCESS) {
@@ -9455,7 +9454,7 @@ bool flowGGUFModelRunner::inference_chunk(const int32_t *             token_bt,
     const int64_t T            = feat->ne[1];
     {
         omni::flow::profile::ScopeTimer _t("t2m.feed_noise");
-        runner_feed_cfm_noise_ts(loader_.backend(), sess_->ctx, call_id, n_timesteps, temperature, last_att_len, C, T,
+        runner_feed_cfm_noise_ts(loader_.backend(), sess_->ctx, noise_gen_, call_id, n_timesteps, temperature, last_att_len, C, T,
                                      B);
     }
     // 根据last_chunk选择图并执行推理
@@ -10026,7 +10025,7 @@ bool flowGGUFModelRunner::init_from_host_caches(const flowStreamCacheHost & cach
             ggml_tensor * feat         = sess_->out_feat_nonlast_ctb;
             const int64_t C            = feat ? feat->ne[0] : 80;
             const int64_t T            = feat ? feat->ne[1] : 1;
-            runner_feed_cfm_noise_ts(loader_.backend(), sess_->ctx, call_id, n_timesteps, temperature, last_att_len,
+            runner_feed_cfm_noise_ts(loader_.backend(), sess_->ctx, noise_gen_, call_id, n_timesteps, temperature, last_att_len,
                                          C, T, B);
         }
         (void) ggml_backend_graph_compute(loader_.backend(), sess_->gf_nonlast);
@@ -10797,16 +10796,14 @@ bool Token2Mel::infer_one_chunk_ane_(const std::vector<int32_t> & chunk_bt, bool
     }
 
     // ---- Step 4: x_init = z (跨 chunk 顺序消费 noise) ----
-    // 与 baseline GGUF 路径 fmCausalConditionalCFM::deterministic_noise 对齐：
-    //   后者用 `static std::mt19937 gen(42)`，所有 chunk 共享一个 generator 顺序消费。
-    // 这里同样 process 范围 static，**不要在每个 chunk 重置 seed**，否则每帧 x_init
+    // 每个会话一个 generator（种子 42），所有 chunk 顺序消费。
+    // **不要在每个 chunk 重置 seed**，否则每帧 x_init
     // 都是同一组随机数，TTS 输出会出现"重音节/卡字"（每帧像新句子起头）。
     std::vector<float> x_b1(one_xmcf);
     {
-        static std::mt19937             ane_noise_gen(42);
         std::normal_distribution<float> dist(0.0f, 1.0f);
         for (size_t i = 0; i < one_xmcf; ++i) {
-            x_b1[i] = config_.temperature * dist(ane_noise_gen);
+            x_b1[i] = config_.temperature * dist(ane_noise_gen_);
         }
     }
 
@@ -11315,10 +11312,9 @@ bool Token2Wav::push_tokens_window(const int32_t *      tokens,
     }
 
     using clock = std::chrono::steady_clock;
-    const auto                  t_total0 = clock::now();
-    static thread_local int64_t call_id  = 0;
-    const int64_t               cid      = call_id++;
-    const bool                  is_first = (cid == 0);
+    const auto    t_total0 = clock::now();
+    const int64_t cid      = profile_call_id_++;
+    const bool    is_first = (cid == 0);
 
     std::vector<float> mel_bct;
     duplex_phase::Slot phase(1);

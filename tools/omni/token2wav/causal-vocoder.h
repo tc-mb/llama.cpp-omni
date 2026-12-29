@@ -23,6 +23,17 @@ struct BoundedVocoderState {
     std::mt19937 rng{42};
 };
 
+// Read-only part of causal_hift.gguf (weights, DSP constants, activation
+// parameters), defined in causal-vocoder.cpp. Loaded once per process and
+// borrowed by multiple CausalHiFTModel instances:
+//
+//     auto w = causal_hift_weights_load("causal_hift.gguf", "gpu:0");
+//     model_a.init_from_weights(w, "gpu:0");   // each creates its own compute backend
+//     model_b.init_from_weights(w, "gpu:0");
+struct CausalHiFTWeights;
+std::shared_ptr<CausalHiFTWeights> causal_hift_weights_load(const std::string & path, const std::string & device,
+                                                            int threads = 8);
+
 class CausalHiFTModel {
   public:
     CausalHiFTModel();
@@ -30,7 +41,13 @@ class CausalHiFTModel {
     CausalHiFTModel(const CausalHiFTModel &) = delete;
     CausalHiFTModel & operator=(const CausalHiFTModel &) = delete;
 
+    // Self-loading: causal_hift_weights_load + init_from_weights; the weights
+    // belong to this object only.
     bool load(const std::string & path, const std::string & device, int threads = 8);
+    // Borrow shared weights; this object creates its own compute backend on
+    // device (CUDA graphs and the graph cache live on it). weights must have
+    // been loaded on the same device.
+    bool init_from_weights(std::shared_ptr<CausalHiFTWeights> weights, const std::string & device, int threads = 8);
     bool predict_f0(const std::vector<float> & mel, int64_t frames, bool final, std::vector<float> & f0);
     bool excitation(const std::vector<float> & f0, const std::vector<float> & noise, std::array<double, 9> & phase,
                     std::vector<float> & source);

@@ -233,6 +233,9 @@ struct vision_ctx {
     // 并非通用场景，因此需要显式开启。
     bool batch_encode = false;
 
+    // Serializes encodes on this vision_ctx (see vision_encode_mutex()).
+    std::mutex encode_mtx;
+
     // CoreML / ANE model path
     std::string coreml_model_path;
 
@@ -2949,6 +2952,10 @@ static std::shared_ptr<const vision_pos_tables> vision_get_pos_tables(int pos_w,
 //
 // vision query
 //
+std::mutex & vision_encode_mutex(struct vision_ctx * ctx) {
+    return ctx->encode_mtx;
+}
+
 int vision_n_output_tokens_for_image(const struct vision_ctx * ctx, const vision_image_f32 * img) {
     const auto & params = ctx->model.hparams;
     int n_patches = 64;
