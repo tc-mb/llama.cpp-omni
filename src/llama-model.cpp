@@ -1332,9 +1332,9 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
         const gguf_context * gctx = ml.metadata;
         const int key_layout = gguf_find_key(gctx, "les.moe.layout");
         if (key_layout >= 0) {
-            if (arch != LLM_ARCH_MINICPM5_MOE && arch != LLM_ARCH_QWEN4EXP) {
+            if (arch != LLM_ARCH_QWEN35MOE && arch != LLM_ARCH_MINICPM5_MOE && arch != LLM_ARCH_QWEN4EXP) {
                 throw std::runtime_error(
-                    "an LES expert layout without a slot bank is currently supported only for minicpm5_moe and qwen4exp");
+                    "an LES expert layout without a slot bank is currently supported only for qwen35moe, minicpm5_moe and qwen4exp");
             }
             les_check_requires(gctx);
             pimpl->moe_packed = llama_moe_experts::from_layout(
@@ -2463,8 +2463,19 @@ const llama_moe_experts_entry * llama_model::moe_packed_entry(const char * tenso
 
 ggml_tensor * llama_model_base::create_packed_expert_view(llama_model_loader & ml, const LLM_TN_IMPL & tn,
         const std::initializer_list<int64_t> & ne, const llama_moe_experts_entry & entry) {
+    if (ne.size() != 3 || ne.begin()[2] != entry.expert_count) {
+        throw std::runtime_error(format("invalid expert dimensions for '%s'", tn.str().c_str()));
+    }
+    // Use the actual layer width, which can differ between layers (MiniCPM5).
+    const int64_t n_ff_exp = entry.tensor_family == "ffn_down_exps" ? ne.begin()[0] :
+                             entry.tensor_family == "ffn_gate_up_exps" ? ne.begin()[1] / 2 : ne.begin()[1];
+    const auto shape = entry.shape(hparams.n_embd, n_ff_exp);
+    if (shape[0] != ne.begin()[0] || shape[1] != ne.begin()[1]) {
+        throw std::runtime_error(format("unexpected expert shape for '%s'", tn.str().c_str()));
+    }
     const buft_list_t * buft_list_layer = tn.bid == -1 ? nullptr : pimpl->dev_layer.at(tn.bid).buft_list;
-    ggml_tensor * carrier = ml.create_packed_carrier(hparams, buft_list_layer, entry.packed_tensor_name, entry.type, ne);
+    ggml_tensor * carrier = ml.create_packed_carrier(hparams, buft_list_layer, entry.packed_tensor_name,
+                                                     *pimpl->moe_packed, n_ff_exp);
     if (ggml_nbytes(carrier) != entry.expert_stride * (size_t) entry.expert_count) {
         throw std::runtime_error(format("expert carrier '%s' size does not match its layout", entry.packed_tensor_name.c_str()));
     }

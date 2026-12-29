@@ -243,6 +243,7 @@ if (NOT LLAMA_SANITIZE_ADDRESS AND NOT GGML_SCHED_NO_REALLOC)
 endif()
 llama_build_and_test(test-gguf.cpp)
 llama_build_and_test(test-backend-ops.cpp)
+llama_build_and_test(test-les-expert-support.cpp)
 
 if (GGML_CPU AND TARGET ggml-cpu AND NOT GGML_BACKEND_DL)
     foreach(TARGET IN ITEMS test-backward-alias test-gelu-quick)

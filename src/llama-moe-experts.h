@@ -2,6 +2,7 @@
 
 #include "ggml.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -24,11 +25,15 @@ struct llama_moe_experts_entry {
 
     std::string path;
     ggml_type type = GGML_TYPE_COUNT;
+    std::array<int64_t, 2> ne = { 0, 0 };
     size_t offset = 0;
     size_t tensor_bytes = 0;
     size_t bytes_per_expert = 0;
     size_t expert_stride = 0;
     int32_t expert_count = 0;
+
+    // Resolve the matrix using the layer dimensions, including legacy LES files.
+    std::array<int64_t, 2> shape(int64_t n_embd, int64_t n_ff) const;
 };
 
 // Routed expert weights for a MoE model.
@@ -49,6 +54,9 @@ public:
 
     /// Carrier tensor names, deduplicated and sorted.
     std::vector<std::string> region_names() const;
+
+    /// All entries carried by `packed_tensor_name`, ordered by offset_in_expert.
+    std::vector<const llama_moe_experts_entry *> entries_for_region(const std::string & packed_tensor_name) const;
 
     const llama_moe_experts_entry * find(const char * tensor_name) const;
 

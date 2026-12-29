@@ -444,6 +444,13 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
                 src0->type == op->type && src0->nb[0] == ggml_type_size(src0->type) && op->nb[0] == src0->nb[0];
         case GGML_OP_RMS_NORM_BACK:
             return src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
+        case GGML_OP_MUL_MAT_ID: {
+            // A valid GGUF block layout does not imply a CPU expert kernel (e.g. Q8_1).
+            const auto * traits = ggml_get_type_traits_cpu(src0->type);
+            return traits->vec_dot != nullptr &&
+                   (src1->type == GGML_TYPE_F32 || src1->type == traits->vec_dot_type ||
+                    (traits->vec_dot_type == GGML_TYPE_F32 && (src1->type == GGML_TYPE_F16 || src1->type == GGML_TYPE_BF16)));
+        }
         case GGML_OP_SET_ROWS:
             return (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16) &&
                 (src1->type == GGML_TYPE_I32 || src1->type == GGML_TYPE_I64) &&

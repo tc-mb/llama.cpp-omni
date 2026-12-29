@@ -271,6 +271,7 @@ struct les_family_slot {
     ggml_type type       = GGML_TYPE_COUNT;
     size_t    offset     = 0;   // inside one expert
     size_t    per_expert = 0;   // bytes of one expert in this family
+    int64_t   ne[2]      = { 0, 0 }; // per-expert matrix dimensions [ne0, ne1]
 };
 
 } // namespace
@@ -1154,7 +1155,7 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                 throw std::runtime_error(format(
                         "--les-experts: duplicate tensor '%s'", tensor->name));
             }
-            families[les_family] = { out_type, 0, per_expert };
+            families[les_family] = { out_type, 0, per_expert, { tensor->ne[0], tensor->ne[1] } };
         }
 
         metadata[i].requires_imatrix = tensor_requires_imatrix(tensor->name, metadata[i].target_type, ftype);
@@ -1338,8 +1339,10 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                 first_family = false;
                 families_json += format(
                         "{\"tensor_family\":\"%s\",\"type\":\"%s\","
+                        "\"ne\":[%lld,%lld],"
                         "\"offset_in_expert\":%zu,\"bytes_per_expert\":%zu}",
                         name, ggml_type_name(fam->second.type),
+                        (long long) fam->second.ne[0], (long long) fam->second.ne[1],
                         fam->second.offset, fam->second.per_expert);
             }
 
