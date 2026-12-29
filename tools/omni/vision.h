@@ -7,6 +7,8 @@
 #include <vector>
 #include <memory>
 #include <mutex>
+#include <string>
+#include <utility>
 
 struct vision_ctx;
 
@@ -89,6 +91,46 @@ struct vision_context_params {
 };
 
 
+// ---- Packed VPM execution / device preprocessing (O5 + o4.5) ----
+
+struct vision_preprocess_options {
+    bool device = false;                 // true: GPU preprocessing (CUDA); false: CPU (applies to packed and legacy per-slice preprocessing)
+};
+
+// Per-chunk geometry/token counts of one frame (overview first, then slices).
+struct vision_chunk_plan {
+    int nx = 0, ny = 0;                  // preprocessed chunk pixel size
+    int patch_x = 0, patch_y = 0;        // patch grid
+    int tokens_in = 0;                   // patch_x * patch_y (ViT input tokens)
+    int tokens_ds = 0;                   // O5: after layer-6 2x2 merger (0 for o4.5)
+    int tokens_out = 0;                  // output tokens (o4.5: query num)
+    int token_offset_in = 0;
+    int token_offset_ds = 0;
+    int token_offset_out = 0;
+};
+
+struct vision_image_plan {
+    int image_w = 0, image_h = 0;
+    int grid_x = 0, grid_y = 0;          // 0,0 when unsliced
+    std::vector<vision_chunk_plan> chunks;
+    int total_tokens_in = 0;
+    int total_tokens_ds = 0;
+    int total_tokens_out = 0;
+};
+
+// Result of image preprocessing in the packed VPM input layout.
+// CPU mode: pixels holds packed F32 [C][14][total_tokens_in*14].
+// Device mode: pixels is empty and device_pixels points to a CUDA buffer with
+// the same layout (owned by the vision_ctx workspace; valid until the next
+// preprocess call on that ctx).
+struct vision_packed_input {
+    vision_image_plan plan;
+    bool device = false;
+    std::vector<float> pixels;
+    const float * device_pixels = nullptr;
+};
+
+
 //
 // vision functions
 //
@@ -151,14 +193,28 @@ int vision_n_mmproj_embd(const struct vision_ctx * ctx);
 // vision preprocess
 bool vision_image_preprocess(struct vision_ctx * ctx, const struct vision_image_u8 * img, struct vision_image_f32_batch * res_imgs );
 
-// vision forward
-bool vision_image_encode      (struct vision_ctx * ctx, int n_threads, struct vision_image_f32 * img, float * vec);
-bool vision_image_batch_encode(struct vision_ctx * ctx, int n_threads, const struct vision_image_f32_batch * imgs, float * vec);
+// vision forward: legacy single-image GGML path, kept as serial reference
+// (and CoreML/ANE dispatch when configured). Production uses vision_image_packed_encode.
+bool vision_image_encode(struct vision_ctx * ctx, int n_threads, struct vision_image_f32 * img, float * vec);
 
-// batch encode 开关：是否对多个尺寸相同的 slice 启用批量编码优化
-// 默认关闭；只有大图/高清高刷等 slice 数较多的场景才建议开启
-void vision_set_batch_encode(struct vision_ctx * ctx, bool enable);
-bool vision_get_batch_encode(const struct vision_ctx * ctx);
+// Packed VPM API (2D packed token dimension, chunk-isolated attention).
+void vision_set_preprocess_options(struct vision_ctx * ctx, const struct vision_preprocess_options * opts);
+struct vision_preprocess_options vision_get_preprocess_options(const struct vision_ctx * ctx);
+
+// Geometry/token plan only (no pixels needed; usable before image load).
+bool vision_image_make_plan(const struct vision_ctx * ctx, int width, int height, struct vision_image_plan * plan);
+// Preprocess one decoded image into packed VPM input (CPU or device per options).
+bool vision_image_packed_preprocess(struct vision_ctx * ctx, const struct vision_image_u8 * img, struct vision_packed_input * out);
+// Run the packed VPM graph on a preprocessed input. out must have
+// vision_n_mmproj_embd(ctx) * plan.total_tokens_out floats: layout [embd, total_tokens_out].
+bool vision_packed_encode(struct vision_ctx * ctx, int n_threads, const struct vision_packed_input * in, float * out);
+// Convenience: preprocess + packed encode, split output per chunk.
+bool vision_image_packed_encode(struct vision_ctx * ctx, int n_threads, const struct vision_image_u8 * img,
+                                std::vector<std::vector<float>> & chunks, struct vision_image_plan * plan_out = nullptr);
+// Copy device-packed pixels (if device mode) or CPU packed pixels back to host.
+bool vision_packed_pixels_to_host(struct vision_ctx * ctx, const struct vision_packed_input * in, std::vector<float> & out);
+// Synchronize the vision backend stream (for timing device preprocessing).
+void vision_sync(struct vision_ctx * ctx);
 
 // CoreML / ANE support
 void vision_set_coreml_model_path(struct vision_ctx * ctx, const char * coreml_model_path);

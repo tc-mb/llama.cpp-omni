@@ -78,10 +78,8 @@ static void show_usage(const char * prog_name) {
         "  --t2w-coreml <path>  Enable token2wav CoreML backend (DiT on CoreML, encoder on GPU)\n"
         "                        Use 'auto' to auto-discover CoreML model in model dir\n"
         "  --t2w-trt <path>     Enable TensorRT HiFi-GAN vocoder (requires ENABLE_TRT_VOCODER build)\n"
-        "  --vision-batch-encode  Enable batched encoding of same-size vision slices\n"
-        "                          (off by default; helps large / high-res / high-refresh images)\n"
         "  --test <prefix> <n> Run test case with data prefix and count\n"
-        "  --bench-vision <img> Benchmark serial vs batched vision encoding\n"
+        "  --bench-vision <img> Benchmark legacy serial vs packed vision encoding\n"
         "  -h, --help          Show this help message\n\n"
         "Example:\n"
         "  %s -m ./models/MiniCPM-o-4_5-gguf/MiniCPM-o-4_5-Q4_K_M.gguf\n"
@@ -248,8 +246,8 @@ int main(int argc, char ** argv) {
     int media_type = 1;     // 1=audio only, 2=omni (audio+vision)
     bool use_tts = true;
     bool run_test = false;
-    bool vision_batch_encode = false;  // 多 slice 批量编码优化（默认关闭）
-    bool o5_mode = false;
+    std::string vision_preprocess = "";
+    bool o5_mode = false;         // O5 (MiniCPM-o 5) 模型：启用 O5 token2wav 与分块协议
     std::string test_audio_prefix;
     int test_count = 0;
     
@@ -325,8 +323,8 @@ int main(int argc, char ** argv) {
         else if (arg == "--t2w-trt" && i + 1 < argc) {
             token2wav_trt_vocoder_engine = argv[++i];
         }
-        else if (arg == "--vision-batch-encode") {
-            vision_batch_encode = true;
+        else if (arg == "--vision-preprocess" && i + 1 < argc) {
+            vision_preprocess = argv[++i];
         }
         else if (arg == "--test" && i + 2 < argc) {
             run_test = true;
@@ -453,7 +451,7 @@ int main(int argc, char ** argv) {
     }
     params.token2wav_coreml_model_path = token2wav_coreml_model_path;
     params.token2wav_trt_vocoder_engine = token2wav_trt_vocoder_engine;
-    params.vpm_batch_encode = vision_batch_encode;
+    params.vpm_preprocess = vision_preprocess;
     params.n_ctx = n_ctx;
     params.n_gpu_layers = n_gpu_layers;
     // LES loads experts from the packed main.gguf; there is no separate experts directory
@@ -472,7 +470,6 @@ int main(int argc, char ** argv) {
     printf("  Context size: %d\n", n_ctx);
     printf("  GPU layers: %d\n", n_gpu_layers);
     printf("  Vision backend: %s\n", vision_backend.c_str());
-    printf("  Vision batch encode: %s\n", vision_batch_encode ? "enabled" : "disabled");
     printf("  Vision TRT engine: %s\n", params.vision_trt_engine_path.empty() ? "disabled" : params.vision_trt_engine_path.c_str());
     if (vision_backend == "coreml") {
         printf("  Vision CoreML: %s\n", vision_coreml_model_path.c_str());
