@@ -357,6 +357,8 @@ void check_estimator_suffix(const Token2WavSession::Snapshot & before, const Tok
 
 // Exercise the deployment crop and the reference crop with the same prompt.
 void check_prompt_turns(const std::string & models, const std::string & prompt, const std::string & device, int steps) {
+    omni::vocoder::CausalHiFTModel vocoder;
+    require(!vocoder.load(models + "/causal_hift.gguf", "gpu:0junk"), "Vocoder accepted a partial device index");
     auto config = T2WConfig::deployment_defaults(T2WVersion::O5);
     require(config.preserve_o5_prompt, "O5 deployment must preserve the voice prompt");
     config.n_timesteps = steps;
@@ -544,6 +546,45 @@ void benchmark(Token2WavSession & session) {
     require(session.feed_unit({}, false, true, pcm), "Benchmark final flush failed");
 }
 
+// With just one window the queue is empty throughout inference. A drain must
+// still see the worker as busy until the last audio callback has returned.
+void check_o45_drain(const std::string & models, const std::string & device, int steps, const std::string & output) {
+    omni_context ctx;
+    ctx.version = omni::OmniVersion::O45;
+    ctx.async = true;
+    ctx.duplex_mode = true;
+    ctx.use_tts = true;
+    ctx.base_output_dir = output;
+    ctx.t2w_config.n_timesteps = steps;
+    ctx.token2wav_session = std::make_unique<Token2WavSession>();
+    require(ctx.token2wav_session->init_from_prompt_cache_gguf(
+                models + "/encoder.gguf", models + "/flow_matching.gguf", models + "/flow_extra.gguf",
+                models + "/prompt_cache.gguf", models + "/hifigan2.gguf", device, device, ctx.t2w_config),
+            "O4.5 session initialization failed");
+    ctx.token2wav_initialized = true;
+    T2WThreadInfo info(1);
+    ctx.t2w_thread_info = &info;
+    bool busy_in_callback = false;
+    ctx.audio_output_cb = [&](const float *, int count, int, bool final) {
+        busy_in_callback = count > 0 && final && !omni_tts_queues_empty(&ctx);
+    };
+    auto * event = new T2WOut;
+    event->audio_tokens.assign(25, 1234);
+    event->is_final = true;
+    info.queue.push(event);
+    ctx.stream_decode_start_time = std::chrono::high_resolution_clock::now();
+    ctx.t2w_thread_running.store(true);
+    std::thread worker(t2w_thread_func_cpp, &ctx, nullptr);
+    const bool drained = omni_duplex_drain_tts_audio(&ctx, 30000, 100);
+    {
+        std::lock_guard<std::mutex> lock(info.mtx);
+        ctx.t2w_thread_running.store(false);
+    }
+    info.cv.notify_all();
+    worker.join();
+    require(drained && busy_in_callback && !ctx.audio_failed.load(), "O4.5 worker drain failed");
+}
+
 void worker_checks(const std::string & models, const std::string & prompt, const std::string & device, bool graphs,
                    const std::string & output, bool duplex) {
     Token2WavSession reference;
@@ -706,11 +747,16 @@ int main(int argc, char ** argv) {
     if (argc != 6) {
         std::fprintf(stderr, "usage: %s model_dir prompt_cache.gguf cpu|gpu:N graphs:0|1 output_dir\n"
                              "       %s --check-step-mel model_dir steps cpu|gpu:N reference.f32\n"
-                             "       %s --check-prompt model_dir prompt_cache.gguf cpu|gpu:N steps\n",
-                             argv[0], argv[0], argv[0]);
+                             "       %s --check-prompt model_dir prompt_cache.gguf device steps\n"
+                             "       %s --check-o45-drain model_dir device steps output_dir\n",
+                             argv[0], argv[0], argv[0], argv[0]);
         return 2;
     }
     try {
+        if (std::string(argv[1]) == "--check-o45-drain") {
+            check_o45_drain(argv[2], argv[3], std::stoi(argv[4]), argv[5]);
+            return 0;
+        }
         if (std::string(argv[1]) == "--check-prompt") {
             ggml_backend_load_all();
             check_prompt_turns(argv[2], argv[3], argv[4], std::stoi(argv[5]));

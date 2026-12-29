@@ -92,6 +92,7 @@ ggml_tensor * conv(ggml_context * ctx, ggml_tensor * x, ggml_tensor * w, ggml_te
 // which creates its own compute backend; backends on the same device can read
 // these buffers directly.
 struct CausalHiFTWeights {
+    std::string path;
     ggml_backend_t backend = nullptr;
     hg2_gguf_model_loader weights;
     ggml_context * dsp_ctx = nullptr;
@@ -120,34 +121,13 @@ struct CausalHiFTWeights {
 
 namespace {
 
-// device: "cpu", "gpu" or "gpu:N" (the N-th GPU device). Returns nullptr on failure.
+// cpu, auto, gpu[:N] or a named backend; returns nullptr on failure.
 ggml_backend_t causal_hift_init_backend(const std::string & device, int threads) {
-    ggml_backend_load_all();
-    if (device == "cpu") {
-        ggml_backend_t backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
-        if (backend) {
-            ggml_backend_cpu_set_n_threads(backend, std::max(1, threads));
-        }
-        return backend;
+    ggml_backend_t backend = omni_init_t2w_backend(device);
+    if (backend && ggml_backend_is_cpu(backend)) {
+        ggml_backend_cpu_set_n_threads(backend, std::max(1, threads));
     }
-    int index = 0;
-    if (device.rfind("gpu:", 0) == 0) {
-        try {
-            index = std::stoi(device.substr(4));
-        } catch (...) {
-            return nullptr;
-        }
-    } else if (device != "gpu") {
-        return nullptr;
-    }
-    int seen = 0;
-    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
-        auto dev = ggml_backend_dev_get(i);
-        if (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU && seen++ == index) {
-            return ggml_backend_dev_init(dev, nullptr);
-        }
-    }
-    return nullptr;
+    return backend;
 }
 
 } // namespace
@@ -442,7 +422,35 @@ struct CausalHiFTModel::Impl {
         if (skip_samples >= pcm->ne[0]) { return nullptr; }
         return skip_samples ? ggml_view_1d(ctx, pcm, pcm->ne[0] - skip_samples, skip_samples * sizeof(float)) : pcm;
     }
-    std::unique_ptr<Graph> build(int64_t frames, bool final) {
+    bool supports_streaming() {
+        auto dev = ggml_backend_get_device(backend);
+        for (bool final : { false, true }) {
+            auto graph = make_graph();
+            if (!graph) return false;
+            auto * mel = ggml_new_tensor_3d(graph->ctx, GGML_TYPE_F32, 4, 80, 1);
+            ggml_build_forward_expand(graph->graph, build_f0(graph->ctx, mel, final));
+            if (!omni_graph_device_supports_all_ops(dev, graph->graph, "CausalHiFT(f0)")) return false;
+        }
+        {
+            auto graph = make_graph();
+            if (!graph) return false;
+            auto * ctx = graph->ctx;
+            auto * f0    = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1);
+            auto * noise = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 9, 480);
+            auto * phase = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1, 9);
+            auto * dst   = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 480);
+            auto result = build_source(ctx, f0, noise, phase);
+            ggml_build_forward_expand(graph->graph, ggml_cpy(ctx, result.source, dst));
+            ggml_build_forward_expand(graph->graph, ggml_cpy(ctx, result.phase, phase));
+            if (!omni_graph_device_supports_all_ops(dev, graph->graph, "CausalHiFT(source)")) return false;
+        }
+        for (bool final : { false, true }) {
+            auto graph = decoder_graph(52, final);
+            if (!graph || !omni_graph_device_supports_all_ops(dev, graph->graph, "CausalHiFT(decoder)")) return false;
+        }
+        return true;
+    }
+    std::unique_ptr<Graph> decoder_graph(int64_t frames, bool final) {
         auto result = make_graph();
         if (!result) {
             return nullptr;
@@ -457,7 +465,11 @@ struct CausalHiFTModel::Impl {
         }
         ggml_set_output(result->pcm);
         ggml_build_forward_expand(result->graph, result->pcm);
-        if (!allocate_graph(*result)) {
+        return result;
+    }
+    std::unique_ptr<Graph> build(int64_t frames, bool final) {
+        auto result = decoder_graph(frames, final);
+        if (!result || !allocate_graph(*result)) {
             return nullptr;
         }
         return result;
@@ -490,6 +502,7 @@ static void enable_ranged_conv_transpose(ggml_backend_t backend) {
 std::shared_ptr<CausalHiFTWeights> causal_hift_weights_load(const std::string & path, const std::string & device,
                                                             int threads) {
     auto w = std::make_shared<CausalHiFTWeights>();
+    w->path = path;
     w->backend = causal_hift_init_backend(device, threads);
     if (!w->backend || !omni_use_independent_metal_queue(w->backend) ||
         !w->weights.hg_gguf_model_loader_load_from_file(path, w->backend)) {
@@ -583,6 +596,15 @@ bool CausalHiFTModel::init_from_weights(std::shared_ptr<CausalHiFTWeights> weigh
     try {
         // Build once at load time so missing decoder tensors fail before streaming.
         model->load_decoder_history();
+        // Invalid/missing device requests already failed above. If the chosen
+        // accelerator is valid but lacks vocoder ops, fall back to CPU vocoder.
+        if (!ggml_backend_is_cpu(model->backend) && !model->supports_streaming()) {
+            const std::string weights_path = model->w->path;
+            std::fprintf(stderr, "CausalHiFT: device %s lacks required vocoder ops; falling back to CPU vocoder\n",
+                         ggml_backend_name(model->backend));
+            model.reset();
+            return load(weights_path, "cpu", threads);
+        }
         if (!model->build(52, false)) {
             return false;
         }

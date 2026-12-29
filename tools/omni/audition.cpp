@@ -1412,7 +1412,10 @@ bool audition_audio_batch_encode(audition_ctx * ctx, const int n_threads, const 
     
     ggml_backend_sched_reset(ctx->sched.get());
     ggml_cgraph * gf = audition_audio_build_graph(ctx, audios);
-    ggml_backend_sched_alloc_graph(ctx->sched.get(), gf);
+    if (!ggml_backend_sched_alloc_graph(ctx->sched.get(), gf)) {
+        LOG_ERR("%s: failed to allocate audition graph\n", __func__);
+        return false;
+    }
 
     // set inputs
     const auto & model   = ctx->model;

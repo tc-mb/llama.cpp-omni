@@ -29,6 +29,21 @@ void omni_set_cuda_disable_graph(ggml_backend_t backend, bool disable);
 // Use a model-owned command queue on shared-memory Metal devices.
 bool omni_use_independent_metal_queue(ggml_backend_t backend);
 
+// Optional :N suffix; -1 for malformed or out-of-range integers.
+int omni_t2w_device_index(const std::string & device);
+
+// cpu, auto, gpu[:N], cuda[:N] or metal[:N]. Named backends require a matching registry.
+ggml_backend_t omni_init_t2w_backend(const std::string & device, std::string * backend_name_out = nullptr);
+
+// Return true only for default/auto device specifiers ("gpu", "gpu:0", "auto")
+// that are allowed to fall back to CPU on initialization failure.
+bool omni_t2w_device_allows_cpu_fallback(const std::string & device);
+
+// Verify that every compute node in a representative graph is supported by `dev`.
+bool omni_graph_device_supports_all_ops(ggml_backend_dev_t dev,
+                                        ggml_cgraph *      gf,
+                                        const char *       label = nullptr);
+
 namespace omni {
 namespace flow_matching {
 class fmDiT;
