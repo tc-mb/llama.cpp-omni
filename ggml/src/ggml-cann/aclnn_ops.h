@@ -910,6 +910,10 @@ void ggml_cann_flash_attn_ext(ggml_backend_cann_context & ctx, ggml_tensor * dst
  */
 void ggml_cann_gated_linear_attn(ggml_backend_cann_context & ctx, ggml_tensor * dst);
 
+#ifdef ASCEND_950PR
+void ggml_cann_gated_delta_net(ggml_backend_cann_context & ctx, ggml_tensor * dst);
+#endif
+
 /**
  * @brief Launches an asynchronous task using the memory allocator.
  *

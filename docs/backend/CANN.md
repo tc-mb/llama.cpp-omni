@@ -316,9 +316,28 @@ weight-cache HBM overhead), and optional grouped MoE prefill
 
 The 950PR build also enables:
 
+- **Fused Flash Attention** via `aclnnFusedInferAttentionScoreV5` (F16 KV,
+  `-fa on` / `-fa auto`, with no mask or a mask shared across heads). Non-950PR builds use
+  `aclnnFusedInferAttentionScoreV2`, which Ascend 950 rejects.
+- **Fused Gated Delta Net** via `aclnnRecurrentGatedDeltaRule` /
+  `aclnnChunkGatedDeltaRule` ([`GGML_CANN_FUSED_GDN`](#ggml_cann_fused_gdn),
+  enabled by default).
 - **1-D pooling** (`GGML_OP_POOL_1D`, `AVG` and `MAX`), **I32 `GGML_OP_CPY`**,
   **4D+ `FRACTAL_NZ` storage shapes** for `GGML_CANN_WEIGHT_NZ=on` (2-D F16
   weights), and F32 `FLOOR` / F32 `SCALE` with nonzero bias when `scale == 1`.
+
+Recommended runtime configuration for MiniCPM-o 5 (`Q4_K_M`) on `Ascend950PR_9579`:
+keep `GGML_CANN_KQUANT_CACHE_MIB=0` (default, so dense single-token decode uses
+fused K-quant GEMV rather than cached F32 `MatMulV3`), keep
+`GGML_CANN_KQUANT_GEMV=on` and `GGML_CANN_FUSED_GDN=on` (defaults), and set
+`GGML_CANN_KQUANT_FEW_ROW=on` with `-fa 1 -b 128 -ub 128`.
+
+Known 950PR limitations:
+
+- `BF16` routed `MUL_MAT_ID` currently falls back to CPU (use `Q4_K_M` or
+  `Q8_0` for NPU-offloaded MoE).
+- CANN 9.2.2's fused `GatedDeltaRule` kernels execute in `BF16` (see
+  [`GGML_CANN_FUSED_GDN`](#ggml_cann_fused_gdn)).
 
 **310P (experimental, tested on 310P3 with CANN 9.2.2).** Substitute
 `-DSOC_TYPE=Ascend310P3` and `build-310p` in the example above. The Cube path
@@ -481,6 +500,21 @@ accumulation directly in vector registers for:
   (including variable/pruned `top_k < 8`), supporting both broadcast (gate/up)
   and per-slot (down) activations while emitting `NaN` for out-of-range expert
   IDs without reading weights.
+
+### GGML_CANN_FUSED_GDN
+
+**Enabled by default on Ascend 950PR (`on`).** Controls fused
+`GGML_OP_GATED_DELTA_NET` execution via `aclnnRecurrentGatedDeltaRule` (`T = 1`)
+and `aclnnChunkGatedDeltaRule` (`T > 1`) on `Ascend950PR`.
+
+CANN 9.2.2's `GatedDeltaRule` kernels only accept `BF16` inputs/state (`F32` is
+rejected by the operator), so inputs and recurrent state are cast to `BF16`
+internally and outputs are cast back to `F32`. In a 128-token MiniCPM-o 5
+greedy decode test, the generated tokens matched the decomposed `F32` path.
+Synthetic `test-backend-ops -b CANN0 -o GATED_DELTA_NET`
+cases exhibit BF16 NMSE (~`1e-5`) above the test suite's strict F32 `1e-7`
+threshold. Set `GGML_CANN_FUSED_GDN=off` for the decomposed F32 path. This
+disables the fused operator, so backend tests skip it rather than validate it.
 
 ### GGML_CANN_KQUANT_FEW_ROW
 

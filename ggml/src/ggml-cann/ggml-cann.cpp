@@ -2150,6 +2150,11 @@ static bool ggml_cann_compute_forward(ggml_backend_cann_context & ctx, struct gg
         case GGML_OP_GATED_LINEAR_ATTN:
             ggml_cann_gated_linear_attn(ctx, dst);
             break;
+#ifdef ASCEND_950PR
+        case GGML_OP_GATED_DELTA_NET:
+            ggml_cann_gated_delta_net(ctx, dst);
+            break;
+#endif
         case GGML_OP_SSM_CONV:
             ggml_cann_ssm_conv(ctx, dst);
             break;
@@ -2873,6 +2878,38 @@ static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_ten
         case GGML_OP_COUNT_EQUAL:
         case GGML_OP_GATED_LINEAR_ATTN:
             return true;
+#ifdef ASCEND_950PR
+        case GGML_OP_GATED_DELTA_NET:
+            {
+                static const bool fused_gdn =
+                    parse_bool(get_env_as_lowercase("GGML_CANN_FUSED_GDN").value_or("on"));
+                if (!fused_gdn) {
+                    return false;
+                }
+                const ggml_tensor * q = op->src[0];
+                const ggml_tensor * k = op->src[1];
+                const ggml_tensor * v = op->src[2];
+                const ggml_tensor * g = op->src[3];
+                const ggml_tensor * b = op->src[4];
+                const ggml_tensor * s = op->src[5];
+                const int64_t       D   = v->ne[0];
+                const int64_t       H_k = q->ne[1];
+                const int64_t       H_v = v->ne[1];
+                const int64_t       T   = v->ne[2];
+                const int64_t       B   = v->ne[3];
+                return q->type == GGML_TYPE_F32 && k->type == GGML_TYPE_F32 && v->type == GGML_TYPE_F32 &&
+                       g->type == GGML_TYPE_F32 && b->type == GGML_TYPE_F32 && s->type == GGML_TYPE_F32 &&
+                       op->type == GGML_TYPE_F32 && ggml_is_contiguous(g) && ggml_is_contiguous(b) &&
+                       ggml_is_contiguous(s) && ggml_is_contiguous(op) &&
+                       D >= 32 && D % 16 == 0 && H_k > 0 && H_v % H_k == 0 &&
+                       q->ne[0] == D && k->ne[0] == D && k->ne[1] == H_k &&
+                       q->ne[2] == T && k->ne[2] == T && q->ne[3] == B && k->ne[3] == B &&
+                       g->ne[0] == 1 && g->ne[1] == H_v && g->ne[2] == T && g->ne[3] == B &&
+                       b->ne[0] == 1 && b->ne[1] == H_v && b->ne[2] == T && b->ne[3] == B &&
+                       s->ne[0] == D * D * H_v && s->ne[1] == 1 && s->ne[2] == B && s->ne[3] == 1 &&
+                       ggml_nelements(op) == B * H_v * D * (T + D);
+            }
+#endif
         case GGML_OP_OUT_PROD:
             {
 #ifdef ASCEND_310P
@@ -2912,12 +2949,18 @@ static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_ten
                 // FA not support on 310p device
                 return false;
 #endif
-                // This backend uses aclnnFusedInferAttentionScoreV2. Ascend 950 rejects V1-V4.
+#ifndef ASCEND_950PR
+                // Non-950PR builds use aclnnFusedInferAttentionScoreV2, which Ascend 950 rejects.
                 if (std::string_view(ggml_backend_dev_description(dev)).rfind("Ascend950", 0) == 0) {
                     return false;
                 }
+#endif
                 // derived from [ggml-cuda.cu]
                 if (op->src[1]->type != GGML_TYPE_F16 || op->src[2]->type != GGML_TYPE_F16) {
+                    return false;
+                }
+                // The PSE path broadcasts a single mask across all query heads.
+                if (op->src[3] && (op->src[3]->type != GGML_TYPE_F16 || op->src[3]->ne[2] != 1)) {
                     return false;
                 }
                 if (op->src[1]->type != GGML_TYPE_F16 && op->src[1]->type != GGML_TYPE_F32 &&

@@ -43,7 +43,11 @@
 #include <aclnnop/aclnn_eq_tensor.h>
 #include <aclnnop/aclnn_exp.h>
 #include <aclnnop/aclnn_fill_scalar.h>
-#include <aclnnop/aclnn_fused_infer_attention_score_v2.h>
+#ifdef ASCEND_950PR
+#    include <aclnnop/aclnn_fused_infer_attention_score_v5.h>
+#else
+#    include <aclnnop/aclnn_fused_infer_attention_score_v2.h>
+#endif
 #include <aclnnop/aclnn_ger.h>
 #include <aclnnop/aclnn_group_norm.h>
 #include <aclnnop/aclnn_gather_v2.h>
@@ -65,6 +69,9 @@
 #include <aclnnop/aclnn_permute.h>
 #include <aclnnop/aclnn_pow.h>
 #include <aclnnop/aclnn_pow_tensor_tensor.h>
+#ifdef ASCEND_950PR
+#    include <aclnnop/aclnn_chunk_gated_delta_rule.h>
+#endif
 #include <aclnnop/aclnn_recurrent_gated_delta_rule.h>
 #include <aclnnop/aclnn_reduce_sum.h>
 #include <aclnnop/aclnn_reflection_pad1d.h>
@@ -4081,7 +4088,8 @@ void ggml_cann_flash_attn_ext(ggml_backend_cann_context & ctx, ggml_tensor * dst
         acl_v_tensor = ggml_cann_create_tensor(src2, src2_bsnd_ne, src2_bsnd_nb, GGML_MAX_DIMS);
 
         // Step 2.5: Pad Q, K, V along head dimension if D is not a multiple of 16
-        //           (required by FusedInferAttentionScoreV2)
+        //           (required by FusedInferAttentionScoreV2/V5), and ensure Q, K, V
+        //           are contiguous in BSND layout when required (V5 non-PA requires contiguous K/V).
         const int64_t D         = src0->ne[0];
         const int64_t D_padded  = GGML_PAD(D, 16);
         const bool needs_padding = (D != D_padded);
@@ -4116,6 +4124,33 @@ void ggml_cann_flash_attn_ext(ggml_backend_cann_context & ctx, ggml_tensor * dst
             src0_bsnd_ne[0] = D_padded;
             src1_bsnd_ne[0] = D_padded;
             src2_bsnd_ne[0] = D_padded;
+        } else {
+            auto ensure_contiguous = [&](acl_tensor_ptr & tensor, int64_t * bsnd_ne, const size_t * bsnd_nb,
+                                         ggml_cann_pool_alloc & allocator) {
+                if (bsnd_nb[0] == faElemSize &&
+                    bsnd_nb[1] == bsnd_nb[0] * (size_t) bsnd_ne[0] &&
+                    bsnd_nb[2] == bsnd_nb[1] * (size_t) bsnd_ne[1] &&
+                    bsnd_nb[3] == bsnd_nb[2] * (size_t) bsnd_ne[2]) {
+                    return;
+                }
+                size_t cont_nb[GGML_MAX_DIMS];
+                cont_nb[0] = faElemSize;
+                for (int i = 1; i < GGML_MAX_DIMS; ++i) {
+                    cont_nb[i] = cont_nb[i - 1] * (size_t) bsnd_ne[i - 1];
+                }
+                int64_t nelements = bsnd_ne[0] * bsnd_ne[1] * bsnd_ne[2] * bsnd_ne[3];
+                void *  buffer    = allocator.alloc(nelements * faElemSize);
+                acl_tensor_ptr cont =
+                    ggml_cann_create_tensor(buffer, faDataType, faElemSize, bsnd_ne, cont_nb, GGML_MAX_DIMS);
+                cann_copy(ctx, tensor.get(), cont.get());
+                tensor = std::move(cont);
+            };
+
+            if (ggml_cann_type_mapping(src0->type) == faDataType) {
+                ensure_contiguous(acl_q_tensor, src0_bsnd_ne, src0_bsnd_nb, q_pad_allocator);
+            }
+            ensure_contiguous(acl_k_tensor, src1_bsnd_ne, src1_bsnd_nb, k_pad_allocator);
+            ensure_contiguous(acl_v_tensor, src2_bsnd_ne, src2_bsnd_nb, v_pad_allocator);
         }
 
         // Step 3: create the PSEShift tensor if needed
@@ -4224,6 +4259,39 @@ void ggml_cann_flash_attn_ext(ggml_backend_cann_context & ctx, ggml_tensor * dst
             fa_dst_tensor = ggml_cann_create_tensor(dst);
         }
 
+#ifdef ASCEND_950PR
+        int64_t queryQuantMode = 0;
+        int64_t pseType        = 0;
+        // High-precision inner accumulation avoids FP16 softmax/matmul drift on 950PR.
+        innerPrecise           = 1;
+        GGML_CANN_CALL_ACLNN_OP(ctx, FusedInferAttentionScoreV5, acl_q_tensor.get(), acl_k_tensor_list.get(),
+                                acl_v_tensor_list.get(),               // q, k, v
+                                bcast_pse_tensor.get(), nullptr,       // pse, mask
+                                nullptr, nullptr,                      // actSeqLen, actSeqLenkv
+                                nullptr, nullptr,                      // deqScale1, quantScale1
+                                nullptr, nullptr, nullptr,             // deqScale2, quantScale2, quantOffset2
+                                nullptr, nullptr,                      // antiquantScale, antiquantOffset
+                                nullptr,                               // blockTable
+                                nullptr, nullptr,                      // qPadSize, kvPadSize
+                                nullptr, nullptr,                      // kAntiquantScale, kAntiQuantOffset
+                                nullptr, nullptr,                      // vAntiquantScale, vAntiQuantOffset
+                                nullptr, nullptr, nullptr,             // kSharedPrefix, vSharedPrefix, actSharedLen
+                                nullptr, nullptr, nullptr,             // queryRope, keyRope, keyRopeAntiquantScale
+                                nullptr, nullptr,                      // dequantScaleQuery, learnableSink
+                                nullptr, nullptr,                      // qStartIdx, kvStartIdx
+                                numHeads, scaleValue,                  // heads, scaleValue
+                                preTokens, nextTokens,                 // preTokens, nextTokens
+                                layout,                                // inputLayout
+                                numKeyValueHeads,                      // numKVHeads
+                                sparseMode, innerPrecise,              // sparseMode, innerPrecise
+                                blockSize, antiquantMode,              // blockSize, antiquantMode
+                                softmaxLseFlag,                        // softmaxLseFlag
+                                keyAntiquantMode, valueAntiquantMode,  // keyAntiqMode, valueAntiqMode
+                                queryQuantMode, pseType,               // queryQuantMode, pseType
+                                fa_dst_tensor.get(),                   // attentionOut
+                                nullptr                                // softmaxLse
+        );
+#else
         GGML_CANN_CALL_ACLNN_OP(ctx, FusedInferAttentionScoreV2, acl_q_tensor.get(), acl_k_tensor_list.get(),
                                 acl_v_tensor_list.get(),               // q, k, v
                                 bcast_pse_tensor.get(), nullptr,       // pse, mask
@@ -4247,6 +4315,7 @@ void ggml_cann_flash_attn_ext(ggml_backend_cann_context & ctx, ggml_tensor * dst
                                 fa_dst_tensor.get(),                   // attentionOut
                                 nullptr                                // softmaxLse
         );
+#endif
 
         // Step 6: post-processing — slice padded output and/or cast to f32
         if (needs_padding) {
@@ -4600,4 +4669,164 @@ void ggml_cann_gated_linear_attn(ggml_backend_cann_context & ctx, ggml_tensor * 
         }
     }
 }
+
+#ifdef ASCEND_950PR
+void ggml_cann_gated_delta_net(ggml_backend_cann_context & ctx, ggml_tensor * dst) {
+    ggml_tensor * src_q     = dst->src[0];  // [D, H_k, T, B]
+    ggml_tensor * src_k     = dst->src[1];  // [D, H_k, T, B]
+    ggml_tensor * src_v     = dst->src[2];  // [D, H_v, T, B]
+    ggml_tensor * src_g     = dst->src[3];  // [1, H_v, T, B]
+    ggml_tensor * src_beta  = dst->src[4];  // [1, H_v, T, B]
+    ggml_tensor * src_state = dst->src[5];  // [D*D*H_v, 1, B, 1]
+
+    const int64_t D   = src_v->ne[0];
+    const int64_t H_k = src_q->ne[1];
+    const int64_t H_v = src_v->ne[1];
+    const int64_t T   = src_v->ne[2];
+    const int64_t B   = src_v->ne[3];
+    const int64_t BT  = B * T;
+
+    GGML_ASSERT(src_q->ne[0] == D && src_k->ne[0] == D && src_k->ne[1] == H_k);
+    GGML_ASSERT(H_v % H_k == 0 && src_g->ne[0] == 1 && src_beta->ne[0] == 1 && src_state->ne[1] == 1);
+
+    constexpr size_t bf16_sz = sizeof(uint16_t);
+    constexpr size_t f32_sz  = sizeof(float);
+    constexpr size_t i32_sz  = sizeof(int32_t);
+
+    auto make_cont_nb = [](const int64_t * ne, size_t * nb, int dims, size_t elem) {
+        nb[0] = elem;
+        for (int i = 1; i < dims; ++i) {
+            nb[i] = nb[i - 1] * (size_t) ne[i - 1];
+        }
+    };
+
+    // Cast q, k, v to contiguous BF16 [D, H, T, B] (aclnnCast handles strided/permuted inputs).
+    auto cast_qkv_bf16 = [&](ggml_tensor * src, ggml_cann_pool_alloc & alloc, ggml_cann_pool_alloc & rep_alloc,
+                             int64_t H_src, bool repeat_to_hv) -> acl_tensor_ptr {
+        int64_t ne4[4] = { D, H_src, T, B };
+        size_t  nb4[4];
+        make_cont_nb(ne4, nb4, 4, bf16_sz);
+        void *         buf = alloc.alloc((size_t) (B * T * H_src * D) * bf16_sz);
+        acl_tensor_ptr acl_src = ggml_cann_create_tensor(src);
+        acl_tensor_ptr acl_bf16 =
+            ggml_cann_create_tensor(buf, ACL_BF16, bf16_sz, ne4, nb4, 4);
+        aclnn_cast(ctx, acl_src.get(), acl_bf16.get(), ACL_BF16);
+
+        void * final_buf = buf;
+        if (repeat_to_hv && H_src != H_v) {
+            // GGML maps v-head iv1 -> iv1 % H_k (cyclic tiling), whereas CANN GDN uses grouped iv1 / (H_v / H_k).
+            // Repeating along the head dimension matches GGML's cyclic indexing exactly.
+            int64_t rep_ne4[4] = { D, H_v, T, B };
+            size_t  rep_nb4[4];
+            make_cont_nb(rep_ne4, rep_nb4, 4, bf16_sz);
+            final_buf = rep_alloc.alloc((size_t) (B * T * H_v * D) * bf16_sz);
+            acl_tensor_ptr acl_rep =
+                ggml_cann_create_tensor(final_buf, ACL_BF16, bf16_sz, rep_ne4, rep_nb4, 4);
+            int64_t repeats[4] = { 1, 1, H_v / H_src, 1 };  // ACL order: [B, T, H, D]
+            aclnn_repeat(ctx, acl_bf16.get(), acl_rep.get(), repeats);
+        }
+
+        int64_t ne3[3] = { D, H_v, BT };
+        size_t  nb3[3];
+        make_cont_nb(ne3, nb3, 3, bf16_sz);
+        return ggml_cann_create_tensor(final_buf, ACL_BF16, bf16_sz, ne3, nb3, 3);
+    };
+
+    ggml_cann_pool_alloc q_alloc(ctx.pool()), q_rep_alloc(ctx.pool());
+    ggml_cann_pool_alloc k_alloc(ctx.pool()), k_rep_alloc(ctx.pool());
+    ggml_cann_pool_alloc v_alloc(ctx.pool()), v_rep_alloc(ctx.pool());
+    acl_tensor_ptr acl_q = cast_qkv_bf16(src_q, q_alloc, q_rep_alloc, H_k, true);
+    acl_tensor_ptr acl_k = cast_qkv_bf16(src_k, k_alloc, k_rep_alloc, H_k, true);
+    acl_tensor_ptr acl_v = cast_qkv_bf16(src_v, v_alloc, v_rep_alloc, H_v, false);
+
+    // beta: [1, H_v, T, B] F32 -> [BT, H_v] BF16
+    int64_t bg_ne2[2] = { H_v, BT };
+    size_t  bg_nb2_f32[2], bg_nb2_bf16[2];
+    make_cont_nb(bg_ne2, bg_nb2_f32, 2, f32_sz);
+    make_cont_nb(bg_ne2, bg_nb2_bf16, 2, bf16_sz);
+
+    ggml_cann_pool_alloc beta_alloc(ctx.pool(), (size_t) (BT * H_v) * bf16_sz);
+    acl_tensor_ptr       acl_beta_f32 =
+        ggml_cann_create_tensor(src_beta->data, ACL_FLOAT, f32_sz, bg_ne2, bg_nb2_f32, 2);
+    acl_tensor_ptr acl_beta =
+        ggml_cann_create_tensor(beta_alloc.get(), ACL_BF16, bf16_sz, bg_ne2, bg_nb2_bf16, 2);
+    aclnn_cast(ctx, acl_beta_f32.get(), acl_beta.get(), ACL_BF16);
+
+    // g: [1, H_v, T, B] F32 -> [BT, H_v] F32 (already contiguous)
+    acl_tensor_ptr acl_g = ggml_cann_create_tensor(src_g->data, ACL_FLOAT, f32_sz, bg_ne2, bg_nb2_f32, 2);
+
+    // state: [D*D*H_v, 1, B] F32 -> [B, H_v, D, D] BF16 (GGML order: [D, D, H_v, B])
+    int64_t s_ne4[4] = { D, D, H_v, B };
+    size_t  s_nb4_f32[4], s_nb4_bf16[4];
+    make_cont_nb(s_ne4, s_nb4_f32, 4, f32_sz);
+    make_cont_nb(s_ne4, s_nb4_bf16, 4, bf16_sz);
+
+    const size_t         state_elems = (size_t) (B * H_v * D * D);
+    ggml_cann_pool_alloc s_alloc(ctx.pool(), state_elems * bf16_sz);
+    acl_tensor_ptr       acl_s_f32 =
+        ggml_cann_create_tensor(src_state->data, ACL_FLOAT, f32_sz, s_ne4, s_nb4_f32, 4);
+    acl_tensor_ptr acl_s = ggml_cann_create_tensor(s_alloc.get(), ACL_BF16, bf16_sz, s_ne4, s_nb4_bf16, 4);
+    aclnn_cast(ctx, acl_s_f32.get(), acl_s.get(), ACL_BF16);
+
+    // actualSeqLengths: [B] int32 filled with T (pure device op, graph-capture safe)
+    int64_t              seq_ne[1] = { B };
+    size_t               seq_nb[1] = { i32_sz };
+    ggml_cann_pool_alloc seq_alloc(ctx.pool(), (size_t) B * i32_sz);
+    acl_tensor_ptr       acl_seq = ggml_cann_create_tensor(seq_alloc.get(), ACL_INT32, i32_sz, seq_ne, seq_nb, 1);
+    int32_t              t_val   = (int32_t) T;
+    acl_scalar_ptr       t_sc    = ggml_cann_create_scalar(&t_val, ACL_INT32);
+    GGML_CANN_CALL_ACLNN_OP(ctx, InplaceFillScalar, acl_seq.get(), t_sc.get());
+
+    // Output BF16: [BT, H_v, D]
+    int64_t out_ne3[3] = { D, H_v, BT };
+    size_t  out_nb3_bf16[3], out_nb3_f32[3];
+    make_cont_nb(out_ne3, out_nb3_bf16, 3, bf16_sz);
+    make_cont_nb(out_ne3, out_nb3_f32, 3, f32_sz);
+
+    const size_t         out_elems = (size_t) (BT * H_v * D);
+    ggml_cann_pool_alloc out_alloc(ctx.pool(), out_elems * bf16_sz);
+    acl_tensor_ptr       acl_out_bf16 =
+        ggml_cann_create_tensor(out_alloc.get(), ACL_BF16, bf16_sz, out_ne3, out_nb3_bf16, 3);
+
+    const float scale = 1.0f / sqrtf((float) D);
+
+    ggml_cann_pool_alloc final_s_alloc(ctx.pool());
+    acl_tensor_ptr       acl_final_s;
+
+    if (T == 1) {
+        // ssmStateIndices: [0, 1, ..., B-1]
+        ggml_cann_pool_alloc idx_alloc(ctx.pool(), (size_t) B * i32_sz);
+        acl_tensor_ptr       acl_idx = ggml_cann_create_tensor(idx_alloc.get(), ACL_INT32, i32_sz, seq_ne, seq_nb, 1);
+        if (B == 1) {
+            int32_t        zero = 0;
+            acl_scalar_ptr z_sc = ggml_cann_create_scalar(&zero, ACL_INT32);
+            GGML_CANN_CALL_ACLNN_OP(ctx, InplaceFillScalar, acl_idx.get(), z_sc.get());
+        } else {
+            int32_t        s0 = 0, s1 = (int32_t) B, st = 1;
+            acl_scalar_ptr sc_start = ggml_cann_create_scalar(&s0, ACL_INT32);
+            acl_scalar_ptr sc_end   = ggml_cann_create_scalar(&s1, ACL_INT32);
+            acl_scalar_ptr sc_step  = ggml_cann_create_scalar(&st, ACL_INT32);
+            GGML_CANN_CALL_ACLNN_OP(ctx, Arange, sc_start.get(), sc_end.get(), sc_step.get(), acl_idx.get());
+        }
+        GGML_CANN_CALL_ACLNN_OP(ctx, RecurrentGatedDeltaRule, acl_q.get(), acl_k.get(), acl_v.get(), acl_beta.get(),
+                                acl_s.get(), acl_seq.get(), acl_idx.get(), acl_g.get(), nullptr, nullptr, scale,
+                                acl_out_bf16.get());
+        acl_final_s = std::move(acl_s);
+    } else {
+        void * final_s_buf = final_s_alloc.alloc(state_elems * bf16_sz);
+        acl_final_s = ggml_cann_create_tensor(final_s_buf, ACL_BF16, bf16_sz, s_ne4, s_nb4_bf16, 4);
+        GGML_CANN_CALL_ACLNN_OP(ctx, ChunkGatedDeltaRule, acl_q.get(), acl_k.get(), acl_v.get(), acl_beta.get(),
+                                acl_s.get(), acl_seq.get(), acl_g.get(), scale, acl_out_bf16.get(), acl_final_s.get());
+    }
+
+    // Cast attn_out and final_state back to dst (F32): [attn_out | state_out]
+    acl_tensor_ptr acl_dst_out =
+        ggml_cann_create_tensor(dst->data, ACL_FLOAT, f32_sz, out_ne3, out_nb3_f32, 3);
+    aclnn_cast(ctx, acl_out_bf16.get(), acl_dst_out.get(), ACL_FLOAT);
+
+    acl_tensor_ptr acl_dst_state =
+        ggml_cann_create_tensor(static_cast<float *>(dst->data) + out_elems, ACL_FLOAT, f32_sz, s_ne4, s_nb4_f32, 4);
+    aclnn_cast(ctx, acl_final_s.get(), acl_dst_state.get(), ACL_FLOAT);
+}
+#endif
 
