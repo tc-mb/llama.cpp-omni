@@ -208,11 +208,73 @@ struct vision_model {
 
 };
 
-struct vision_ctx {
+// Owner of the read-only vision weights: the vision_model tensors, tensor
+// metadata, data ctx and weight buffer are loaded once; execution contexts
+// borrow these tensors. backend is the device the weight buffer is allocated on
+// and lives as long as the weights. The CoreML path only keeps hparams and the
+// host position table here.
+struct vision_weights {
     vision_model model;
 
     gguf_context_ptr ctx_gguf;
     ggml_context_ptr ctx_data;
+
+    ggml_backend_t backend = nullptr;
+    ggml_backend_t backend_cpu = nullptr;
+    ggml_backend_buffer_ptr buf;
+
+    size_t buffer_size = 0;  // weight buffer bytes, for the "loaded once" log
+
+    // Host copy of the learned position table (CoreML path).
+    std::vector<float> pos_table;   // [nps * nps * dim]
+    int pos_table_nps = 0;          // bucket table side
+    int pos_table_dim = 0;          // ViT width
+
+    vision_weights(vision_context_params & ctx_params) {
+        backend_cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+        if (!backend_cpu) {
+            throw std::runtime_error("failed to initialize CPU backend");
+        }
+        if (ctx_params.use_gpu) {
+            auto backend_name = std::getenv("Omni_BACKEND_DEVICE");
+            if (backend_name != nullptr) {
+                backend = ggml_backend_init_by_name(backend_name, nullptr);
+                if (!backend) {
+                    LOG_WRN("%s: Warning: Failed to initialize \"%s\" backend, falling back to default GPU backend\n", __func__, backend_name);
+                }
+            }
+            if (!backend) {
+                backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nullptr);
+                backend = backend ? backend : ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU, nullptr);
+            }
+        }
+
+        if (backend) {
+            LOG_INF("%s: vision weights using %s backend\n", __func__, ggml_backend_name(backend));
+        } else {
+            backend = backend_cpu;
+            LOG_INF("%s: vision weights using CPU backend\n", __func__);
+        }
+    }
+
+    ~vision_weights() {
+        ggml_backend_free(backend);
+        if (backend != backend_cpu) {
+            ggml_backend_free(backend_cpu);
+        }
+    }
+};
+
+// Execution ctx: borrows vision_weights tensors and creates its own backend,
+// sched, compute buffer and per-session slicing/batch configuration.
+struct vision_ctx {
+    // Weight owner: the shared path keeps it external (owns_weights=false);
+    // the vision_init entry creates and destroys its own (true).
+    vision_weights * weights = nullptr;
+    bool owns_weights = false;
+
+    // Alias of weights->model so graph code keeps using ctx->model.
+    vision_model & model;
 
     std::vector<uint8_t> buf_compute_meta;
 
@@ -221,7 +283,6 @@ struct vision_ctx {
 
     ggml_backend_t backend = nullptr;
     ggml_backend_t backend_cpu = nullptr;
-    ggml_backend_buffer_ptr buf;
 
     int max_nodes = 8192;
     
@@ -257,11 +318,6 @@ struct vision_ctx {
     int coreml_grid_h   = 0;
     bool coreml_deferred = false;
 
-    // Host copy of the learned position table.
-    std::vector<float> pos_table;   // [nps * nps * dim]
-    int pos_table_nps = 0;          // bucket table side
-    int pos_table_dim = 0;          // ViT width
-
     // TensorRT engine path
     std::string trt_engine_path;
 
@@ -271,7 +327,8 @@ struct vision_ctx {
     bool debug_graph = false;
     std::vector<ggml_tensor *> debug_print_tensors;
 
-    vision_ctx(vision_context_params & ctx_params) {
+    vision_ctx(vision_context_params & ctx_params, vision_weights * w)
+            : weights(w), model(w->model) {
         debug_graph = std::getenv("Omni_DEBUG_GRAPH") != nullptr;
         fprintf(stderr, "[trace] ctx: cpu backend init\n"); fflush(stderr);
         backend_cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
@@ -1424,7 +1481,7 @@ struct vision_model_loader {
     }
 
     /// Load only the learned position table (used by the CoreML path).
-    void load_position_table(vision_ctx & ctx_vision) {
+    void load_position_table(vision_weights & w) {
         vtrace("[pt] start\n");
         const int64_t n_tensors = gguf_get_n_tensors(ctx_gguf.get());
         int64_t idx = -1;
@@ -1468,7 +1525,7 @@ struct vision_model_loader {
         }
         fin.seekg((std::streamoff) file_off, std::ios::beg);
 
-        ctx_vision.pos_table.assign(n_total, 0.0f);
+        w.pos_table.assign(n_total, 0.0f);
         const size_t bytes = ggml_row_size(type, (int64_t) n_total);
         std::vector<uint8_t> raw(bytes);
         fin.read((char *) raw.data(), (std::streamsize) bytes);
@@ -1479,14 +1536,14 @@ struct vision_model_loader {
         if (!traits || !traits->to_float) {
             throw std::runtime_error("vision: position table type has no to_float");
         }
-        traits->to_float(raw.data(), ctx_vision.pos_table.data(), (int64_t) n_total);
+        traits->to_float(raw.data(), w.pos_table.data(), (int64_t) n_total);
 
-        ctx_vision.pos_table_nps = (int) nps;
-        ctx_vision.pos_table_dim = (int) dim;
+        w.pos_table_nps = (int) nps;
+        w.pos_table_dim = (int) dim;
     }
 
-    void load_tensors(vision_ctx & ctx_vision) {
-        auto & model = ctx_vision.model;
+    void load_tensors(vision_weights & w) {
+        auto & model = w.model;
         auto & hparams = model.hparams;
         std::map<std::string, size_t> tensor_offset;
         std::vector<ggml_tensor *> tensors_to_load;
@@ -1504,8 +1561,8 @@ struct vision_model_loader {
             /*.mem_buffer =*/ NULL,
             /*.no_alloc =*/ true,
         };
-        ctx_vision.ctx_data.reset(ggml_init(params));
-        if (!ctx_vision.ctx_data) {
+        w.ctx_data.reset(ggml_init(params));
+        if (!w.ctx_data) {
             throw std::runtime_error(string_format("%s: failed to init ggml context\n", __func__));
         }
 
@@ -1531,7 +1588,7 @@ struct vision_model_loader {
             if (cur) {
                 tensors_to_load.push_back(cur);
                 // add tensors to context
-                ggml_tensor * data_tensor = ggml_dup_tensor(ctx_vision.ctx_data.get(), cur);
+                ggml_tensor * data_tensor = ggml_dup_tensor(w.ctx_data.get(), cur);
                 ggml_set_name(data_tensor, cur->name);
                 cur = data_tensor;
             }
@@ -1664,11 +1721,12 @@ struct vision_model_loader {
             }
 
             // alloc memory and offload data
-            ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(ctx_vision.backend);
-            ctx_vision.buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(ctx_vision.ctx_data.get(), buft));
-            ggml_backend_buffer_set_usage(ctx_vision.buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+            ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(w.backend);
+            w.buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(w.ctx_data.get(), buft));
+            ggml_backend_buffer_set_usage(w.buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+            w.buffer_size = ggml_backend_buffer_get_size(w.buf.get());
             for (auto & t : tensors_to_load) {
-                ggml_tensor * cur = ggml_get_tensor(ctx_vision.ctx_data.get(), t->name);
+                ggml_tensor * cur = ggml_get_tensor(w.ctx_data.get(), t->name);
                 const size_t offset = tensor_offset[t->name];
                 fin.seekg(offset, std::ios::beg);
                 if (!fin) {
@@ -1688,32 +1746,6 @@ struct vision_model_loader {
             fin.close();
 
             LOG_DBG("%s: loaded %zu tensors from %s\n", __func__, tensors_to_load.size(), fname.c_str());
-        }
-    }
-
-    void alloc_compute_meta(vision_ctx & ctx_vision) {
-        const auto & hparams = ctx_vision.model.hparams;
-        ctx_vision.buf_compute_meta.resize(ctx_vision.max_nodes * ggml_tensor_overhead() + ggml_graph_overhead());
-
-        // create a fake batch
-        vision_image_f32_batch batch;
-        vision_image_f32_ptr img(vision_image_f32_init());
-        img->nx = hparams.warmup_image_size;    
-        img->ny = hparams.warmup_image_size;
-        batch.entries.push_back(std::move(img));
-
-        ggml_cgraph * gf = vision_image_build_graph(&ctx_vision, batch);
-        ggml_backend_sched_reserve(ctx_vision.sched.get(), gf);
-
-        for (size_t i = 0; i < ctx_vision.backend_ptrs.size(); ++i) {
-            ggml_backend_t backend = ctx_vision.backend_ptrs[i];
-            ggml_backend_buffer_type_t buft = ctx_vision.backend_buft[i];
-            size_t size = ggml_backend_sched_get_buffer_size(ctx_vision.sched.get(), backend);
-            if (size > 1) {
-                LOG_INF("%s: %10s compute buffer size = %8.2f MiB\n", __func__,
-                        ggml_backend_buft_name(buft),
-                        size / 1024.0 / 1024.0);
-            }
         }
     }
 
@@ -1798,11 +1830,11 @@ static const float * coreml_position_rows(vision_ctx * ctx, int capacity, int gr
     static thread_local std::deque<std::pair<int, std::vector<float>>> cache;
     static thread_local size_t cache_bytes = 0;
 
-    if (ctx->pos_table_nps > 0 && !ctx->pos_table.empty()) {
+    if (ctx->weights->pos_table_nps > 0 && !ctx->weights->pos_table.empty()) {
         // Position table already loaded by init.
-        const int nps = ctx->pos_table_nps;
-        const int dim = ctx->pos_table_dim;
-        const auto & table = ctx->pos_table;
+        const int nps = ctx->weights->pos_table_nps;
+        const int dim = ctx->weights->pos_table_dim;
+        const auto & table = ctx->weights->pos_table;
         std::vector<float> rows((size_t) capacity * dim, 0.0f);
 
         // Strip order is row-major: slot idx is (y = idx / grid_w, x = idx % grid_w).
@@ -1945,9 +1977,56 @@ static int resolve_coreml_units(int from_params) {
     return units;
 }
 
+// Reserve the compute buffer for one execution ctx: run a sched reserve on the
+// warmup graph and log the per-backend compute buffer sizes. Weight buffers are
+// not allocated here.
+static void vision_alloc_compute_meta(vision_ctx & ctx_vision) {
+    const auto & hparams = ctx_vision.model.hparams;
+    ctx_vision.buf_compute_meta.resize(ctx_vision.max_nodes * ggml_tensor_overhead() + ggml_graph_overhead());
+
+    // create a fake batch
+    vision_image_f32_batch batch;
+    vision_image_f32_ptr img(vision_image_f32_init());
+    img->nx = hparams.warmup_image_size;    
+    img->ny = hparams.warmup_image_size;
+    batch.entries.push_back(std::move(img));
+
+    ggml_cgraph * gf = vision_image_build_graph(&ctx_vision, batch);
+    ggml_backend_sched_reserve(ctx_vision.sched.get(), gf);
+
+    for (size_t i = 0; i < ctx_vision.backend_ptrs.size(); ++i) {
+        ggml_backend_t backend = ctx_vision.backend_ptrs[i];
+        ggml_backend_buffer_type_t buft = ctx_vision.backend_buft[i];
+        size_t size = ggml_backend_sched_get_buffer_size(ctx_vision.sched.get(), backend);
+        if (size > 1) {
+            LOG_INF("%s: %10s compute buffer size = %8.2f MiB\n", __func__,
+                    ggml_backend_buft_name(buft),
+                    size / 1024.0 / 1024.0);
+        }
+    }
+}
+
+
 struct vision_ctx * vision_init(const char * fname, struct vision_context_params ctx_params) {
     vision_g_logger_state.verbosity_thold = ctx_params.verbosity;
+#if defined(ENABLE_COREML)
+    const bool want_coreml = ctx_params.coreml_model_path && ctx_params.coreml_model_path[0] != '\0';
+#else
+    const bool want_coreml = false;
+#endif
+    if (!want_coreml) {
+        vision_weights * w = vision_weights_load(fname, ctx_params);
+        if (w == nullptr) {
+            return nullptr;
+        }
+        return vision_init_from_weights(w, ctx_params, true);
+    }
+
+    // CoreML encoder path: the encoder handles the tower, so the ggml weights
+    // are only loaded if the encoder is unavailable. The CoreML encoder is a
+    // process-wide singleton, so this path stays per-session.
     vision_ctx * ctx_vision = nullptr;
+    vision_weights * w = nullptr;
 
     try {
         // Probe the encoder first; it decides whether a GPU backend is needed.
@@ -1955,33 +2034,31 @@ struct vision_ctx * vision_init(const char * fname, struct vision_context_params
         bool   coreml_planned = false;
         int    planned_capacity = 0, planned_tokens = 0, planned_embed = 0, planned_pos = 0;
 #if defined(ENABLE_COREML)
-        if (ctx_params.coreml_model_path && ctx_params.coreml_model_path[0] != '\0') {
-            if (g_preloaded_encoder != nullptr) {
-                coreml_encoder = g_preloaded_encoder;
-                g_preloaded_encoder = nullptr;
-                fprintf(stderr, "[vision] using preloaded encoder\n"); fflush(stderr);
+        if (g_preloaded_encoder != nullptr) {
+            coreml_encoder = g_preloaded_encoder;
+            g_preloaded_encoder = nullptr;
+            fprintf(stderr, "[vision] using preloaded encoder\n"); fflush(stderr);
+            coreml_planned = true;
+        } else {
+            // Read shapes only; load the model lazily on first encode.
+            const int rc = clip_coreml_read_shapes(ctx_params.coreml_model_path,
+                                                   nullptr, &planned_capacity, &planned_tokens,
+                                                   &planned_embed, &planned_pos);
+            if (rc == 0) {
                 coreml_planned = true;
+                fprintf(stderr, "[vision] encoder planned from metadata: %d patches -> %d tokens\n",
+                        planned_capacity, planned_tokens);
+                fflush(stderr);
             } else {
-                // Read shapes only; load the model lazily on first encode.
-                const int rc = clip_coreml_read_shapes(ctx_params.coreml_model_path,
-                                                       nullptr, &planned_capacity, &planned_tokens,
-                                                       &planned_embed, &planned_pos);
-                if (rc == 0) {
-                    coreml_planned = true;
-                    fprintf(stderr, "[vision] encoder planned from metadata: %d patches -> %d tokens\n",
-                            planned_capacity, planned_tokens);
-                    fflush(stderr);
-                } else {
-                    // Fall back to loading now if shapes are unavailable.
-                    coreml_encoder = const_cast<void *>(
-                        clip_coreml_loadModel_units(ctx_params.coreml_model_path,
-                                                    resolve_coreml_units(ctx_params.coreml_compute_units)));
-                    coreml_planned = coreml_encoder != nullptr;
-                }
+                // Fall back to loading now if shapes are unavailable.
+                coreml_encoder = const_cast<void *>(
+                    clip_coreml_loadModel_units(ctx_params.coreml_model_path,
+                                                resolve_coreml_units(ctx_params.coreml_compute_units)));
+                coreml_planned = coreml_encoder != nullptr;
             }
-            fprintf(stderr, "[trace] encoder probed: %p planned=%d\n", coreml_encoder, (int) coreml_planned);
-            fflush(stderr);
         }
+        fprintf(stderr, "[trace] encoder probed: %p planned=%d\n", coreml_encoder, (int) coreml_planned);
+        fflush(stderr);
 #endif
 
         vision_context_params effective = ctx_params;
@@ -1993,10 +2070,11 @@ struct vision_ctx * vision_init(const char * fname, struct vision_context_params
         fflush(stderr);
         // Light-mode loader when the encoder covers the tower.
         vision_model_loader loader(fname, /*light=*/coreml_encoder != nullptr);
-        ctx_vision = new vision_ctx(effective);
+        w = new vision_weights(effective);
+        ctx_vision = new vision_ctx(effective, w);
         vtrace("[trace] ctx created\n");
         // Read hparams first: CoreML needs patch_size for the fixed grid.
-        loader.load_hparams(ctx_vision->model);
+        loader.load_hparams(w->model);
         vtrace("[trace] hparams loaded\n");
 
 #if defined(ENABLE_COREML)
@@ -2049,9 +2127,9 @@ struct vision_ctx * vision_init(const char * fname, struct vision_context_params
             loader.skip_prefix = "v.";
 
             // Load only hparams and the position table.
-            loader.load_position_table(*ctx_vision);
+            loader.load_position_table(*w);
             vtrace("[vision] position table read on demand (%d x %d x %d)\n",
-                    ctx_vision->pos_table_nps, ctx_vision->pos_table_nps, ctx_vision->pos_table_dim);
+                    w->pos_table_nps, w->pos_table_nps, w->pos_table_dim);
         } else if (ctx_params.coreml_model_path && ctx_params.coreml_model_path[0] != '\0') {
             LOG_WRN("%s: could not load CoreML encoder at %s; using ggml\n",
                     __func__, ctx_params.coreml_model_path);
@@ -2059,9 +2137,9 @@ struct vision_ctx * vision_init(const char * fname, struct vision_context_params
 #endif
 
         if (ctx_vision->coreml_model == nullptr) {
-            loader.load_tensors(*ctx_vision);
+            loader.load_tensors(*w);
             // Compute buffer is only needed for the ggml graph.
-            loader.alloc_compute_meta(*ctx_vision);
+            vision_alloc_compute_meta(*ctx_vision);
         }
     } catch (const std::exception & e) {
         // Log to stderr directly on the encoder path.
@@ -2069,8 +2147,12 @@ struct vision_ctx * vision_init(const char * fname, struct vision_context_params
         if (ctx_vision) {
             delete ctx_vision;
         }
+        if (w) {
+            delete w;
+        }
         return nullptr;
     }
+    ctx_vision->owns_weights = true;
     return ctx_vision;
 }
 
@@ -2084,7 +2166,65 @@ void vision_free(vision_ctx * ctx) {
         ctx->coreml_model = nullptr;
     }
 #endif
+    vision_weights * w = ctx->owns_weights ? ctx->weights : nullptr;
     delete ctx;
+    vision_weights_free(w);
+}
+
+struct vision_weights * vision_weights_load(const char * fname, struct vision_context_params ctx_params) {
+    vision_g_logger_state.verbosity_thold = ctx_params.verbosity;
+    vision_weights * w = nullptr;
+
+    try {
+        vision_model_loader loader(fname);
+        w = new vision_weights(ctx_params);
+        loader.load_hparams(w->model);
+        loader.load_tensors(*w);
+        LOG_INF("%s: vision weights loaded once from %s (weight buffer %.2f MiB)\n", __func__, fname,
+                w->buffer_size / 1024.0 / 1024.0);
+    } catch (const std::exception & e) {
+        LOG_ERR("%s: failed to load model '%s': %s\n", __func__, fname, e.what());
+        if (w) {
+            delete w;
+        }
+        return nullptr;
+    }
+    return w;
+}
+
+void vision_weights_free(struct vision_weights * w) {
+    if (w == nullptr) {
+        return;
+    }
+    delete w;
+}
+
+struct vision_ctx * vision_init_from_weights(struct vision_weights * w, struct vision_context_params ctx_params, bool own_weights) {
+    if (w == nullptr) {
+        LOG_ERR("%s: shared weights is null\n", __func__);
+        return nullptr;
+    }
+    if (ctx_params.coreml_model_path && ctx_params.coreml_model_path[0] != '\0') {
+        LOG_WRN("%s: CoreML encoder is not supported on shared weights; using the ggml path\n", __func__);
+        ctx_params.coreml_model_path = nullptr;
+    }
+    vision_ctx * ctx_vision = nullptr;
+
+    try {
+        ctx_vision = new vision_ctx(ctx_params, w);
+        vision_alloc_compute_meta(*ctx_vision);
+    } catch (const std::exception & e) {
+        LOG_ERR("%s: failed to create vision exec ctx from shared weights: %s\n", __func__, e.what());
+        if (ctx_vision) {
+            delete ctx_vision;
+        }
+        if (own_weights) {
+            vision_weights_free(w);
+        }
+        return nullptr;
+    }
+    ctx_vision->owns_weights = own_weights;
+    return ctx_vision;
 }
 
 // Preload the CoreML encoder before loading the LLM model.
@@ -3011,16 +3151,27 @@ int vision_n_output_tokens(const struct vision_ctx * ctx) {
     return vision_n_output_tokens_for_image(ctx, nullptr);
 }
 
+// Projector output dim read from the model tensors (shared, no execution ctx).
+static int vision_model_mmproj_embd(const vision_model & model) {
+    switch (model.model_type) {
+        case MiniCPM_o:
+            return model.mm_model_proj ? model.mm_model_proj->ne[0]
+                                       : model.hparams.projection_dim;
+        case MiniCPM_o_5:
+            if (model.mm_ffn_down_w) {
+                return model.mm_ffn_down_w->ne[1];
+            }
+            return model.hparams.projection_dim;
+        default:
+            GGML_ABORT("Unknown model type");
+    }
+}
+
 int vision_n_mmproj_embd(const struct vision_ctx * ctx) {
     switch (ctx->model.model_type) {
         case MiniCPM_o:
-            return ctx->model.mm_model_proj ? ctx->model.mm_model_proj->ne[0]
-                                            : ctx->model.hparams.projection_dim;
+            return vision_model_mmproj_embd(ctx->model);
         case MiniCPM_o_5:
-            // Query the encoder for its output width.
-            if (ctx->model.mm_ffn_down_w) {
-                return ctx->model.mm_ffn_down_w->ne[1];
-            }
 #if defined(ENABLE_COREML)
             if (ctx->coreml_model) {
                 return clip_coreml_embed_dim(ctx->coreml_model);
@@ -3029,10 +3180,14 @@ int vision_n_mmproj_embd(const struct vision_ctx * ctx) {
                 return ctx->coreml_embed;
             }
 #endif
-            return ctx->model.hparams.projection_dim;
+            return vision_model_mmproj_embd(ctx->model);
         default:
             GGML_ABORT("Unknown model type");
     }
+}
+
+int vision_weights_n_mmproj_embd(const struct vision_weights * w) {
+    return w ? vision_model_mmproj_embd(w->model) : -1;
 }
 
 

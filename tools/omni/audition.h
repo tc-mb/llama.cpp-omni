@@ -158,6 +158,27 @@ struct audition_ctx * audition_init(const char * fname, struct audition_context_
 
 void audition_free(struct audition_ctx * ctx);
 
+// Weights/execution split:
+//   audition_weights_load       loads the weights (tensors, data ctx, weight
+//                               buffer, mel filter table); call once per config
+//   audition_init_from_weights  borrows the weight tensors and creates an
+//                               execution ctx: own backend, sched, compute
+//                               buffer and Whisper KV cache
+//   audition_init               compatibility entry = load + from_weights
+// Whisper KV, iteration counters and streaming state live on the execution
+// ctx; the weights are read-only and shared across sessions.
+struct audition_weights;
+
+struct audition_weights * audition_weights_load(const char * fname, struct audition_context_params ctx_params);
+void audition_weights_free(struct audition_weights * w);
+// own_weights=true: audition_free also releases w on success, and w is
+// released here on failure. The shared path (own_weights=false) only borrows.
+struct audition_ctx * audition_init_from_weights(struct audition_weights * w, struct audition_context_params ctx_params, bool own_weights = false);
+
+// Projector output dim read from the weights without creating an execution
+// ctx, for checking against the LLM input dim before session creation.
+int audition_weights_n_mmproj_embd(const struct audition_weights * w);
+
 int audition_n_output_tokens(const struct audition_ctx * ctx, struct audition_audio_f32 * audio);
 
 // get mel filters data from the audio model

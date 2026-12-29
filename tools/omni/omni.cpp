@@ -6242,7 +6242,7 @@ std::shared_ptr<omni_models> omni_models_load(struct common_params * params,
                                               const std::string & tts_bin_dir,
                                               const std::string & token2wav_device,
                                               omni::OmniVersion version_request) {
-    // TTS/encoder/T2W weights are not part of the shared collection yet.
+    // TTS/T2W weights are not part of the shared collection yet.
     (void) load_tts;
     (void) tts_gpu_layers;
     (void) tts_bin_dir;
@@ -6276,6 +6276,40 @@ std::shared_ptr<omni_models> omni_models_load(struct common_params * params,
                          params->model.path.c_str(),
                          (double) models->llm_size_bytes / (1024.0 * 1024.0 * 1024.0),
                          (unsigned long long) models->llm_n_params);
+
+    // APM weights: omni needs them; a missing or failed load fails the shared set
+    // (same as the old omni_init failing when audition init failed).
+    if (params->apm_model.empty()) {
+        LOG_ERR("%s: apm_model path is empty\n", __func__);
+        return nullptr;
+    }
+    {
+        const bool apm_use_gpu = std::getenv("OMNI_APM_CPU") == nullptr;
+        auto * apm_w = audition_weights_load(params->apm_model.c_str(),
+                                             audition_context_params{apm_use_gpu, GGML_LOG_LEVEL_INFO});
+        if (apm_w == nullptr) {
+            LOG_ERR("%s: unable to load APM weights from %s\n", __func__, params->apm_model.c_str());
+            return nullptr;
+        }
+        models->apm = std::shared_ptr<audition_weights>(apm_w, audition_weights_free);
+        models->apm_path = params->apm_model;
+    }
+
+    // VPM weights: video only; a failed load does not block (video sessions run
+    // with ctx_vision = null and warn, as before). The CoreML encoder path keeps
+    // loading its own per-session vision state, so no shared VPM goes in here.
+    if (!params->vpm_model.empty() && params->vision_coreml_model_path.empty()) {
+        const bool vision_use_gpu = std::getenv("OMNI_VISION_CPU") == nullptr;
+        auto * vpm_w = vision_weights_load(params->vpm_model.c_str(),
+                                           vision_context_params{vision_use_gpu, GGML_LOG_LEVEL_INFO, nullptr, 0});
+        if (vpm_w != nullptr) {
+            models->vpm = std::shared_ptr<vision_weights>(vpm_w, vision_weights_free);
+            models->vpm_path = params->vpm_model;
+        } else {
+            LOG_WRN("%s: failed to load VPM weights from %s; video sessions will run without vision\n",
+                    __func__, params->vpm_model.c_str());
+        }
+    }
     return models;
 }
 
@@ -6623,14 +6657,48 @@ static struct omni_context * omni_init_impl(struct common_params * params, int m
         omni_free(ctx_omni);
         return NULL;
     }
-    // OMNI_APM_CPU=1 runs the whisper encoder on CPU.
-    const bool apm_use_gpu = std::getenv("OMNI_APM_CPU") == nullptr;
-    ctx_omni->ctx_audio = audition_init(params->apm_model.c_str(), audition_context_params{apm_use_gpu, GGML_LOG_LEVEL_INFO});
-    print_with_timestamp("APM: init from %s\n", params->apm_model.c_str());
-    if (ctx_omni->ctx_audio == nullptr) {
-        LOG_ERR("%s: error: failed to init audition model from %s\n", __func__, params->apm_model.c_str());
-        omni_free(ctx_omni);
-        return NULL;
+    {
+        // APM weights: borrow the shared tensors when the path matches the
+        // shared set; otherwise (borrowed LLM, or a different per-user path)
+        // load a private copy for this user.
+        const bool apm_use_gpu = std::getenv("OMNI_APM_CPU") == nullptr;
+        const audition_context_params apm_params{apm_use_gpu, GGML_LOG_LEVEL_INFO};
+        audition_weights * apm_w = nullptr;
+        bool own_apm_w = false;
+        if (shared != nullptr && shared->apm != nullptr && shared->apm_path == params->apm_model) {
+            apm_w = shared->apm.get();
+        } else {
+            apm_w = audition_weights_load(params->apm_model.c_str(), apm_params);
+            own_apm_w = true;
+            if (apm_w == nullptr) {
+                LOG_ERR("%s: error: failed to load APM weights from %s\n", __func__, params->apm_model.c_str());
+                omni_free(ctx_omni);
+                return NULL;
+            }
+        }
+        // Check the dims before creating the exec ctx: a mismatched encoder
+        // would otherwise be sliced/copied by hidden_size later on.
+        const int n_embd_apm = audition_weights_n_mmproj_embd(apm_w);
+        if (n_embd_apm != llm_hidden) {
+            LOG_ERR("%s: error: APM mmproj embd (%d) != LLM n_embd (%d); apm_model '%s' does not match the LLM gguf\n",
+                    __func__, n_embd_apm, llm_hidden, params->apm_model.c_str());
+            if (own_apm_w) {
+                audition_weights_free(apm_w);
+            }
+            omni_free(ctx_omni);
+            return NULL;
+        }
+        ctx_omni->ctx_audio = audition_init_from_weights(apm_w, apm_params, own_apm_w);
+        if (ctx_omni->ctx_audio == nullptr) {
+            LOG_ERR("%s: error: failed to init audition model from %s\n", __func__, params->apm_model.c_str());
+            omni_free(ctx_omni);
+            return NULL;
+        }
+        if (own_apm_w) {
+            print_with_timestamp("APM: init from %s\n", params->apm_model.c_str());
+        } else {
+            print_with_timestamp("APM: exec ctx from shared weights (loaded once)\n");
+        }
     }
 
     ctx_omni->n_past = 0;
@@ -6658,10 +6726,44 @@ static struct omni_context * omni_init_impl(struct common_params * params, int m
         }
         // OMNI_VISION_CPU=1 keeps the ViT off Metal.
         const bool vision_use_gpu = std::getenv("OMNI_VISION_CPU") == nullptr;
-        auto * ctx_vision = vision_init(vision_path, vision_context_params{
+        const vision_context_params vision_params{
             vision_use_gpu, GGML_LOG_LEVEL_INFO,
             coreml_path.empty() ? nullptr : coreml_path.c_str(),
-            0 });
+            0 };
+        vision_ctx * ctx_vision = nullptr;
+        if (coreml_path.empty()) {
+            // Borrow the shared VPM weights when the path matches the shared set;
+            // otherwise load a private copy. A missing VPM does not block: image
+            // frames are skipped and a warning is logged.
+            vision_weights * vpm_w = nullptr;
+            bool own_vpm_w = false;
+            if (shared != nullptr && shared->vpm != nullptr && shared->vpm_path == params->vpm_model) {
+                vpm_w = shared->vpm.get();
+            } else {
+                vpm_w = vision_weights_load(vision_path, vision_params);
+                own_vpm_w = true;
+            }
+            if (vpm_w == nullptr) {
+                LOG_WRN("%s: VPM weights unavailable from %s; vision disabled for this session\n",
+                        __func__, vision_path);
+            } else {
+                const int n_embd_vpm = vision_weights_n_mmproj_embd(vpm_w);
+                if (n_embd_vpm != llm_hidden) {
+                    LOG_ERR("%s: error: VPM mmproj embd (%d) != LLM n_embd (%d); vpm_model '%s' does not match the LLM gguf\n",
+                            __func__, n_embd_vpm, llm_hidden, params->vpm_model.c_str());
+                    if (own_vpm_w) {
+                        vision_weights_free(vpm_w);
+                    }
+                    omni_free(ctx_omni);
+                    return NULL;
+                }
+                ctx_vision = vision_init_from_weights(vpm_w, vision_params, own_vpm_w);
+            }
+        } else {
+            // CoreML encoder path: the encoder is a process-wide singleton, so
+            // these sessions keep creating their own vision state.
+            ctx_vision = vision_init(vision_path, vision_params);
+        }
         print_with_timestamp("=== omni_init: VPM loaded ctx=%p\n", (void *) ctx_vision);
         std::fflush(stdout);
         omni_mem_mark("after VPM");
