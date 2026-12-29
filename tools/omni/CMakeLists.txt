@@ -294,6 +294,13 @@ set_target_properties  (${TARGET_IOS_BRIDGE} PROPERTIES OUTPUT_NAME llama-omni-t
 target_link_libraries  (${TARGET_IOS_BRIDGE} PRIVATE llama-common omni Threads::Threads)
 target_compile_features(${TARGET_IOS_BRIDGE} PRIVATE cxx_std_17)
 
+# VPM legacy serial vs packed 数值对照（需传入 vision.gguf 与图片）
+set(TARGET_VPM_TEST llama-omni-test-vpm)
+add_executable         (${TARGET_VPM_TEST} test/test_vpm_serial_packed.cpp)
+set_target_properties  (${TARGET_VPM_TEST} PROPERTIES OUTPUT_NAME llama-omni-test-vpm)
+target_link_libraries  (${TARGET_VPM_TEST} PRIVATE llama-common omni Threads::Threads)
+target_compile_features(${TARGET_VPM_TEST} PRIVATE cxx_std_17)
+
 # Vision A/B: ggml tower vs CoreML/ANE encoder on identical pixels.
 if(ENABLE_COREML)
     set(TARGET_VISION_AB llama-omni-test-vision-ab)

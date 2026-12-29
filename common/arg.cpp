@@ -2972,6 +2972,16 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_PORT"));
     add_opt(common_arg(
+        {"--vision-preprocess"}, "MODE",
+        "Omni: vision preprocessing backend: cpu | gpu (default: gpu on CUDA)",
+        [](common_params & params, const std::string & value) {
+            if (value != "cpu" && value != "gpu" && value != "device") {
+                throw std::invalid_argument("invalid --vision-preprocess: must be cpu or gpu");
+            }
+            params.vpm_preprocess = value;
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_VISION_PREPROCESS"));
+    add_opt(common_arg(
         {"--reuse-port"},
         string_format("allow multiple sockets to bind to the same port (default: %s)", params.reuse_port ? "enabled" : "disabled"),
         [](common_params & params) {

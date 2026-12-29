@@ -592,121 +592,31 @@ static bool encode_image_with_vision_chunks(vision_ctx * ctx_vision, int n_threa
                                             std::vector<std::vector<float>> & vision_chunks,
                                             std::vector<std::pair<int, int>> * grids = nullptr) {
     const int64_t t_img_enc_start_us = ggml_time_us();
-    vision_image_f32_batch img_res_v;
-    img_res_v.entries.resize(0);
-    img_res_v.entries.clear();
-    if (!vision_image_preprocess(ctx_vision, img, &img_res_v)) {
-        LOG_ERR("%s: unable to preprocess image\n", __func__);
-        img_res_v.entries.clear();
+    vision_image_plan plan;
+    if (!vision_image_packed_encode(ctx_vision, n_threads, img, vision_chunks, &plan)) {
+        LOG_ERR("%s: unable to preprocess/encode image\n", __func__);
+        vision_chunks.clear();
         return false;
     }
-    
-    int n_embd = vision_n_mmproj_embd(ctx_vision);
-    const int n_total = (int)img_res_v.entries.size();
-    std::vector<int> chunk_tokens(n_total, 0);
-    for (int i = 0; i < n_total; i++) {
-        chunk_tokens[i] = vision_n_output_tokens_for_image(ctx_vision, img_res_v.entries[i].get());
-    }
+    const int n_total = (int) plan.chunks.size();
     if (grids) {
         grids->clear();
-        for (int i = 0; i < n_total; i++) {
-            grids->push_back(omni_llm_grid(chunk_tokens[i], img_res_v.entries[i]->ny, img_res_v.entries[i]->nx));
+        for (const auto & c : plan.chunks) {
+            grids->push_back(omni_llm_grid(c.tokens_out, c.ny, c.nx));
         }
-        grids->push_back({img_res_v.grid_y, img_res_v.grid_x});
-    }
-    
-    vision_chunks.clear();
-    vision_chunks.resize(n_total);
-    for (int i = 0; i < n_total; i++) {
-        vision_chunks[i].resize(n_embd * chunk_tokens[i]);
-    }
-
-    // entry[0] is the overview image; entry[1..n] are slices (all same size)
-    // strategy: encode overview separately, batch all slices together
-    const int n_slices = n_total - 1;
-    const bool use_batched = vision_get_batch_encode(ctx_vision) && (n_slices > 1);
-
-    // 1) encode the overview image (entry 0)
-    {
-        const int64_t t_step_us = ggml_time_us();
-        bool encoded = vision_image_encode(ctx_vision, n_threads, img_res_v.entries[0].get(), vision_chunks[0].data());
-        if (!encoded) {
-            LOG_ERR("Unable to encode overview image\n");
-            return false;
-        }
-        LOG_INF("%s: overview encoded in %8.2f ms\n", __func__, (ggml_time_us() - t_step_us) / 1000.0);
-    }
-
-    // 2) encode slices
-    if (n_slices > 0) {
-        if (use_batched) {
-            // batched encoding: group all slices into a single batch
-            const int64_t t_batch_us = ggml_time_us();
-            vision_image_f32_batch slice_batch;
-            for (int i = 1; i < n_total; i++) {
-                slice_batch.entries.push_back(std::move(img_res_v.entries[i]));
-            }
-
-            const int n_tokens_slice = vision_n_output_tokens_for_image(ctx_vision, slice_batch.entries[0].get());
-            std::vector<float> batched_output(n_embd * n_tokens_slice * n_slices);
-            bool encoded = vision_image_batch_encode(ctx_vision, n_threads, &slice_batch, batched_output.data());
-            if (!encoded) {
-                LOG_ERR("Unable to batch-encode %d slices\n", n_slices);
-                return false;
-            }
-
-            // split batched output into individual chunks
-            for (int i = 0; i < n_slices; i++) {
-                const int per_image_floats = (int)vision_chunks[1 + i].size();
-                std::memcpy(vision_chunks[1 + i].data(),
-                            batched_output.data() + i * per_image_floats,
-                            per_image_floats * sizeof(float));
-            }
-
-            LOG_INF("%s: %d slices batch-encoded in %8.2f ms\n", __func__, n_slices, (ggml_time_us() - t_batch_us) / 1000.0);
-        } else {
-            // serial path: encode every slice individually (entries[1..n_total-1])
-            const int64_t t_step_us = ggml_time_us();
-            for (int i = 1; i < n_total; i++) {
-                bool encoded = vision_image_encode(ctx_vision, n_threads, img_res_v.entries[i].get(), vision_chunks[i].data());
-                if (!encoded) {
-                    // entries[i] is the i-th slice (entry 0 is the overview), so the
-                    // 1-based slice number equals i, out of n_slices total.
-                    LOG_ERR("Unable to encode slice %d of %d\n", i, n_slices);
-                    return false;
-                }
-            }
-            LOG_INF("%s: %d slice(s) encoded serially in %8.2f ms\n", __func__, n_slices, (ggml_time_us() - t_step_us) / 1000.0);
-        }
+        // trailing entry: slice layout (rows, cols) of the frame, (0, 0) when unsliced
+        grids->push_back({plan.grid_y, plan.grid_x});
     }
 
     const int64_t t_img_enc_end_us = ggml_time_us();
     float t_img_enc_ms = (t_img_enc_end_us - t_img_enc_start_us) / 1000.0;
-    int total_tokens = 0;
-    for (int i = 0; i < n_total; i++) {
-        total_tokens += (int)vision_chunks[i].size() / n_embd;
-    }
-    LOG_INF("\n%s: image encoded in %8.2f ms by vision (%d chunks, %d total tokens, grid: %dx%d)\n", 
-            __func__, t_img_enc_ms, n_total, total_tokens,
-            img_res_v.grid_x, img_res_v.grid_y);
-
+    LOG_INF("\n%s: packed image encoded in %8.2f ms by vision (%d chunks, %d total tokens, grid: %dx%d)\n",
+            __func__, t_img_enc_ms, n_total, plan.total_tokens_out, plan.grid_x, plan.grid_y);
     return true;
 }
 
-static int query_gpu_memory_used_mb(int device_id = 0) {
-#ifdef GGML_USE_CUDA
-    size_t free_bytes = 0, total_bytes = 0;
-    ggml_backend_cuda_get_device_memory(device_id, &free_bytes, &total_bytes);
-    if (total_bytes == 0) return -1;
-    return (int)((total_bytes - free_bytes) / (1024 * 1024));
-#else
-    (void) device_id;
-    return -1;
-#endif
-}
-
 void omni_bench_vision(struct vision_ctx * ctx_vision, int n_threads, const char * image_path) {
-    unsigned char* image_bytes;
+    unsigned char * image_bytes;
     long image_bytes_length;
     if (!load_file_to_bytes(image_path, &image_bytes, &image_bytes_length)) {
         LOG_ERR("bench: failed to load %s\n", image_path);
@@ -721,21 +631,13 @@ void omni_bench_vision(struct vision_ctx * ctx_vision, int n_threads, const char
     }
     free(image_bytes);
 
-    int n_embd = vision_n_mmproj_embd(ctx_vision);
-    int n_tokens = vision_n_output_tokens(ctx_vision);  // default-grid token count
-    const int per_image_floats = n_embd * n_tokens;      // default-grid buffer size (logging)
+    const int n_embd = vision_n_mmproj_embd(ctx_vision);
     const int bench_runs = 3;
 
-    const int baseline_vram = query_gpu_memory_used_mb();
     LOG_INF("\n================================================================\n");
-    LOG_INF("  Vision Encoding Benchmark: Serial vs Batched (GPU %d)\n", 0);
+    LOG_INF("  Vision Encoding Benchmark: Legacy Serial vs Packed\n");
     LOG_INF("================================================================\n");
     LOG_INF("Image: %s\n", image_path);
-    LOG_INF("Per-slice: %d embd x %d tokens = %d floats (%.1f MB)\n",
-            n_embd, n_tokens, per_image_floats, per_image_floats * 4.0f / 1048576.0f);
-    LOG_INF("Baseline VRAM: %d MB\n", baseline_vram);
-    LOG_INF("NOTE: VRAM figures are device-wide (cudaMemGetInfo), single-point samples, "
-            "NOT per-process peak; they include other processes on the same GPU.\n");
     LOG_INF("Bench runs per config: %d\n\n", bench_runs);
 
     struct bench_result {
@@ -743,10 +645,8 @@ void omni_bench_vision(struct vision_ctx * ctx_vision, int n_threads, const char
         int actual_slices;
         int grid_x, grid_y;
         double serial_ms;
-        double batch_ms;
+        double packed_ms;
         double speedup;
-        int vram_serial_mb;
-        int vram_batch_mb;
         double max_diff;
         double avg_diff;
     };
@@ -755,98 +655,114 @@ void omni_bench_vision(struct vision_ctx * ctx_vision, int n_threads, const char
     const int slice_configs[] = {1, 2, 3, 4, 6, 8, 9, 12, 16, 20, 25, 30, 36};
     const int n_configs = sizeof(slice_configs) / sizeof(slice_configs[0]);
 
-    // warmup with 1 slice
+    // warmup both paths with 1 slice
     vision_set_max_slice_nums(ctx_vision, 1);
     {
-        vision_image_f32_batch warmup_batch;
-        vision_image_preprocess(ctx_vision, img, &warmup_batch);
-        if (!warmup_batch.entries.empty()) {
-            std::vector<float> tmp(n_embd * vision_n_output_tokens_for_image(ctx_vision, warmup_batch.entries[0].get()));
-            vision_image_encode(ctx_vision, n_threads, warmup_batch.entries[0].get(), tmp.data());
+        std::vector<std::vector<float>> tmp_chunks;
+        vision_image_packed_encode(ctx_vision, n_threads, img, tmp_chunks);
+        vision_image_f32_batch warm;
+        if (vision_image_preprocess(ctx_vision, img, &warm) && !warm.entries.empty()) {
+            const int warm_tokens = vision_n_output_tokens_for_image(ctx_vision, warm.entries[0].get());
+            std::vector<float> tmp((size_t) n_embd * warm_tokens);
+            vision_image_encode(ctx_vision, n_threads, warm.entries[0].get(), tmp.data());
         }
     }
 
     for (int ci = 0; ci < n_configs; ci++) {
-        int max_s = slice_configs[ci];
+        const int max_s = slice_configs[ci];
         vision_set_max_slice_nums(ctx_vision, max_s);
 
+        // --- legacy serial path: CPU preprocess + per-chunk GGML encode ---
         vision_image_f32_batch img_res_v;
+        const int64_t t_pre_us = ggml_time_us();
         if (!vision_image_preprocess(ctx_vision, img, &img_res_v)) {
             LOG_ERR("bench: preprocess failed for max_slice=%d\n", max_s);
             continue;
         }
+        const double preprocess_ms = (ggml_time_us() - t_pre_us) / 1000.0;
 
-        const int n_total = (int)img_res_v.entries.size();
+        const int n_total = (int) img_res_v.entries.size();
         const int n_slices = n_total - 1;
-
         if (n_slices < 2) {
-            LOG_INF("[max_slice=%2d] grid=%dx%d => %d slice(s), skipping (need >=2)\n",
-                    max_s, img_res_v.grid_x, img_res_v.grid_y, n_slices);
+            LOG_INF("[max_slice=%2d] grid=%dx%d => %d slice(s), preprocess %.2f ms, skipping (need >=2)\n",
+                    max_s, img_res_v.grid_x, img_res_v.grid_y, n_slices, preprocess_ms);
             continue;
         }
 
         LOG_INF("\n--- max_slice_nums=%2d => grid=%dx%d, %d slices ---\n",
                 max_s, img_res_v.grid_x, img_res_v.grid_y, n_slices);
 
+        std::vector<std::vector<float>> serial_out(n_total);
+        for (int i = 0; i < n_total; i++) {
+            const int tokens = vision_n_output_tokens_for_image(ctx_vision, img_res_v.entries[i].get());
+            serial_out[i].resize((size_t) n_embd * tokens);
+        }
+        double serial_total = 0;
+        for (int r = 0; r < bench_runs; r++) {
+            const int64_t t0 = ggml_time_us();
+            for (int i = 0; i < n_total; i++) {
+                if (!vision_image_encode(ctx_vision, n_threads, img_res_v.entries[i].get(), serial_out[i].data())) {
+                    LOG_ERR("  serial encode failed on chunk %d\n", i);
+                    break;
+                }
+            }
+            const double ms = (ggml_time_us() - t0) / 1000.0;
+            serial_total += ms;
+            LOG_INF("  serial  run %d: %8.2f ms\n", r, ms);
+        }
+        const double serial_encode_ms = serial_total / bench_runs;
+
+        // --- packed path: preprocess + one packed forward ---
+        std::vector<std::vector<float>> packed_chunks;
+        vision_image_plan plan;
+        double packed_total = 0;
+        for (int r = 0; r < bench_runs; r++) {
+            const int64_t t0 = ggml_time_us();
+            if (!vision_image_packed_encode(ctx_vision, n_threads, img, packed_chunks, &plan)) {
+                LOG_ERR("  packed encode failed\n");
+                break;
+            }
+            const double ms = (ggml_time_us() - t0) / 1000.0;
+            packed_total += ms;
+            LOG_INF("  packed  run %d: %8.2f ms\n", r, ms);
+        }
+        const double packed_ms = packed_total / bench_runs;
+
         bench_result br;
         br.max_slice_cfg = max_s;
         br.actual_slices = n_slices;
         br.grid_x = img_res_v.grid_x;
         br.grid_y = img_res_v.grid_y;
+        br.serial_ms = preprocess_ms + serial_encode_ms;
+        br.packed_ms = packed_ms;
+        br.speedup = packed_ms > 0 ? br.serial_ms / packed_ms : 0.0;
 
-        // --- serial encoding ---
-        std::vector<std::vector<float>> serial_out(n_slices);
-        double serial_total = 0;
-        for (int r = 0; r < bench_runs; r++) {
-            const int64_t t0 = ggml_time_us();
-            for (int i = 0; i < n_slices; i++) {
-                serial_out[i].resize(n_embd * vision_n_output_tokens_for_image(ctx_vision, img_res_v.entries[1 + i].get()));
-                vision_image_encode(ctx_vision, n_threads, img_res_v.entries[1 + i].get(), serial_out[i].data());
-            }
-            double ms = (ggml_time_us() - t0) / 1000.0;
-            serial_total += ms;
-            LOG_INF("  serial  run %d: %8.2f ms\n", r, ms);
-        }
-        br.serial_ms = serial_total / bench_runs;
-        br.vram_serial_mb = query_gpu_memory_used_mb();
-
-        // --- batched encoding ---
-        const int slice_floats = n_slices > 0 ? (int)serial_out[0].size() : per_image_floats;
-        std::vector<float> batch_out(slice_floats * n_slices);
-        double batch_total = 0;
-        for (int r = 0; r < bench_runs; r++) {
-            vision_image_f32_batch slice_batch;
-            for (int i = 0; i < n_slices; i++) {
-                vision_image_f32_ptr cp(new vision_image_f32(*img_res_v.entries[1 + i]));
-                slice_batch.entries.push_back(std::move(cp));
-            }
-            const int64_t t0 = ggml_time_us();
-            vision_image_batch_encode(ctx_vision, n_threads, &slice_batch, batch_out.data());
-            double ms = (ggml_time_us() - t0) / 1000.0;
-            batch_total += ms;
-            LOG_INF("  batched run %d: %8.2f ms\n", r, ms);
-        }
-        br.batch_ms = batch_total / bench_runs;
-        br.vram_batch_mb = query_gpu_memory_used_mb();
-        br.speedup = br.serial_ms / br.batch_ms;
-
-        // --- correctness ---
+        // --- correctness: legacy serial vs packed, all chunks ---
         double max_d = 0, sum_d = 0;
-        int n_vals = slice_floats * n_slices;
-        for (int i = 0; i < n_slices; i++) {
-            for (int j = 0; j < slice_floats; j++) {
-                double d = std::abs((double)serial_out[i][j] - (double)batch_out[i * slice_floats + j]);
-                if (d > max_d) max_d = d;
-                sum_d += d;
+        size_t n_vals = 0;
+        if ((int) packed_chunks.size() != n_total) {
+            LOG_WRN("  diff skipped: chunk count legacy=%d packed=%zu\n", n_total, packed_chunks.size());
+        } else {
+            for (int i = 0; i < n_total; i++) {
+                const size_t sz = std::min(serial_out[i].size(), packed_chunks[i].size());
+                if (serial_out[i].size() != packed_chunks[i].size()) {
+                    LOG_WRN("  chunk %d size mismatch: legacy=%zu packed=%zu\n",
+                            i, serial_out[i].size(), packed_chunks[i].size());
+                }
+                for (size_t j = 0; j < sz; j++) {
+                    const double d = std::abs((double) serial_out[i][j] - (double) packed_chunks[i][j]);
+                    if (d > max_d) max_d = d;
+                    sum_d += d;
+                }
+                n_vals += sz;
             }
         }
         br.max_diff = max_d;
-        br.avg_diff = sum_d / n_vals;
+        br.avg_diff = n_vals ? sum_d / (double) n_vals : 0.0;
 
-        LOG_INF("  => serial=%7.1f ms  batch=%7.1f ms  speedup=%.2fx  vram_s=%dMB vram_b=%dMB  max_diff=%.3e avg_diff=%.3e\n",
-                br.serial_ms, br.batch_ms, br.speedup,
-                br.vram_serial_mb, br.vram_batch_mb, br.max_diff, br.avg_diff);
-
+        LOG_INF("  => serial=%7.1f ms (pre %.2f + enc %.2f)  packed=%7.1f ms  speedup=%.2fx  max_diff=%.3e avg_diff=%.3e\n",
+                br.serial_ms, preprocess_ms, serial_encode_ms, br.packed_ms, br.speedup,
+                br.max_diff, br.avg_diff);
         results.push_back(br);
     }
     vision_image_u8_free(img);
@@ -855,24 +771,18 @@ void omni_bench_vision(struct vision_ctx * ctx_vision, int n_threads, const char
     LOG_INF("\n\n================================================================\n");
     LOG_INF("                      SUMMARY TABLE\n");
     LOG_INF("================================================================\n");
-    LOG_INF("%-6s %-6s %-8s %-10s %-10s %-8s %-10s %-10s %-10s %-10s\n",
-            "MaxS", "Grid", "Slices", "Serial(ms)", "Batch(ms)", "Speedup",
-            "VRAM_S(MB)", "VRAM_B(MB)", "MaxDiff", "AvgDiff");
-    LOG_INF("%-6s %-6s %-8s %-10s %-10s %-8s %-10s %-10s %-10s %-10s\n",
-            "------", "------", "--------", "----------", "----------", "--------",
-            "----------", "----------", "----------", "----------");
+    LOG_INF("%-6s %-6s %-8s %-12s %-12s %-8s %-12s %-12s\n",
+            "MaxS", "Grid", "Slices", "Serial(ms)", "Packed(ms)", "Speedup", "MaxDiff", "AvgDiff");
+    LOG_INF("%-6s %-6s %-8s %-12s %-12s %-8s %-12s %-12s\n",
+            "------", "------", "--------", "------------", "------------", "--------",
+            "------------", "------------");
     for (auto & r : results) {
         char grid_str[16];
         snprintf(grid_str, sizeof(grid_str), "%dx%d", r.grid_x, r.grid_y);
-        LOG_INF("%-6d %-6s %-8d %-10.1f %-10.1f %-8.2f %-10d %-10d %-10.3e %-10.3e\n",
+        LOG_INF("%-6d %-6s %-8d %-12.1f %-12.1f %-8.2f %-12.3e %-12.3e\n",
                 r.max_slice_cfg, grid_str, r.actual_slices,
-                r.serial_ms, r.batch_ms, r.speedup,
-                r.vram_serial_mb, r.vram_batch_mb,
-                r.max_diff, r.avg_diff);
+                r.serial_ms, r.packed_ms, r.speedup, r.max_diff, r.avg_diff);
     }
-    LOG_INF("================================================================\n");
-    LOG_INF("Baseline VRAM (model loaded, no encoding): %d MB\n", baseline_vram);
-    LOG_INF("VRAM_S/VRAM_B are device-wide single-point samples (not per-process peak).\n");
     LOG_INF("================================================================\n\n");
 }
 
@@ -2859,9 +2769,10 @@ static std::mt19937* get_sampler_rng(struct common_sampler * smpl) {
 // ==============================================================================
 // forward(x): relu(linear1(x)) -> linear2
 // ==============================================================================
-bool projector_init(projector_model & model, const std::string & fname, bool use_cuda) {
-    projector_free(model);
-
+bool projector_weights_load(projector_weights & w, const std::string & fname, bool use_cuda) {
+    if (w.initialized) {
+        return true;
+    }
     struct ggml_context * ctx_meta = nullptr;
     struct gguf_init_params meta_params = {
         /*.no_alloc = */ true,
@@ -2880,7 +2791,7 @@ bool projector_init(projector_model & model, const std::string & fname, bool use
         if (ctx_meta) {
             ggml_free(ctx_meta);
         }
-        projector_free(model);
+        projector_weights_free(w);
         return false;
     };
     int64_t proj_in_dim = 0;
@@ -2906,7 +2817,137 @@ bool projector_init(projector_model & model, const std::string & fname, bool use
             return fail();
         }
     }
-    
+
+#ifdef GGML_USE_CUDA
+    if (use_cuda) {
+        w.backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, NULL);
+        if (!w.backend) {
+            w.backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, NULL);
+        }
+    } else {
+        w.backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, NULL);
+    }
+#else
+    (void)use_cuda;
+    w.backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, NULL);
+#endif
+
+    if (!w.backend) {
+        LOG_ERR("Projector: failed to init backend\n");
+        return fail();
+    }
+    // A few small matmuls: run them on the calling (TTS) thread. Building a fresh
+    // spinning CPU thread pool per call cost tens of ms on the projectors.
+    if (ggml_backend_is_cpu(w.backend)) {
+        ggml_backend_cpu_set_n_threads(w.backend, 1);
+    }
+
+    const int64_t n_tensors = gguf_get_n_tensors(ctx_gguf);
+
+    size_t ctx_size = ggml_tensor_overhead() * n_tensors;
+    struct ggml_init_params ctx_params = {
+        /*.mem_size   = */ ctx_size,
+        /*.mem_buffer = */ nullptr,
+        /*.no_alloc   = */ true,
+    };
+    w.ctx_w = ggml_init(ctx_params);
+    if (!w.ctx_w) {
+        LOG_ERR("Projector: failed to init ggml context\n");
+        return fail();
+    }
+
+    for (int64_t i = 0; i < n_tensors; i++) {
+        const char * name = gguf_get_tensor_name(ctx_gguf, i);
+        enum ggml_type type = gguf_get_tensor_type(ctx_gguf, i);
+        struct ggml_tensor * tensor = nullptr;
+
+        if (strcmp(name, "linear1.weight") == 0) {
+            tensor = ggml_new_tensor_2d(w.ctx_w, type, proj_in_dim, proj_out_dim);
+            w.layer.linear1_weight = tensor;
+            w.hparams.in_dim = (int)proj_in_dim;
+            w.hparams.out_dim = (int)proj_out_dim;
+        } else if (strcmp(name, "linear1.bias") == 0) {
+            tensor = ggml_new_tensor_1d(w.ctx_w, type, proj_out_dim);
+            w.layer.linear1_bias = tensor;
+        } else if (strcmp(name, "linear2.weight") == 0) {
+            tensor = ggml_new_tensor_2d(w.ctx_w, type, proj_out_dim, proj_out_dim);
+            w.layer.linear2_weight = tensor;
+        } else if (strcmp(name, "linear2.bias") == 0) {
+            tensor = ggml_new_tensor_1d(w.ctx_w, type, proj_out_dim);
+            w.layer.linear2_bias = tensor;
+        } else {
+            continue;
+        }
+
+        if (tensor) {
+            ggml_set_name(tensor, name);
+        }
+    }
+
+    if (!w.layer.linear1_weight || !w.layer.linear1_bias ||
+        !w.layer.linear2_weight || !w.layer.linear2_bias) {
+        LOG_ERR("Projector: '%s' failed to bind required linear1/linear2 tensors\n", fname.c_str());
+        return fail();
+    }
+
+    w.buf_w = ggml_backend_alloc_ctx_tensors(w.ctx_w, w.backend);
+    if (!w.buf_w) {
+        LOG_ERR("Projector: failed to allocate weight buffer\n");
+        return fail();
+    }
+
+    FILE * f = fopen(fname.c_str(), "rb");
+    if (!f) {
+        LOG_ERR("Projector: failed to open file for reading\n");
+        return fail();
+    }
+
+    for (int64_t i = 0; i < n_tensors; i++) {
+        const char * name = gguf_get_tensor_name(ctx_gguf, i);
+        struct ggml_tensor * tensor = ggml_get_tensor(w.ctx_w, name);
+        if (!tensor) continue;
+
+        size_t offset = gguf_get_data_offset(ctx_gguf) + gguf_get_tensor_offset(ctx_gguf, i);
+        fseek(f, offset, SEEK_SET);
+
+        size_t tensor_size = ggml_nbytes(tensor);
+        void * data = malloc(tensor_size);
+        if (!data || fread(data, 1, tensor_size, f) != tensor_size) {
+            LOG_ERR("Projector: failed to read tensor %s\n", name);
+            free(data);
+            fclose(f);
+            return fail();
+        }
+
+        ggml_backend_tensor_set(tensor, data, 0, tensor_size);
+        free(data);
+    }
+
+    fclose(f);
+    gguf_free(ctx_gguf);
+    if (ctx_meta) {
+        ggml_free(ctx_meta);
+    }
+
+    w.initialized = true;
+    return true;
+}
+
+void projector_weights_free(projector_weights & w) {
+    if (w.ctx_w) ggml_free(w.ctx_w);
+    if (w.buf_w) ggml_backend_buffer_free(w.buf_w);
+    if (w.backend) ggml_backend_free(w.backend);
+    w = projector_weights{};
+}
+
+bool projector_init(projector_model & model, const projector_weights * w, bool use_cuda) {
+    if (model.initialized) {
+        return true;
+    }
+    if (w == nullptr || !w->initialized) {
+        return false;
+    }
+
 #ifdef GGML_USE_CUDA
     if (use_cuda) {
         model.backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, NULL);
@@ -2922,104 +2963,15 @@ bool projector_init(projector_model & model, const std::string & fname, bool use
 #endif
 
     if (!model.backend) {
-        LOG_ERR("Projector: failed to init backend\n");
-        return fail();
+        LOG_ERR("Projector: failed to init exec backend\n");
+        return false;
     }
-    // A few small matmuls: run them on the calling (TTS) thread. Building a fresh
-    // spinning CPU thread pool per call cost tens of ms on the projectors.
     if (ggml_backend_is_cpu(model.backend)) {
         ggml_backend_cpu_set_n_threads(model.backend, 1);
     }
-    
-    model.buf_type = ggml_backend_get_default_buffer_type(model.backend);
-    
-    const int64_t n_tensors = gguf_get_n_tensors(ctx_gguf);
-    
-    size_t ctx_size = ggml_tensor_overhead() * n_tensors;
-    struct ggml_init_params ctx_params = {
-        /*.mem_size   = */ ctx_size,
-        /*.mem_buffer = */ nullptr,
-        /*.no_alloc   = */ true,
-    };
-    model.ctx_w = ggml_init(ctx_params);
-    if (!model.ctx_w) {
-        LOG_ERR("Projector: failed to init ggml context\n");
-        return fail();
-    }
-    
-    for (int64_t i = 0; i < n_tensors; i++) {
-        const char * name = gguf_get_tensor_name(ctx_gguf, i);
-        enum ggml_type type = gguf_get_tensor_type(ctx_gguf, i);
-        struct ggml_tensor * tensor = nullptr;
-        
-        if (strcmp(name, "linear1.weight") == 0) {
-            tensor = ggml_new_tensor_2d(model.ctx_w, type, proj_in_dim, proj_out_dim);
-            model.layer.linear1_weight = tensor;
-            model.hparams.in_dim = (int)proj_in_dim;
-            model.hparams.out_dim = (int)proj_out_dim;
-        } else if (strcmp(name, "linear1.bias") == 0) {
-            tensor = ggml_new_tensor_1d(model.ctx_w, type, proj_out_dim);
-            model.layer.linear1_bias = tensor;
-        } else if (strcmp(name, "linear2.weight") == 0) {
-            tensor = ggml_new_tensor_2d(model.ctx_w, type, proj_out_dim, proj_out_dim);
-            model.layer.linear2_weight = tensor;
-        } else if (strcmp(name, "linear2.bias") == 0) {
-            tensor = ggml_new_tensor_1d(model.ctx_w, type, proj_out_dim);
-            model.layer.linear2_bias = tensor;
-        } else {
-            continue;
-        }
-        
-        if (tensor) {
-            ggml_set_name(tensor, name);
-        }
-    }
 
-    if (!model.layer.linear1_weight || !model.layer.linear1_bias ||
-        !model.layer.linear2_weight || !model.layer.linear2_bias) {
-        LOG_ERR("Projector: '%s' failed to bind required linear1/linear2 tensors\n", fname.c_str());
-        return fail();
-    }
-    
-    model.buf_w = ggml_backend_alloc_ctx_tensors(model.ctx_w, model.backend);
-    if (!model.buf_w) {
-        LOG_ERR("Projector: failed to allocate weight buffer\n");
-        return fail();
-    }
-    
-    FILE * f = fopen(fname.c_str(), "rb");
-    if (!f) {
-        LOG_ERR("Projector: failed to open file for reading\n");
-        return fail();
-    }
-    
-    for (int64_t i = 0; i < n_tensors; i++) {
-        const char * name = gguf_get_tensor_name(ctx_gguf, i);
-        struct ggml_tensor * tensor = ggml_get_tensor(model.ctx_w, name);
-        if (!tensor) continue;
-        
-        size_t offset = gguf_get_data_offset(ctx_gguf) + gguf_get_tensor_offset(ctx_gguf, i);
-        fseek(f, offset, SEEK_SET);
-        
-        size_t tensor_size = ggml_nbytes(tensor);
-        void * data = malloc(tensor_size);
-        if (!data || fread(data, 1, tensor_size, f) != tensor_size) {
-            LOG_ERR("Projector: failed to read tensor %s\n", name);
-            free(data);
-            fclose(f);
-            return fail();
-        }
-        
-        ggml_backend_tensor_set(tensor, data, 0, tensor_size);
-        free(data);
-    }
-    
-    fclose(f);
-    gguf_free(ctx_gguf);
-    if (ctx_meta) {
-        ggml_free(ctx_meta);
-    }
-    
+    model.buf_type = ggml_backend_get_default_buffer_type(model.backend);
+    model.w = w;
     model.initialized = true;
     return true;
 }
@@ -3030,41 +2982,37 @@ void projector_free(projector_model & model) {
         if (it.second.ctx) ggml_free(it.second.ctx);
     }
     model.graphs.clear();
-    if (model.ctx_w) ggml_free(model.ctx_w);
-    if (model.buf_w) ggml_backend_buffer_free(model.buf_w);
     if (model.backend) ggml_backend_free(model.backend);
-    model.ctx_w = nullptr;
-    model.buf_w = nullptr;
     model.backend = nullptr;
     model.buf_type = nullptr;
-    model.layer = {};
-    model.hparams = {};
+    model.w = nullptr;
     model.initialized = false;
 }
 
-static struct ggml_cgraph * projector_build_graph(projector_model & model, struct ggml_context * ctx, struct ggml_tensor * input) {
+static struct ggml_cgraph * projector_build_graph(const projector_weights & w, struct ggml_context * ctx, struct ggml_tensor * input) {
     struct ggml_cgraph * gf = ggml_new_graph(ctx);
-    
+
     // linear1 + relu
-    struct ggml_tensor * hidden = ggml_mul_mat(ctx, model.layer.linear1_weight, input);
-    hidden = ggml_add(ctx, hidden, model.layer.linear1_bias);
+    struct ggml_tensor * hidden = ggml_mul_mat(ctx, w.layer.linear1_weight, input);
+    hidden = ggml_add(ctx, hidden, w.layer.linear1_bias);
     hidden = ggml_relu(ctx, hidden);
-    
+
     // linear2
-    struct ggml_tensor * output = ggml_mul_mat(ctx, model.layer.linear2_weight, hidden);
-    output = ggml_add(ctx, output, model.layer.linear2_bias);
-    
+    struct ggml_tensor * output = ggml_mul_mat(ctx, w.layer.linear2_weight, hidden);
+    output = ggml_add(ctx, output, w.layer.linear2_bias);
+
     ggml_build_forward_expand(gf, output);
     return gf;
 }
 
 std::vector<float> projector_forward(projector_model & model, const float * input_data, int n_tokens) {
-    if (!model.initialized) {
+    if (!model.initialized || model.w == nullptr) {
         LOG_ERR("projector_forward: projector model is not initialized\n");
         return {};
     }
-    const int in_dim = model.hparams.in_dim;
-    const int out_dim = model.hparams.out_dim;
+    const projector_weights & w = *model.w;
+    const int in_dim = w.hparams.in_dim;
+    const int out_dim = w.hparams.out_dim;
 
     if (n_tokens <= 0 || n_tokens > 10000) {
         LOG_ERR("projector_forward: invalid n_tokens=%d\n", n_tokens);
@@ -3089,7 +3037,7 @@ std::vector<float> projector_forward(projector_model & model, const float * inpu
         ggml_set_name(g.input, "input");
         ggml_set_input(g.input);
 
-        g.gf     = projector_build_graph(model, g.ctx, g.input);
+        g.gf     = projector_build_graph(w, g.ctx, g.input);
         g.output = ggml_graph_node(g.gf, ggml_graph_n_nodes(g.gf) - 1);
 
         g.buf = ggml_backend_alloc_ctx_tensors(g.ctx, model.backend);
@@ -3116,7 +3064,12 @@ std::vector<float> projector_forward(projector_model & model, const float * inpu
 // ==============================================================================
 
 // Load TTS weights from GGUF file
-bool load_tts_weights_from_gguf(struct omni_context * ctx_omni, const char * tts_model_path) {
+// Load TTS aux weights (emb_code, emb_text, projector_semantic, head_code) from
+// the TTS GGUF into a shared tts_weights set.
+bool load_tts_weights_from_gguf(struct tts_weights * w, const char * tts_model_path) {
+    if (w == nullptr) {
+        return false;
+    }
 
     auto ggml_tensor_to_f32 = [](const ggml_tensor * t, float * dst, int64_t n) {
         if (t->type == GGML_TYPE_F32) {
@@ -3170,7 +3123,7 @@ bool load_tts_weights_from_gguf(struct omni_context * ctx_omni, const char * tts
         void operator()(float * p) const { std::free(p); }
     };
     using float_buffer = std::unique_ptr<float, release_floats>;
-    const int hidden = ctx_omni->model_tts ? llama_n_embd(ctx_omni->model_tts) : 768;
+    const int hidden = w->model ? llama_n_embd(w->model.get()) : 768;
     constexpr int audio_vocab = 6562;
     constexpr int code_width = 768;
     float_buffer code;
@@ -3280,49 +3233,48 @@ bool load_tts_weights_from_gguf(struct omni_context * ctx_omni, const char * tts
         head->set_dense(std::move(values));
     }
 
-    // Publish a complete set together. A previously built graph owns a copy of the old table.
-    tts_condition_graph_free(ctx_omni);
-    std::free(ctx_omni->emb_code_weight);
-    ctx_omni->emb_code_weight = code.release();
-    ctx_omni->emb_code_vocab_size = ctx_omni->emb_code_weight ? audio_vocab : 0;
-    ctx_omni->emb_code_hidden_size = ctx_omni->emb_code_weight ? code_width : 0;
-    ctx_omni->emb_code_stored_as_transposed = false;
-    ctx_omni->emb_text_weight = std::move(text_table);
-    float ** destinations[] = {&ctx_omni->projector_semantic_linear1_weight, &ctx_omni->projector_semantic_linear1_bias,
-                               &ctx_omni->projector_semantic_linear2_weight, &ctx_omni->projector_semantic_linear2_bias};
+    // Publish a complete set together. A failed reload leaves the active set intact.
+    std::free(w->emb_code_weight);
+    w->emb_code_weight = code.release();
+    w->emb_code_vocab_size = w->emb_code_weight ? audio_vocab : 0;
+    w->emb_code_hidden_size = w->emb_code_weight ? code_width : 0;
+    w->emb_code_stored_as_transposed = false;
+    w->emb_text_weight = std::move(text_table);
+    float ** destinations[] = {&w->projector_semantic_linear1_weight, &w->projector_semantic_linear1_bias,
+                               &w->projector_semantic_linear2_weight, &w->projector_semantic_linear2_bias};
     for (int i = 0; i < 4; ++i) {
         std::free(*destinations[i]);
         *destinations[i] = projection[i].release();
     }
-    ctx_omni->projector_semantic_input_dim = projector_in;
-    ctx_omni->projector_semantic_output_dim = projector_out;
-    delete ctx_omni->head_code_weight;
-    ctx_omni->head_code_weight = head.release();
-    ctx_omni->head_code_hidden_size = hidden;
-    ctx_omni->head_code_num_audio_tokens = audio_vocab;
+    w->projector_semantic_input_dim = projector_in;
+    w->projector_semantic_output_dim = projector_out;
+    delete w->head_code_weight;
+    w->head_code_weight = head.release();
+    w->head_code_hidden_size = hidden;
+    w->head_code_num_audio_tokens = audio_vocab;
     return true;
 }
 
 static bool tts_emb_text(struct omni_context * ctx_omni, llama_token token_id, float * embedding_out, int tts_n_embd) {
     // Check if weights are loaded
-    if (!ctx_omni->emb_text_weight) {
+    if (!ctx_omni->tts_w || !ctx_omni->tts_w->emb_text_weight) {
         LOG_ERR("TTS: emb_text_weight not loaded\n");
         return false;
     }
     
     // Check token_id range
-    if (token_id < 0 || token_id >= (int) ctx_omni->emb_text_weight->ne[1]) {
-        LOG_ERR("TTS: token_id %d out of range [0, %d)\n", token_id, (int) ctx_omni->emb_text_weight->ne[1]);
+    if (token_id < 0 || token_id >= (int) ctx_omni->tts_w->emb_text_weight->ne[1]) {
+        LOG_ERR("TTS: token_id %d out of range [0, %d)\n", token_id, (int) ctx_omni->tts_w->emb_text_weight->ne[1]);
         return false;
     }
     
     // Check embedding dimension
-    if (tts_n_embd != (int) ctx_omni->emb_text_weight->ne[0]) {
-        LOG_ERR("TTS: tts_n_embd (%d) != emb_text_hidden_size (%d)\n", tts_n_embd, (int) ctx_omni->emb_text_weight->ne[0]);
+    if (tts_n_embd != (int) ctx_omni->tts_w->emb_text_weight->ne[0]) {
+        LOG_ERR("TTS: tts_n_embd (%d) != emb_text_hidden_size (%d)\n", tts_n_embd, (int) ctx_omni->tts_w->emb_text_weight->ne[0]);
         return false;
     }
     
-    const auto & table = *ctx_omni->emb_text_weight;
+    const auto & table = *ctx_omni->tts_w->emb_text_weight;
     const auto * row = static_cast<const uint8_t *>(table.data) + size_t(token_id)*table.nb[1];
     if (table.type == GGML_TYPE_F16) {
         ggml_fp16_to_fp32_row(reinterpret_cast<const ggml_fp16_t *>(row), embedding_out, tts_n_embd);
@@ -3340,14 +3292,14 @@ static bool tts_projector_semantic(struct omni_context * ctx_omni,
                                     const float * llm_hidden_states, int n_tokens, int llm_n_embd,
                                     float * projected_hidden_states, int tts_n_embd) {
     if (ctx_omni->projector.initialized) {
-        if (llm_n_embd != ctx_omni->projector.hparams.in_dim) {
+        if (llm_n_embd != ctx_omni->projector.w->hparams.in_dim) {
             LOG_ERR("TTS: llm_n_embd (%d) != projector in_dim (%d)\n", 
-                    llm_n_embd, ctx_omni->projector.hparams.in_dim);
+                    llm_n_embd, ctx_omni->projector.w->hparams.in_dim);
             return false;
         }
-        if (tts_n_embd != ctx_omni->projector.hparams.out_dim) {
+        if (tts_n_embd != ctx_omni->projector.w->hparams.out_dim) {
             LOG_ERR("TTS: tts_n_embd (%d) != projector out_dim (%d)\n", 
-                    tts_n_embd, ctx_omni->projector.hparams.out_dim);
+                    tts_n_embd, ctx_omni->projector.w->hparams.out_dim);
             return false;
         }
         
@@ -3362,29 +3314,30 @@ static bool tts_projector_semantic(struct omni_context * ctx_omni,
     }
     
     // Check if weights are loaded
-    if (!ctx_omni->projector_semantic_linear1_weight || 
-        !ctx_omni->projector_semantic_linear1_bias ||
-        !ctx_omni->projector_semantic_linear2_weight ||
-        !ctx_omni->projector_semantic_linear2_bias) {
+    if (!ctx_omni->tts_w ||
+        !ctx_omni->tts_w->projector_semantic_linear1_weight || 
+        !ctx_omni->tts_w->projector_semantic_linear1_bias ||
+        !ctx_omni->tts_w->projector_semantic_linear2_weight ||
+        !ctx_omni->tts_w->projector_semantic_linear2_bias) {
         LOG_ERR("TTS: projector_semantic weights not loaded (both ggml and legacy)\n");
         return false;
     }
     
     // Check dimensions
-    if (llm_n_embd != ctx_omni->projector_semantic_input_dim) {
+    if (llm_n_embd != ctx_omni->tts_w->projector_semantic_input_dim) {
         LOG_ERR("TTS: llm_n_embd (%d) != projector_semantic_input_dim (%d)\n", 
-                llm_n_embd, ctx_omni->projector_semantic_input_dim);
+                llm_n_embd, ctx_omni->tts_w->projector_semantic_input_dim);
         return false;
     }
     
-    if (tts_n_embd != ctx_omni->projector_semantic_output_dim) {
+    if (tts_n_embd != ctx_omni->tts_w->projector_semantic_output_dim) {
         LOG_ERR("TTS: tts_n_embd (%d) != projector_semantic_output_dim (%d)\n", 
-                tts_n_embd, ctx_omni->projector_semantic_output_dim);
+                tts_n_embd, ctx_omni->tts_w->projector_semantic_output_dim);
         return false;
     }
     
-    const int input_dim = ctx_omni->projector_semantic_input_dim;   // 4096
-    const int output_dim = ctx_omni->projector_semantic_output_dim; // 768
+    const int input_dim = ctx_omni->tts_w->projector_semantic_input_dim;   // 4096
+    const int output_dim = ctx_omni->tts_w->projector_semantic_output_dim; // 768
     
     // Process each token (legacy CPU implementation)
     for (int t = 0; t < n_tokens; t++) {
@@ -3396,9 +3349,9 @@ static bool tts_projector_semantic(struct omni_context * ctx_omni,
         
         // Step 1: linear1: temp = hidden @ linear1_weight + linear1_bias
         for (int j = 0; j < output_dim; j++) {
-            float sum = ctx_omni->projector_semantic_linear1_bias[j];
+            float sum = ctx_omni->tts_w->projector_semantic_linear1_bias[j];
             for (int i = 0; i < input_dim; i++) {
-                sum += hidden[i] * ctx_omni->projector_semantic_linear1_weight[i * output_dim + j];
+                sum += hidden[i] * ctx_omni->tts_w->projector_semantic_linear1_weight[i * output_dim + j];
             }
             temp[j] = sum;
         }
@@ -3410,9 +3363,9 @@ static bool tts_projector_semantic(struct omni_context * ctx_omni,
         
         // Step 3: linear2: output = temp @ linear2_weight + linear2_bias
         for (int j = 0; j < output_dim; j++) {
-            float sum = ctx_omni->projector_semantic_linear2_bias[j];
+            float sum = ctx_omni->tts_w->projector_semantic_linear2_bias[j];
             for (int i = 0; i < output_dim; i++) {
-                sum += temp[i] * ctx_omni->projector_semantic_linear2_weight[i * output_dim + j];
+                sum += temp[i] * ctx_omni->tts_w->projector_semantic_linear2_weight[i * output_dim + j];
             }
             output[j] = sum;
         }
@@ -3926,7 +3879,7 @@ static llama_token sample_tts_token_simplex(struct common_sampler * smpl, struct
     const char* logits_debug_dir = getenv("TTS_LOGITS_DEBUG_DIR");
     
     const int audio_bos_token_id = ctx_omni->tts_audio_bos_token_id;
-    const int num_audio_tokens = ctx_omni->emb_code_vocab_size > 0 ? ctx_omni->emb_code_vocab_size : 6562;
+    const int num_audio_tokens = (ctx_omni->tts_w && ctx_omni->tts_w->emb_code_vocab_size > 0 ? ctx_omni->tts_w->emb_code_vocab_size : 6562);
     const int eos_relative_idx = num_audio_tokens - 1;  // EOS token relative index: 6561
     
     bool is_audio_bos = (all_generated_tokens == nullptr || all_generated_tokens->empty()) && (token_index_in_chunk == 0);
@@ -3958,19 +3911,19 @@ static llama_token sample_tts_token_simplex(struct common_sampler * smpl, struct
         return 0;
     }
     
-    if (ctx_omni->head_code_weight == nullptr) {
+    if (!ctx_omni->tts_w || ctx_omni->tts_w->head_code_weight == nullptr) {
         LOG_ERR("TTS simplex: head_code weight not loaded\n");
         return 0;
     }
     
-    if (ctx_omni->head_code_hidden_size != 768 || ctx_omni->head_code_num_audio_tokens != num_audio_tokens) {
+    if (ctx_omni->tts_w->head_code_hidden_size != 768 || ctx_omni->tts_w->head_code_num_audio_tokens != num_audio_tokens) {
         LOG_ERR("TTS simplex: head_code dimensions mismatch\n");
         return 0;
     }
     
     std::vector<float> audio_logits(num_audio_tokens, 0.0f);
-    const int hidden_size = ctx_omni->head_code_hidden_size;
-    ctx_omni->head_code_weight->project(hidden_state, audio_logits.data(), num_audio_tokens, hidden_size);
+    const int hidden_size = ctx_omni->tts_w->head_code_hidden_size;
+    ctx_omni->tts_w->head_code_weight->project(hidden_state, audio_logits.data(), num_audio_tokens, hidden_size);
 
     // Optional one-shot dump of hidden states and logits for Python alignment.
     if (logits_debug_dir != nullptr) {
@@ -4052,14 +4005,14 @@ static llama_token sample_tts_token_simplex(struct common_sampler * smpl, struct
         return id;
     }
     
-    if (ctx_omni->emb_code_weight != nullptr && relative_idx >= 0 && relative_idx < ctx_omni->emb_code_vocab_size) {
-        const float * emb_code_w = ctx_omni->emb_code_weight;
-        const int emb_code_hidden_size = ctx_omni->emb_code_hidden_size;
-        const int emb_code_vocab_size = ctx_omni->emb_code_vocab_size;
+    if (ctx_omni->tts_w && ctx_omni->tts_w->emb_code_weight != nullptr && relative_idx >= 0 && relative_idx < ctx_omni->tts_w->emb_code_vocab_size) {
+        const float * emb_code_w = ctx_omni->tts_w->emb_code_weight;
+        const int emb_code_hidden_size = ctx_omni->tts_w->emb_code_hidden_size;
+        const int emb_code_vocab_size = ctx_omni->tts_w->emb_code_vocab_size;
         
         std::vector<float> audio_token_embedding(emb_code_hidden_size);
         
-        if (ctx_omni->emb_code_stored_as_transposed) {
+        if (ctx_omni->tts_w->emb_code_stored_as_transposed) {
             for (int j = 0; j < emb_code_hidden_size; ++j) {
                 audio_token_embedding[j] = emb_code_w[j * emb_code_vocab_size + relative_idx];
             }
@@ -4087,7 +4040,7 @@ llama_token sample_tts_token(struct common_sampler * smpl, struct omni_context *
     
     // TTS model constants
     const int audio_bos_token_id = ctx_omni->tts_audio_bos_token_id;
-    const int num_audio_tokens = ctx_omni->emb_code_vocab_size > 0 ? ctx_omni->emb_code_vocab_size : 6562;  // head_code output size
+    const int num_audio_tokens = (ctx_omni->tts_w && ctx_omni->tts_w->emb_code_vocab_size > 0 ? ctx_omni->tts_w->emb_code_vocab_size : 6562);  // head_code output size
     
     //    Python TTSStreamingGenerator: audio_bos = len(self.all_generated_tokens) == 0 and t == 0
     //    Python generate_chunk: if t == 0: audio_bos = True
@@ -4169,21 +4122,21 @@ llama_token sample_tts_token(struct common_sampler * smpl, struct omni_context *
         save_hidden_states_to_file(logits_debug_dir, hidden_state, hidden_size, token_index_in_chunk);
     }
     
-    if (ctx_omni->head_code_weight == nullptr) {
+    if (!ctx_omni->tts_w || ctx_omni->tts_w->head_code_weight == nullptr) {
         LOG_ERR("TTS: head_code weight not loaded\n");
         return 0;
     }
     
-    if (ctx_omni->head_code_hidden_size != 768 || ctx_omni->head_code_num_audio_tokens != num_audio_tokens) {
+    if (ctx_omni->tts_w->head_code_hidden_size != 768 || ctx_omni->tts_w->head_code_num_audio_tokens != num_audio_tokens) {
         LOG_ERR("TTS: head_code dimensions mismatch: expected (768, 6562), got (%d, %d)\n",
-                ctx_omni->head_code_hidden_size, ctx_omni->head_code_num_audio_tokens);
+                ctx_omni->tts_w->head_code_hidden_size, ctx_omni->tts_w->head_code_num_audio_tokens);
         return 0;
     }
     
     // logits = hidden_state @ head_code_weight
     std::vector<float> audio_logits(num_audio_tokens, 0.0f);
-    const int hidden_size = ctx_omni->head_code_hidden_size;
-    ctx_omni->head_code_weight->project(hidden_state, audio_logits.data(), num_audio_tokens, hidden_size);
+    const int hidden_size = ctx_omni->tts_w->head_code_hidden_size;
+    ctx_omni->tts_w->head_code_weight->project(hidden_state, audio_logits.data(), num_audio_tokens, hidden_size);
     
     int eos_relative_idx = num_audio_tokens - 1;  // EOS token relative index: 6561
     
@@ -4320,16 +4273,16 @@ llama_token sample_tts_token(struct common_sampler * smpl, struct omni_context *
         return id;
     }
     
-    if (ctx_omni->emb_code_weight != nullptr && relative_idx >= 0 && relative_idx < ctx_omni->emb_code_vocab_size) {
+    if (ctx_omni->tts_w && ctx_omni->tts_w->emb_code_weight != nullptr && relative_idx >= 0 && relative_idx < ctx_omni->tts_w->emb_code_vocab_size) {
         // Get embedding from emb_code
-        const float * emb_code_w = ctx_omni->emb_code_weight;
-        const int emb_code_hidden_size = ctx_omni->emb_code_hidden_size;
-        const int emb_code_vocab_size = ctx_omni->emb_code_vocab_size;
+        const float * emb_code_w = ctx_omni->tts_w->emb_code_weight;
+        const int emb_code_hidden_size = ctx_omni->tts_w->emb_code_hidden_size;
+        const int emb_code_vocab_size = ctx_omni->tts_w->emb_code_vocab_size;
         
         // Allocate embedding buffer
         std::vector<float> audio_token_embedding(emb_code_hidden_size);
         
-        if (ctx_omni->emb_code_stored_as_transposed) {
+        if (ctx_omni->tts_w->emb_code_stored_as_transposed) {
             // Stored as (hidden_size, num_audio_tokens) = [768, 6562]
             // Access: embedding[j] = emb_code_weight[j * num_audio_tokens + relative_idx]
             for (int j = 0; j < emb_code_hidden_size; ++j) {
@@ -6224,6 +6177,67 @@ static struct llama_model * llama_init_tts(common_params * params, std::string m
     return model;
 }
 
+tts_weights::~tts_weights() {
+    // The condition-graph weight buffer lives on the projector weight backend.
+    tts_condition_weights_free(cond);
+    projector_weights_free(proj);
+    std::free(emb_code_weight);
+    std::free(projector_semantic_linear1_weight);
+    std::free(projector_semantic_linear1_bias);
+    std::free(projector_semantic_linear2_weight);
+    std::free(projector_semantic_linear2_bias);
+    delete head_code_weight;
+}
+
+// Load the shared TTS weight set once: TTS llama model, GGUF extra arrays,
+// projector weights and the condition-graph emb_text device copy.
+static std::shared_ptr<tts_weights> tts_weights_load(struct common_params * params,
+                                                     int tts_gpu_layers,
+                                                     const std::string & tts_bin_dir) {
+    if (params == nullptr || params->tts_model.empty()) {
+        LOG_ERR("%s: tts_model path is empty\n", __func__);
+        return nullptr;
+    }
+    auto w = std::make_shared<tts_weights>();
+    w->path = params->tts_model;
+    w->gpu_layers = tts_gpu_layers;
+
+    print_with_timestamp("TTS weights: loading model from %s (n_gpu_layers=%d)\n",
+                         params->tts_model.c_str(), tts_gpu_layers);
+    llama_model * tts_model = llama_init_tts(params, params->tts_model, tts_gpu_layers);
+    if (tts_model == nullptr) {
+        LOG_ERR("%s: error: failed to init TTS model from %s\n", __func__, params->tts_model.c_str());
+        return nullptr;
+    }
+    w->model = std::shared_ptr<llama_model>(tts_model, llama_free_model);
+
+    print_with_timestamp("TTS: loading weights from GGUF (emb_code, emb_text, projector_semantic, head_code)...\n");
+    if (!load_tts_weights_from_gguf(w.get(), params->tts_model.c_str())) {
+        LOG_ERR("%s: error: failed to load TTS weights from %s\n", __func__, params->tts_model.c_str());
+        return nullptr;
+    }
+    print_with_timestamp("TTS: weights loaded successfully\n");
+
+    // Projector weights (separate GGUF). A failed load is non-fatal: inference
+    // falls back to the legacy projector_semantic path and the condition graph is disabled.
+    const std::string projector_path = params->projector_model.empty()
+        ? omni_resolve_model_file(tts_bin_dir, "MiniCPM-o-4_5-projector-F16.gguf", /*want_projector=*/true)
+        : params->projector_model;
+    print_with_timestamp("Projector: loading from %s\n", projector_path.c_str());
+    if (projector_weights_load(w->proj, projector_path, true)) {
+        print_with_timestamp("Projector: weights loaded (%.2f MiB buffer)\n",
+                             w->proj.buf_w ? ggml_backend_buffer_get_size(w->proj.buf_w) / (1024.0 * 1024.0) : 0.0);
+        if (w->emb_text_weight) {
+            if (!tts_condition_weights_load(w->cond, w->emb_text_weight.get(), w->proj.backend)) {
+                LOG_ERR("TTS weights: emb_text device upload failed, condition graph disabled\n");
+            }
+        }
+    } else {
+        print_with_timestamp("Projector: failed to load, will use fallback implementation\n");
+    }
+    return w;
+}
+
 static omni::OmniVersion omni_detect_version(const llama_model * model) {
     char arch[64] = {};
     if (llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch)) > 0) {
@@ -6269,7 +6283,6 @@ std::shared_ptr<omni_models> omni_models_load(struct common_params * params,
                                               const std::string & tts_bin_dir,
                                               const std::string & token2wav_device,
                                               omni::OmniVersion version_request) {
-    (void) tts_gpu_layers;  // TTS weights are not part of the shared collection yet.
     if (params == nullptr || params->model.path.empty()) {
         LOG_ERR("%s: model path is empty\n", __func__);
         return nullptr;
@@ -6332,6 +6345,19 @@ std::shared_ptr<omni_models> omni_models_load(struct common_params * params,
             LOG_WRN("%s: failed to load VPM weights from %s; video sessions will run without vision\n",
                     __func__, params->vpm_model.c_str());
         }
+    }
+
+    // TTS weights: TTS llama model + GGUF arrays + projector weights + condition
+    // graph emb_text, loaded once. Failure fails the shared set (same as the old
+    // omni_init failing when TTS init failed).
+    if (load_tts && !params->tts_model.empty()) {
+        auto tw = tts_weights_load(params, tts_gpu_layers, tts_bin_dir);
+        if (tw == nullptr) {
+            LOG_ERR("%s: unable to load TTS weights from %s\n", __func__, params->tts_model.c_str());
+            return nullptr;
+        }
+        models->tts = tw;
+        models->tts_path = params->tts_model;
     }
 
     // T2W weights: flow/encoder, the vocoder (hifigan2 for o4.5, causal HiFT
@@ -6584,17 +6610,28 @@ static struct omni_context * omni_init_impl(struct common_params * params, int m
         }
     }
     if (use_tts && !params->tts_model.empty()) {
-        print_with_timestamp("=== omni_init: loading TTS model\n");
-        omni_mem_mark("before tts_init");
-        print_with_timestamp("TTS model: loading with n_gpu_layers=%d\n", tts_gpu_layers);
-        llama_model * tts_model = llama_init_tts(params, params->tts_model, tts_gpu_layers);
-        ctx_omni->model_tts = tts_model;
-        if (tts_model == NULL) {
-            LOG_ERR("%s: error: failed to init TTS model from %s\n", __func__, params->tts_model.c_str());
-            omni_free(ctx_omni);
-            return NULL;
+        // TTS weights: borrow the shared set when the path matches; otherwise
+        // (external-borrow LLM path or a user params pointing at a different TTS)
+        // load a private set for this session.
+        std::shared_ptr<tts_weights> tw;
+        if (shared != nullptr && shared->tts != nullptr && shared->tts_path == params->tts_model) {
+            tw = shared->tts;
+            print_with_timestamp("=== omni_init: TTS weights from shared set (loaded once)\n");
+        } else {
+            tw = tts_weights_load(params, tts_gpu_layers, tts_bin_dir);
+            if (tw == nullptr) {
+                LOG_ERR("%s: error: failed to load TTS weights from %s\n", __func__, params->tts_model.c_str());
+                omni_free(ctx_omni);
+                return NULL;
+            }
+            print_with_timestamp("=== omni_init: TTS weights loaded for this session\n");
         }
-        
+        ctx_omni->tts_w = tw;
+        ctx_omni->model_tts = tw->model.get();
+        llama_model * tts_model = tw->model.get();
+        print_with_timestamp("=== omni_init: creating TTS llama_context\n");
+        omni_mem_mark("before tts_init");
+
         llama_context_params tts_ctx_params = common_context_params_to_llama(*params);
         if (ctx_omni->version == omni::OmniVersion::O5) {
             tts_ctx_params.n_ctx = params->tts_n_ctx > 0
@@ -6603,7 +6640,7 @@ static struct omni_context * omni_init_impl(struct common_params * params, int m
         } else {
             tts_ctx_params.n_ctx = params->n_ctx;
         }
-        
+
         llama_context * ctx_tts_llama = duplex_mode && ctx_omni->version == omni::OmniVersion::O5
                 ? llama_init_for_external_head(tts_model, tts_ctx_params)
                 : llama_init_from_model(tts_model, tts_ctx_params);
@@ -6613,7 +6650,7 @@ static struct omni_context * omni_init_impl(struct common_params * params, int m
             omni_free(ctx_omni);
             return NULL;
         }
-        
+
         common_params_sampling tts_sampling = params->sampling;
         tts_sampling.temp = ctx_omni->tts_temperature;
         tts_sampling.top_p = 0.85f;
@@ -6626,7 +6663,7 @@ static struct omni_context * omni_init_impl(struct common_params * params, int m
         ctx_omni->ctx_tts_sampler = tts_sampler;
         print_with_timestamp("TTS sampler: temp=%.2f, top_p=%.2f, top_k=%d, rep_penalty=%.2f\n",
                             tts_sampling.temp, tts_sampling.top_p, tts_sampling.top_k, tts_sampling.penalty_repeat);
-        
+
         ctx_omni->model_tts = tts_model;
         ctx_omni->ctx_tts_llama = ctx_tts_llama;
         ctx_omni->n_ctx_tts = (int) llama_n_ctx(ctx_tts_llama);
@@ -6634,15 +6671,7 @@ static struct omni_context * omni_init_impl(struct common_params * params, int m
             print_with_timestamp("=== omni_init: O5 context sizes: LLM n_ctx=%d, TTS n_ctx=%d\n",
                                  ctx_omni->n_ctx_llm, ctx_omni->n_ctx_tts);
         }
-        
-        // Load TTS weights from GGUF file
-        print_with_timestamp("TTS: loading weights from GGUF (emb_code, emb_text, projector_semantic, head_code)...\n");
-        if (!load_tts_weights_from_gguf(ctx_omni, params->tts_model.c_str())) {
-            LOG_ERR("%s: error: failed to load TTS weights from %s\n", __func__, params->tts_model.c_str());
-            omni_free(ctx_omni);
-            return NULL;
-        }
-        print_with_timestamp("TTS: weights loaded successfully\n");
+
         ctx_omni->t2w_config = omni::flow::T2WConfig::deployment_defaults(
             ctx_omni->version == omni::OmniVersion::O5 ? omni::flow::T2WVersion::O5
                                                        : omni::flow::T2WVersion::O45);
@@ -6652,42 +6681,37 @@ static struct omni_context * omni_init_impl(struct common_params * params, int m
         }
         print_with_timestamp("omni version: %s (%s)\n", omni::omni_version_name(ctx_omni->version),
                             version_request != omni::OmniVersion::Auto ? "forced" : "detected");
-        
-        // Load Projector Semantic from GGUF file
-        const std::string projector_path = params->projector_model.empty()
-            ? omni_resolve_model_file(tts_bin_dir, "MiniCPM-o-4_5-projector-F16.gguf", /*want_projector=*/true)
-            : params->projector_model;
-        print_with_timestamp("Projector: loading from %s\n", projector_path.c_str());
-        bool projector_ok = projector_init(ctx_omni->projector, projector_path, true);
-        if (projector_ok) {
+
+        // Per-session projector exec backend; weight tensors are borrowed from
+        // tw->proj and shared across sessions.
+        bool projector_ok = false;
+        if (tw->proj.initialized) {
             const int expected_in_dim  = llama_model_n_embd(model);
             const int expected_tts_dim = llama_model_n_embd(tts_model);
-            const int expected_emb_dim = ctx_omni->emb_text_weight
-                ? (int) ctx_omni->emb_text_weight->ne[0]
+            const int expected_emb_dim = tw->emb_text_weight
+                ? (int) tw->emb_text_weight->ne[0]
                 : expected_tts_dim;
-            if (ctx_omni->projector.hparams.in_dim != expected_in_dim ||
-                ctx_omni->projector.hparams.out_dim != expected_tts_dim ||
-                ctx_omni->projector.hparams.out_dim != expected_emb_dim) {
-                LOG_ERR("Projector: '%s' dimension mismatch: got (%d -> %d), expected (%d -> %d, emb_text=%d)\n",
-                        projector_path.c_str(),
-                        ctx_omni->projector.hparams.in_dim,
-                        ctx_omni->projector.hparams.out_dim,
-                        expected_in_dim,
-                        expected_tts_dim,
-                        expected_emb_dim);
-                projector_free(ctx_omni->projector);
-                projector_ok = false;
+            if (tw->proj.hparams.in_dim != expected_in_dim ||
+                tw->proj.hparams.out_dim != expected_tts_dim ||
+                tw->proj.hparams.out_dim != expected_emb_dim) {
+                LOG_ERR("Projector: dimension mismatch: got (%d -> %d), expected (%d -> %d, emb_text=%d)\n",
+                        tw->proj.hparams.in_dim, tw->proj.hparams.out_dim,
+                        expected_in_dim, expected_tts_dim, expected_emb_dim);
+            } else if (projector_init(ctx_omni->projector, &tw->proj, /*use_cuda=*/true)) {
+                projector_ok = true;
+            } else {
+                print_with_timestamp("Projector: exec backend failed, will use fallback implementation\n");
             }
+        } else {
+            print_with_timestamp("Projector: weights not loaded, will use fallback implementation\n");
         }
         if (projector_ok) {
-            print_with_timestamp("Projector: loaded successfully\n");
+            print_with_timestamp("Projector: exec ctx from shared weights\n");
             omni_mem_mark("after tts_init+projector");
         } else if (!params->projector_model.empty()) {
-            LOG_ERR("Projector: failed to load requested model '%s'\n", projector_path.c_str());
+            LOG_ERR("Projector: failed to load requested model '%s'\n", params->projector_model.c_str());
             omni_free(ctx_omni);
             return nullptr;
-        } else {
-            print_with_timestamp("Projector: failed to load, will use fallback implementation\n");
         }
     }
 
@@ -6831,7 +6855,11 @@ static struct omni_context * omni_init_impl(struct common_params * params, int m
         ctx_omni->ctx_vision = ctx_vision;
 
         if (ctx_vision) {
-            vision_set_batch_encode(ctx_vision, ctx_omni->params->vpm_batch_encode);
+            vision_preprocess_options vopts = vision_get_preprocess_options(ctx_vision);
+            if (!ctx_omni->params->vpm_preprocess.empty()) {
+                vopts.device = (ctx_omni->params->vpm_preprocess != "cpu");
+            }
+            vision_set_preprocess_options(ctx_vision, &vopts);
         }
 
         if (ctx_vision && vision_coreml_active(ctx_vision)) {
@@ -7510,40 +7538,15 @@ void omni_free(struct omni_context * ctx_omni) {
     
     if (ctx_omni->use_tts) {
         llama_free(ctx_omni->ctx_tts_llama);
-        llama_free_model(ctx_omni->model_tts);
         common_sampler_free(ctx_omni->ctx_tts_sampler);
 
+        // Release in dependency order: condition graph (borrows projector exec
+        // backend and shared emb_text) before the projector exec backend, then
+        // drop the shared/private TTS weights reference.
         if (ctx_omni->tts_condition_graph.initialized) {
             tts_condition_graph_free(ctx_omni);
         }
-        
-        // Free TTS weights
-        if (ctx_omni->emb_code_weight) {
-            free(ctx_omni->emb_code_weight);
-            ctx_omni->emb_code_weight = nullptr;
-        }
-        ctx_omni->emb_text_weight.reset();
-        if (ctx_omni->projector_semantic_linear1_weight) {
-            free(ctx_omni->projector_semantic_linear1_weight);
-            ctx_omni->projector_semantic_linear1_weight = nullptr;
-        }
-        if (ctx_omni->projector_semantic_linear1_bias) {
-            free(ctx_omni->projector_semantic_linear1_bias);
-            ctx_omni->projector_semantic_linear1_bias = nullptr;
-        }
-        if (ctx_omni->projector_semantic_linear2_weight) {
-            free(ctx_omni->projector_semantic_linear2_weight);
-            ctx_omni->projector_semantic_linear2_weight = nullptr;
-        }
-        if (ctx_omni->projector_semantic_linear2_bias) {
-            free(ctx_omni->projector_semantic_linear2_bias);
-            ctx_omni->projector_semantic_linear2_bias = nullptr;
-        }
-        if (ctx_omni->head_code_weight) {
-            delete ctx_omni->head_code_weight;
-            ctx_omni->head_code_weight = nullptr;
-        }
-        
+
         // Free C++ Token2Wav session, then drop the weights reference
         if (ctx_omni->token2wav_session) {
             ctx_omni->token2wav_session.reset();
@@ -7551,16 +7554,20 @@ void omni_free(struct omni_context * ctx_omni) {
             LOG_INF("Token2Wav (C++): session released\n");
         }
         ctx_omni->t2w_w.reset();
-        
+
         if (ctx_omni->python_t2w_initialized) {
             stop_python_t2w_service(ctx_omni);
         }
-        
-        // Free ggml-based projector model
+
+        // Free per-session projector exec backend
         if (ctx_omni->projector.initialized) {
             projector_free(ctx_omni->projector);
         }
     }
+    // TTS weights are ref-counted: the last reference releases them. model_tts
+    // is a non-owning alias and must not be freed separately.
+    ctx_omni->tts_w.reset();
+    ctx_omni->model_tts = nullptr;
     
     // LLM context: released only when this context created it (internal load or
     // shared load); a borrowed context belongs to the caller.
@@ -7936,7 +7943,7 @@ static bool generate_audio_tokens_local_simplex(
                         chunk_idx, n_tokens, tts_n_embd);
     
     const int audio_bos_token_id = ctx_omni->tts_audio_bos_token_id;
-    const int num_audio_tokens = ctx_omni->emb_code_vocab_size > 0 ? ctx_omni->emb_code_vocab_size : 6562;
+    const int num_audio_tokens = (ctx_omni->tts_w && ctx_omni->tts_w->emb_code_vocab_size > 0 ? ctx_omni->tts_w->emb_code_vocab_size : 6562);
     const int max_audio_tokens = 500;
     
     if (!ctx_omni->ctx_tts_llama || !ctx_omni->model_tts) {
@@ -7944,7 +7951,7 @@ static bool generate_audio_tokens_local_simplex(
         return false;
     }
     
-    if (!ctx_omni->head_code_weight || !ctx_omni->emb_code_weight) {
+    if (!ctx_omni->tts_w || !ctx_omni->tts_w->head_code_weight || !ctx_omni->tts_w->emb_code_weight) {
         LOG_ERR("TTS Simplex: TTS weights not loaded\n");
         return false;
     }
@@ -8304,7 +8311,7 @@ static bool generate_audio_tokens_local(
     
     // TTS model constants
     const int audio_bos_token_id = ctx_omni->tts_audio_bos_token_id;
-    const int num_audio_tokens = ctx_omni->emb_code_vocab_size > 0 ? ctx_omni->emb_code_vocab_size : 6562;
+    const int num_audio_tokens = (ctx_omni->tts_w && ctx_omni->tts_w->emb_code_vocab_size > 0 ? ctx_omni->tts_w->emb_code_vocab_size : 6562);
     const int max_audio_tokens = ctx_omni->duplex_mode ? 26 : 500;
     print_with_timestamp("TTS Local: mode=%s, max_audio_tokens=%d\n", 
                          ctx_omni->duplex_mode ? "duplex" : "simplex", max_audio_tokens);
@@ -8316,7 +8323,7 @@ static bool generate_audio_tokens_local(
     }
     
     // Verify TTS weights are loaded
-    if (!ctx_omni->head_code_weight || !ctx_omni->emb_code_weight) {
+    if (!ctx_omni->tts_w || !ctx_omni->tts_w->head_code_weight || !ctx_omni->tts_w->emb_code_weight) {
         LOG_ERR("TTS Local: TTS weights not loaded (head_code or emb_code)\n");
         return false;
     }
@@ -8798,7 +8805,7 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
     const int tts_n_embd       = llama_n_embd(llama_get_model(ctx_omni->ctx_tts_llama));
     const int audio_bos        = ctx_omni->tts_audio_bos_token_id;
     const int text_eos         = ctx_omni->tts_text_eos_token_id;
-    const int num_audio_tokens = ctx_omni->emb_code_vocab_size > 0 ? ctx_omni->emb_code_vocab_size : 6562;
+    const int num_audio_tokens = (ctx_omni->tts_w && ctx_omni->tts_w->emb_code_vocab_size > 0 ? ctx_omni->tts_w->emb_code_vocab_size : 6562);
     const int eos_idx          = num_audio_tokens - 1;
     const int max_new          = 25 + 1;
     const float repetition_penalty = 1.05f;
@@ -8976,8 +8983,8 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
                             generation == ctx_omni->tts_thread_info->audio_generation.load(); t++) {
                 const float * hidden = llama_get_embeddings_ith(ctx_omni->ctx_tts_llama, -1);
                 if (!hidden) { ok = false; break; }
-                ctx_omni->head_code_weight->project(hidden, logits.data(), num_audio_tokens,
-                                ctx_omni->head_code_hidden_size);
+                ctx_omni->tts_w->head_code_weight->project(hidden, logits.data(), num_audio_tokens,
+                                ctx_omni->tts_w->head_code_hidden_size);
                 for (float & logit : logits) {
                     logit /= temperature;
                 }
@@ -9002,8 +9009,8 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
                     push_t2w(std::move(packet), false, false, end_of_turn ? 0 : 2, item->round_idx);
                     packet.clear();
                 }
-                std::vector<float> emb(ctx_omni->emb_code_weight + (size_t) idx * ctx_omni->emb_code_hidden_size,
-                                       ctx_omni->emb_code_weight + (size_t) (idx + 1) * ctx_omni->emb_code_hidden_size);
+                std::vector<float> emb(ctx_omni->tts_w->emb_code_weight + (size_t) idx * ctx_omni->tts_w->emb_code_hidden_size,
+                                       ctx_omni->tts_w->emb_code_weight + (size_t) (idx + 1) * ctx_omni->tts_w->emb_code_hidden_size);
                 if (!prefill_with_emb_tts(ctx_omni, params, emb.data(), 1, 1, &n_past_tts)) { ok = false; break; }
             }
         } else {
@@ -9103,9 +9110,9 @@ void tts_thread_func_duplex(struct omni_context * ctx_omni, common_params *param
     
     // TTS model constants
     const int audio_bos_token_id = ctx_omni->tts_audio_bos_token_id;
-    const int audio_eos_token_id = audio_bos_token_id + (ctx_omni->emb_code_vocab_size > 0 ? ctx_omni->emb_code_vocab_size - 1 : 6561);
+    const int audio_eos_token_id = audio_bos_token_id + ((ctx_omni->tts_w && ctx_omni->tts_w->emb_code_vocab_size > 0 ? ctx_omni->tts_w->emb_code_vocab_size - 1 : 6561));
     const int text_eos_token_id = ctx_omni->tts_text_eos_token_id;
-    const int num_audio_tokens = ctx_omni->emb_code_vocab_size > 0 ? ctx_omni->emb_code_vocab_size : 6562;
+    const int num_audio_tokens = (ctx_omni->tts_w && ctx_omni->tts_w->emb_code_vocab_size > 0 ? ctx_omni->tts_w->emb_code_vocab_size : 6562);
     
     int decode_call_idx = 0;
     
@@ -9392,7 +9399,7 @@ void tts_thread_func_duplex(struct omni_context * ctx_omni, common_params *param
             std::vector<float> merged_embeddings;
             bool merged_success = false;
             
-            if (ctx_omni->emb_text_weight && ctx_omni->projector_semantic_linear1_weight) {
+            if (ctx_omni->tts_w && ctx_omni->tts_w->emb_text_weight && ctx_omni->tts_w->projector_semantic_linear1_weight) {
                 // Step 1: emb_text
                 std::vector<float> llm_embeds(n_tokens_filtered * tts_n_embd, 0.0f);
                 bool emb_text_success = true;
@@ -9726,9 +9733,9 @@ void tts_thread_func(struct omni_context * ctx_omni, common_params *params) {
     // TTS model constants from config.json
     const int audio_bos_token_id = ctx_omni->tts_audio_bos_token_id;
     // Audio EOS token: relative index 6561, absolute ID = 151687 + 6561 = 158248
-    const int audio_eos_token_id = audio_bos_token_id + (ctx_omni->emb_code_vocab_size > 0 ? ctx_omni->emb_code_vocab_size - 1 : 6561);  // 158248
+    const int audio_eos_token_id = audio_bos_token_id + ((ctx_omni->tts_w && ctx_omni->tts_w->emb_code_vocab_size > 0 ? ctx_omni->tts_w->emb_code_vocab_size - 1 : 6561));  // 158248
     const int text_eos_token_id = ctx_omni->tts_text_eos_token_id;
-    const int num_audio_tokens = ctx_omni->emb_code_vocab_size > 0 ? ctx_omni->emb_code_vocab_size : 6562;
+    const int num_audio_tokens = (ctx_omni->tts_w && ctx_omni->tts_w->emb_code_vocab_size > 0 ? ctx_omni->tts_w->emb_code_vocab_size : 6562);
     const int max_audio_tokens = 1000;  // Maximum audio tokens to generate per text chunk
     
     // WAV timing log file (will be created in current round directory)
@@ -10050,7 +10057,7 @@ void tts_thread_func(struct omni_context * ctx_omni, common_params *params) {
             
             bool is_final_text_chunk = llm_finish;
             
-            if (ctx_omni->emb_text_weight && ctx_omni->projector.initialized) {
+            if (ctx_omni->tts_w && ctx_omni->tts_w->emb_text_weight && ctx_omni->projector.initialized) {
                 if (!ctx_omni->tts_condition_graph.initialized) {
                     tts_condition_graph_init(ctx_omni);
                 }

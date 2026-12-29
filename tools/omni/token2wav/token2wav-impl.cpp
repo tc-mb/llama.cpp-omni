@@ -8359,6 +8359,9 @@ struct flowGGUFModelRunner::O5Session {
     int steps = 10;
     float temperature = 1.0f;
     O5FlowSnapshot base;
+    // When set, base.cache only carries shapes; each turn starts by copying the
+    // shared device caches (see O5SharedFlowBase).
+    std::shared_ptr<O5SharedFlowBase> device_base;
     std::vector<float> noise_bct;
     int64_t noise_frames = 0;
     // 本会话所有 flow 图（steady 和临时图）共用的计算 buffer，建会话时按最大的图分配好
@@ -8678,8 +8681,6 @@ bool flowGGUFModelRunner::o5_init_cache(const flowStreamCacheHost & cache, const
         && ggml_backend_buffer_is_host_addressable(session->est_att->buffer);
     session->temperature = temperature;
     session->init_noise(frames);
-    session->base.cache = cache;
-    flow_mem_mark("o5: base.cache copied");
     session->base.prompt_frames = frames;
     session->base.revision = decoder_->preserve_o5_prompt() ? kO5PinnedPromptRevision : kO5FlowCacheRevision;
     ggml_backend_tensor_set(session->spk, spk, 0, 192 * sizeof(float));
@@ -8688,6 +8689,25 @@ bool flowGGUFModelRunner::o5_init_cache(const flowStreamCacheHost & cache, const
     }
     flow_mem_mark("o5: spk uploaded");
     o5_ = std::move(session);
+    if (o5_attach_shared_base(cache)) {
+        // Turn starts come from the shared device copy; keep only shapes on the host side.
+        auto & meta = o5_->base.cache;
+        meta.n_timesteps = cache.n_timesteps;
+        meta.conformer_cnn_ne = cache.conformer_cnn_ne;
+        meta.conformer_att_ne = cache.conformer_att_ne;
+        meta.estimator_cnn_ne = cache.estimator_cnn_ne;
+        meta.estimator_att_ne = cache.estimator_att_ne;
+        if (!o5_reserve_graphs()) {
+            return false;
+        }
+        if (!o5_reset_from_device_base()) {
+            return false;
+        }
+        flow_mem_mark("o5: initial caches copied from shared device base");
+        return true;
+    }
+    o5_->base.cache = cache;
+    flow_mem_mark("o5: base.cache copied");
     if (!o5_reserve_graphs()) {
         return false;
     }
@@ -8700,6 +8720,88 @@ bool flowGGUFModelRunner::o5_init_cache(const flowStreamCacheHost & cache, const
         o5_->base.cache.release();
         flow_mem_mark("o5: base.cache released");
     }
+    return true;
+}
+
+// Attach the shared device turn-start caches (see O5SharedFlowBase). Returns
+// true only when this session starts from the same template, device and cache
+// shapes as the shared copy; otherwise the caller keeps the host restore.
+bool flowGGUFModelRunner::o5_attach_shared_base(const flowStreamCacheHost & cache) {
+    auto shared = o5_shared_base_;
+    if (!shared || !o5_ || !backend_ || shared->source != &cache) {
+        return false;
+    }
+    ggml_tensor * live[4] = {o5_->conf_cnn, o5_->conf_att, o5_->est_cnn, o5_->est_att};
+    ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(backend_);
+    std::lock_guard<std::mutex> lock(shared->mtx);
+    if (!shared->buffer) {
+        ggml_context * ctx = ggml_init({8 * ggml_tensor_overhead(), nullptr, true});
+        if (!ctx) {
+            return false;
+        }
+        ggml_tensor * tensors[4];
+        for (int i = 0; i < 4; ++i) {
+            tensors[i] = ggml_dup_tensor(ctx, live[i]);
+        }
+        ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors_from_buft(ctx, buft);
+        if (!buffer) {
+            ggml_free(ctx);
+            return false;
+        }
+        const std::vector<uint8_t> * bytes[4] = {&cache.conformer_cnn_cache, &cache.conformer_att_cache,
+                                                 &cache.estimator_cnn_cache, &cache.estimator_att_cache};
+        const int64_t frames[4] = {cache.conformer_cnn_ne[1], cache.conformer_att_ne[1], cache.estimator_cnn_ne[1],
+                                   cache.estimator_att_ne[1]};
+        const bool ok =
+            o5_copy_cache_to_device(tensors[0], *bytes[0], frames[0]) &&
+            o5_copy_cache_to_device(tensors[1], *bytes[1], frames[1]) &&
+            o5_copy_cache_to_device(tensors[2], *bytes[2], frames[2]) &&
+            o5_copy_cache_to_device(tensors[3], *bytes[3], frames[3],
+                                    o5_cache_tail_offset(tensors[3], frames[3]), 0, o5_->paired);
+        if (!ok) {
+            ggml_backend_buffer_free(buffer);
+            ggml_free(ctx);
+            return false;
+        }
+        shared->buft = buft;
+        shared->ctx = ctx;
+        shared->buffer = buffer;
+        for (int i = 0; i < 4; ++i) {
+            shared->tensors[i] = tensors[i];
+        }
+        std::fprintf(stderr,
+                     "flowGGUFModelRunner: O5 turn-start flow cache kept on %s (%.2f MiB, shared)\n",
+                     ggml_backend_buft_name(buft), ggml_backend_buffer_get_size(buffer) / (1024.0 * 1024.0));
+    }
+    if (shared->buft != buft) {
+        return false;
+    }
+    for (int i = 0; i < 4; ++i) {
+        if (!ggml_are_same_shape(shared->tensors[i], live[i]) || shared->tensors[i]->type != live[i]->type) {
+            return false;
+        }
+    }
+    o5_->device_base = std::move(shared);
+    return true;
+}
+
+bool flowGGUFModelRunner::o5_reset_from_device_base() {
+    if (!o5_ || !o5_->device_base) {
+        return false;
+    }
+    ggml_tensor * live[4] = {o5_->conf_cnn, o5_->conf_att, o5_->est_cnn, o5_->est_att};
+    if (backend_) {
+        ggml_backend_synchronize(backend_);
+    }
+    for (int i = 0; i < 4; ++i) {
+        ggml_backend_tensor_copy(o5_->device_base->tensors[i], live[i]);
+    }
+    const auto & c = o5_->base.cache;
+    o5_->conf_frames = c.conformer_att_ne[1];
+    o5_->est_frames = c.estimator_att_ne[1];
+    o5_->conf_cnn_frames = c.conformer_cnn_ne[1];
+    o5_->resident_prompt_frames = c.estimator_att_ne[1];
+    o5_->finalized = o5_->base.finalized;
     return true;
 }
 
@@ -8783,7 +8885,10 @@ bool flowGGUFModelRunner::restore(const O5FlowSnapshot & state) {
 }
 
 bool flowGGUFModelRunner::begin_turn() {
-    return o5_ && restore(o5_->base);
+    if (!o5_) {
+        return false;
+    }
+    return o5_->device_base ? o5_reset_from_device_base() : restore(o5_->base);
 }
 
 bool flowGGUFModelRunner::graph_stats(uint64_t & captures, uint64_t & replays) const {
@@ -10347,6 +10452,7 @@ bool Token2Mel::load_model(const std::string & encoder_gguf,
     }
     runner_.set_num_threads(threads);
     runner_.set_export_caches_to_host(false);
+    runner_.set_o5_shared_flow_base(nullptr);
 
     // CoreML 后端：加载 CoreML 模型
     backend_kind_       = Backend::GGUF;
@@ -10420,6 +10526,7 @@ bool Token2Mel::init_from_weights(std::shared_ptr<t2w_weights> w,
     }
     runner_.set_num_threads(threads);
     runner_.set_export_caches_to_host(false);
+    runner_.set_o5_shared_flow_base(w->o5_flow_base);
 
     backend_kind_       = Backend::GGUF;
     ane_handle_         = nullptr;
@@ -10676,18 +10783,26 @@ bool Token2Mel::start_stream_with_host_cache(const flowStreamCacheHost & cache_h
         return false;
     }
 
-    flowStreamCacheHost cache_host = cache_host_in;
-    cache_host.n_timesteps         = config_.n_timesteps;
-    spk_bc_                        = spk_bc;
+    // Keep the caller's template reference when the step count already matches:
+    // the shared device turn-start cache is keyed on the template address, so a
+    // local copy would defeat it.
+    flowStreamCacheHost cache_host;
+    const flowStreamCacheHost * cache_ptr = &cache_host_in;
+    if (cache_host_in.n_timesteps != config_.n_timesteps) {
+        cache_host = cache_host_in;
+        cache_host.n_timesteps = config_.n_timesteps;
+        cache_ptr = &cache_host;
+    }
+    spk_bc_ = spk_bc;
 
     if (backend_kind_ == Backend::ANE) {
         cache_in_.clear();
-        cache_in_.conformer_cnn_cache = cache_host.conformer_cnn_cache;
-        cache_in_.conformer_cnn_ne    = cache_host.conformer_cnn_ne;
-        cache_in_.conformer_att_cache = cache_host.conformer_att_cache;
-        cache_in_.conformer_att_ne    = cache_host.conformer_att_ne;
+        cache_in_.conformer_cnn_cache = cache_ptr->conformer_cnn_cache;
+        cache_in_.conformer_cnn_ne    = cache_ptr->conformer_cnn_ne;
+        cache_in_.conformer_att_cache = cache_ptr->conformer_att_cache;
+        cache_in_.conformer_att_ne    = cache_ptr->conformer_att_ne;
         cache_in_.n_timesteps         = config_.n_timesteps;
-        if (!start_stream_ane_(cache_host)) {
+        if (!start_stream_ane_(*cache_ptr)) {
             LOG_ERROR("Token2Mel.start_stream_with_host_cache: start_stream_ane_ failed\n");
             return false;
         }
@@ -10695,7 +10810,7 @@ bool Token2Mel::start_stream_with_host_cache(const flowStreamCacheHost & cache_h
         return true;
     }
 
-    if (!runner_.init_from_host_caches(cache_host, spk_bc.data(), 1, config_)) {
+    if (!runner_.init_from_host_caches(*cache_ptr, spk_bc.data(), 1, config_)) {
         LOG_ERROR( "Token2Mel.start_stream_with_host_cache: runner.init_from_host_caches failed\n");
         return false;
     }
@@ -11602,6 +11717,8 @@ std::shared_ptr<t2w_weights> t2w_weights_load_o5(const std::string & encoder_ggu
         w->has_prompt_cache         = true;
         w->prompt_n_timesteps       = config.n_timesteps;
         w->prompt_temperature       = config.temperature;
+        w->o5_flow_base             = std::make_shared<O5SharedFlowBase>();
+        w->o5_flow_base->source     = &w->prompt_cache;
         std::fprintf(stderr, "t2w_weights: O5 prompt voice template loaded from %s\n", prompt_cache_gguf.c_str());
     } else {
         std::fprintf(stderr, "t2w_weights: warning: no usable O5 prompt template in %s\n", prompt_cache_gguf.c_str());

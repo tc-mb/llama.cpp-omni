@@ -107,14 +107,13 @@ static void check_causal_hidden(const char * path) {
 }
 
 static void check_loaded_text(const char * path) {
-    std::unique_ptr<omni_context, decltype(&omni_free)> ctx(new omni_context{}, omni_free);
-    ctx->use_tts = true;
-    if (!load_tts_weights_from_gguf(ctx.get(), path)) { throw std::runtime_error("Could not load Talker weights"); }
+    tts_weights w;
+    if (!load_tts_weights_from_gguf(&w, path)) { throw std::runtime_error("Could not load Talker weights"); }
     gguf_context_ptr meta(gguf_init_from_file(path, {true, nullptr}));
     const auto id = gguf_find_tensor(meta.get(), "emb_text.weight");
     const auto type = gguf_get_tensor_type(meta.get(), id);
     if (type != GGML_TYPE_F16 && type != GGML_TYPE_F32) { return; }
-    const auto * table = ctx->emb_text_weight.get();
+    const auto * table = w.emb_text_weight.get();
     if (table->type != type) { throw std::runtime_error("Text embeddings lost their file precision"); }
     std::ifstream file(path, std::ios::binary);
     const auto base = gguf_get_data_offset(meta.get()) + gguf_get_tensor_offset(meta.get(), id);
@@ -149,11 +148,11 @@ static void check_loaded_text(const char * path) {
     if (!gguf_write_to_file(incomplete.get(), broken.c_str(), false)) {
         throw std::runtime_error("Could not write incomplete weight fixture");
     }
-    const auto saved = ctx->emb_text_weight;
-    const auto * head = ctx->head_code_weight;
-    const auto * projection = ctx->projector_semantic_linear1_weight;
-    if (load_tts_weights_from_gguf(ctx.get(), broken.c_str()) || ctx->emb_text_weight != saved ||
-        ctx->head_code_weight != head || ctx->projector_semantic_linear1_weight != projection) {
+    const auto saved = w.emb_text_weight;
+    const auto * head = w.head_code_weight;
+    const auto * projection = w.projector_semantic_linear1_weight;
+    if (load_tts_weights_from_gguf(&w, broken.c_str()) || w.emb_text_weight != saved ||
+        w.head_code_weight != head || w.projector_semantic_linear1_weight != projection) {
         throw std::runtime_error("Rejected auxiliary weights replaced the active text table");
     }
 
