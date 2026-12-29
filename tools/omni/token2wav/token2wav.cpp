@@ -64,6 +64,63 @@ bool Token2WavSession::init_from_prompt_bundle(const std::string & encoder_gguf,
     return true;
 }
 
+bool Token2WavSession::init_from_weights(std::shared_ptr<t2w_weights> w,
+                                         const std::string &          prompt_bundle_dir,
+                                         bool                         use_prompt_bundle,
+                                         const std::string &          coreml_model_path) {
+    // Build the session from a shared weight set: execution objects are created
+    // per session and the weights are not read again.
+    const auto t0 = std::chrono::steady_clock::now();
+    reset();
+    if (!w || w->version != T2WVersion::O45) {
+        return false;
+    }
+    if (!t2w.load_models_from_weights(w, coreml_model_path)) {
+        return false;
+    }
+    bool init_ok = false;
+    if (w->has_prompt_cache) {
+        init_ok = t2w.start_stream_with_prompt_template(w->prompt_cache, w->prompt_spk_bc);
+        if (!init_ok) {
+            std::fprintf(stderr, "Token2WavSession.init_from_weights: prompt template init failed\n");
+        }
+    }
+    if (!init_ok && use_prompt_bundle) {
+        Token2Mel::PromptBundle pb;
+        if (Token2Mel::load_prompt_bundle_dir(prompt_bundle_dir, pb)) {
+            init_ok = t2w.start_stream_with_prompt(pb);
+        }
+    }
+    if (!init_ok) {
+        return false;
+    }
+    const auto   t1      = std::chrono::steady_clock::now();
+    const double init_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    omni::flow::profile::record_init_ms(init_ms);
+    return true;
+}
+
+bool Token2WavSession::init_from_weights_o5(std::shared_ptr<t2w_weights> w) {
+    // O5 counterpart: the shared set carries the causal HiFT weights and the
+    // prompt template (steps/temperature taken from the config at load time).
+    const auto t0 = std::chrono::steady_clock::now();
+    reset();
+    if (!w || w->version != T2WVersion::O5 || !w->has_prompt_cache) {
+        return false;
+    }
+    if (!t2w.load_models_from_weights(w)) {
+        return false;
+    }
+    if (!t2w.start_stream_with_prompt_template(w->prompt_cache, w->prompt_spk_bc)) {
+        std::fprintf(stderr, "Token2WavSession.init_from_weights_o5: prompt template init failed\n");
+        return false;
+    }
+    const auto   t1      = std::chrono::steady_clock::now();
+    const double init_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    omni::flow::profile::record_init_ms(init_ms);
+    return true;
+}
+
 bool Token2WavSession::feed_window(const int32_t *      tokens,
                                    int64_t              n_tokens,
                                    bool                 is_final,
