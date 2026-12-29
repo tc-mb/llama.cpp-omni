@@ -1022,7 +1022,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_map0(g
 
     // one threadgroup covers up to 128 experts; token ids staging is per threadgroup
     const size_t nth = (size_t) std::min(ne02, 128);
-    res.smem = nth * (size_t) ne20 * sizeof(uint16_t);
+    res.smem = GGML_PAD(nth * (size_t) ne20 * sizeof(uint16_t), 16);
 
     return res;
 }
