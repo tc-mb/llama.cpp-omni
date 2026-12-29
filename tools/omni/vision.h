@@ -97,6 +97,25 @@ struct vision_context_params {
 struct vision_ctx * vision_init(const char * fname, struct vision_context_params ctx_params);
 void vision_free(struct vision_ctx * ctx);
 
+// Weights/execution split:
+//   vision_weights_load       loads the weights (vision_model tensors, data
+//                             ctx, weight buffer); call once per config
+//   vision_init_from_weights  borrows the weight tensors and creates an
+//                             execution ctx: own backend, sched, compute
+//                             buffer and per-session slicing/batch config
+//   vision_init               compatibility entry = load + from_weights
+struct vision_weights;
+
+struct vision_weights * vision_weights_load(const char * fname, struct vision_context_params ctx_params);
+void vision_weights_free(struct vision_weights * w);
+// own_weights=true: vision_free also releases w on success, and w is released
+// here on failure. The shared path (own_weights=false) only borrows.
+struct vision_ctx * vision_init_from_weights(struct vision_weights * w, struct vision_context_params ctx_params, bool own_weights = false);
+
+// Projector output dim read from the weights without creating an execution
+// ctx, for checking against the LLM input dim before session creation.
+int vision_weights_n_mmproj_embd(const struct vision_weights * w);
+
 // Preload the CoreML encoder before the LLM is loaded; vision_init takes ownership.
 bool vision_coreml_preload(const char * modelc_path);
 extern void * g_preloaded_encoder;

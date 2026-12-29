@@ -215,11 +215,68 @@ struct whisper_mel_prefix {
     double peak = -1e20;
 };
 
-struct audition_ctx {
+// Owner of the read-only encoder weights: whisper encoder / audio projector
+// tensors, the data ctx, the weight buffer and the mel filter table are loaded
+// once; execution contexts borrow these tensors (the filter table is shared
+// read-only). backend is the device the weight buffer is allocated on and lives
+// as long as the weights.
+struct audition_weights {
     audition_model model;
 
     gguf_context_ptr ctx_gguf;
     ggml_context_ptr ctx_data;
+
+    ggml_backend_t backend = nullptr;
+    ggml_backend_t backend_cpu = nullptr;
+    ggml_backend_buffer_ptr buf;
+
+    size_t buffer_size = 0;  // weight buffer bytes, for the "loaded once" log
+
+    audition_weights(audition_context_params & params) {
+        backend_cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+        if (!backend_cpu) {
+            throw std::runtime_error("failed to initialize CPU backend");
+        }
+        if (params.use_gpu) {
+            auto backend_name = std::getenv("MTMD_BACKEND_DEVICE");
+            if (backend_name != nullptr) {
+                backend = ggml_backend_init_by_name(backend_name, nullptr);
+                if (!backend) {
+                    LOG_WRN("%s: Warning: Failed to initialize \"%s\" backend, falling back to default GPU backend\n", __func__, backend_name);
+                }
+            }
+            if (!backend) {
+                backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nullptr);
+            }
+        }
+
+        if (backend) {
+            LOG_INF("%s: audition weights using %s backend\n", __func__, ggml_backend_name(backend));
+        } else {
+            backend = backend_cpu;
+            LOG_INF("%s: audition weights using CPU backend\n", __func__);
+        }
+    }
+
+    ~audition_weights() {
+        ggml_backend_free(backend);
+        if (backend != backend_cpu) {
+            ggml_backend_free(backend_cpu);
+        }
+    }
+};
+
+// Execution ctx: borrows audition_weights tensors and creates its own backend,
+// sched and compute buffer; Whisper KV cache, streaming iteration and
+// preprocessing state belong to this session.
+struct audition_ctx {
+    // Weight owner: the shared path keeps it external (owns_weights=false);
+    // the old audition_init entry creates and destroys its own (true).
+    audition_weights * weights = nullptr;
+    bool owns_weights = false;
+
+    // Alias of weights->model so graph code keeps using ctx->model.
+    audition_model & model;
 
     std::vector<uint8_t> buf_compute_meta;
 
@@ -228,7 +285,6 @@ struct audition_ctx {
 
     ggml_backend_t backend = nullptr;
     ggml_backend_t backend_cpu = nullptr;
-    ggml_backend_buffer_ptr buf;
 
     int max_nodes = 8192;
     ggml_backend_sched_ptr sched;
@@ -253,7 +309,8 @@ struct audition_ctx {
     bool debug_graph = false;
     std::vector<ggml_tensor *> debug_print_tensors;
 
-    audition_ctx(audition_context_params & audition_params) {
+    audition_ctx(audition_context_params & audition_params, audition_weights * w)
+            : weights(w), model(w->model) {
         debug_graph = std::getenv("MTMD_DEBUG_GRAPH") != nullptr;
         backend_cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
         if (!backend_cpu) {
@@ -928,8 +985,8 @@ struct audition_model_loader {
         }
     }
 
-    void load_tensors(audition_ctx & ctx_audition) {
-        auto & model = ctx_audition.model;
+    void load_tensors(audition_weights & w) {
+        auto & model = w.model;
         auto & hparams = model.hparams;
         std::map<std::string, size_t> tensor_offset;
         std::vector<ggml_tensor *> tensors_to_load;
@@ -957,8 +1014,8 @@ struct audition_model_loader {
             /*.mem_buffer =*/ NULL,
             /*.no_alloc =*/ true,
         };
-        ctx_audition.ctx_data.reset(ggml_init(params));
-        if (!ctx_audition.ctx_data) {
+        w.ctx_data.reset(ggml_init(params));
+        if (!w.ctx_data) {
             throw std::runtime_error(string_format("%s: failed to init ggml context\n", __func__));
         }
 
@@ -971,7 +1028,7 @@ struct audition_model_loader {
             if (cur) {
                 tensors_to_load.push_back(cur);
                 // add tensors to context
-                ggml_tensor * data_tensor = ggml_dup_tensor(ctx_audition.ctx_data.get(), cur);
+                ggml_tensor * data_tensor = ggml_dup_tensor(w.ctx_data.get(), cur);
                 ggml_set_name(data_tensor, cur->name);
                 cur = data_tensor;
             }
@@ -987,7 +1044,7 @@ struct audition_model_loader {
             if (cur) {
                 tensors_to_load.push_back(cur);
                 // add tensors to context
-                ggml_tensor * data_tensor = ggml_dup_tensor(ctx_audition.ctx_data.get(), cur);
+                ggml_tensor * data_tensor = ggml_dup_tensor(w.ctx_data.get(), cur);
                 ggml_set_name(data_tensor, cur->name);
                 cur = data_tensor;
             }
@@ -1123,11 +1180,6 @@ struct audition_model_loader {
         
         LOG_INF("%s: Successfully loaded %d whisper encoder layers, projector and mel filters\n", __func__, n_layer);
         
-        // Step 5: initialize whisper KV cache
-        // n_audio_ctx = 1500
-        const int n_audio_ctx = hparams.n_ctx;
-        const int n_state = hparams.n_embd;
-        audition_whisper_init_kv_cache(&ctx_audition, n_state, n_layer, n_audio_ctx);
 
         // load data
         {
@@ -1139,11 +1191,12 @@ struct audition_model_loader {
             }
 
             // alloc memory and offload data
-            ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(ctx_audition.backend);
-            ctx_audition.buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(ctx_audition.ctx_data.get(), buft));
-            ggml_backend_buffer_set_usage(ctx_audition.buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+            ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(w.backend);
+            w.buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(w.ctx_data.get(), buft));
+            ggml_backend_buffer_set_usage(w.buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+            w.buffer_size = ggml_backend_buffer_get_size(w.buf.get());
             for (auto & t : tensors_to_load) {
-                ggml_tensor * cur = ggml_get_tensor(ctx_audition.ctx_data.get(), t->name);
+                ggml_tensor * cur = ggml_get_tensor(w.ctx_data.get(), t->name);
                 const size_t offset = tensor_offset[t->name];
                 fin.seekg(offset, std::ios::beg);
                 if (!fin) {
@@ -1163,34 +1216,6 @@ struct audition_model_loader {
             fin.close();
 
             LOG_DBG("%s: loaded %zu tensors from %s\n", __func__, tensors_to_load.size(), fname.c_str());
-        }
-    }
-
-    void alloc_compute_meta(audition_ctx & ctx_audition) {
-        const auto & hparams = ctx_audition.model.hparams;
-        ctx_audition.buf_compute_meta.resize(ctx_audition.max_nodes * ggml_tensor_overhead() + ggml_graph_overhead());
-
-        // create a fake batch
-        audition_audio_f32_batch batch;
-        audition_audio_f32_ptr audio(audition_audio_f32_init());
-
-        audio->nx = hparams.warmup_audio_size;
-        audio->ny = hparams.n_mel_bins;
-
-        batch.entries.push_back(std::move(audio));
-
-        ggml_cgraph * gf = audition_audio_build_graph(&ctx_audition, batch);
-        ggml_backend_sched_reserve(ctx_audition.sched.get(), gf);
-
-        for (size_t i = 0; i < ctx_audition.backend_ptrs.size(); ++i) {
-            ggml_backend_t backend = ctx_audition.backend_ptrs[i];
-            ggml_backend_buffer_type_t buft = ctx_audition.backend_buft[i];
-            size_t size = ggml_backend_sched_get_buffer_size(ctx_audition.sched.get(), backend);
-            if (size > 1) {
-                LOG_INF("%s: %10s compute buffer size = %8.2f MiB\n", __func__,
-                        ggml_backend_buft_name(buft),
-                        size / 1024.0 / 1024.0);
-            }
         }
     }
 
@@ -1254,51 +1279,140 @@ struct audition_model_loader {
     }
 };
 
+// Reserve the compute buffer for one execution ctx: run a sched reserve on the
+// warmup graph and log the per-backend compute buffer sizes. Weight buffers and
+// the Whisper KV cache are not allocated here.
+static void audition_alloc_compute_meta(audition_ctx & ctx_audition) {
+    const auto & hparams = ctx_audition.model.hparams;
+    ctx_audition.buf_compute_meta.resize(ctx_audition.max_nodes * ggml_tensor_overhead() + ggml_graph_overhead());
+
+    // create a fake batch
+    audition_audio_f32_batch batch;
+    audition_audio_f32_ptr audio(audition_audio_f32_init());
+
+    audio->nx = hparams.warmup_audio_size;
+    audio->ny = hparams.n_mel_bins;
+
+    batch.entries.push_back(std::move(audio));
+
+    ggml_cgraph * gf = audition_audio_build_graph(&ctx_audition, batch);
+    ggml_backend_sched_reserve(ctx_audition.sched.get(), gf);
+
+    for (size_t i = 0; i < ctx_audition.backend_ptrs.size(); ++i) {
+        ggml_backend_t backend = ctx_audition.backend_ptrs[i];
+        ggml_backend_buffer_type_t buft = ctx_audition.backend_buft[i];
+        size_t size = ggml_backend_sched_get_buffer_size(ctx_audition.sched.get(), backend);
+        if (size > 1) {
+            LOG_INF("%s: %10s compute buffer size = %8.2f MiB\n", __func__,
+                    ggml_backend_buft_name(buft),
+                    size / 1024.0 / 1024.0);
+        }
+    }
+}
+
 struct audition_ctx * audition_init(const char * fname, struct audition_context_params audition_params) {
-    audition_g_logger_state.verbosity_thold = audition_params.verbosity;
-    audition_ctx * ctx_audio = nullptr;
-
-    LOG_INF("%s: initializing audition model from '%s'\n", __func__, fname);
-    
-    try {
-        LOG_INF("%s: creating model loader...\n", __func__);
-        audition_model_loader loader(fname);
-        LOG_INF("%s: creating audition context...\n", __func__);
-        ctx_audio = new audition_ctx(audition_params);
-        LOG_INF("%s: loading hyperparameters...\n", __func__);
-        loader.load_hparams(ctx_audio->model);
-        LOG_INF("%s: loading tensors...\n", __func__);
-        loader.load_tensors(*ctx_audio);
-        LOG_INF("%s: allocating compute metadata...\n", __func__);
-        loader.alloc_compute_meta(*ctx_audio);
-        LOG_INF("%s: audition model initialized successfully\n", __func__);
-
-    } catch (const std::exception & e) {
-        LOG_ERR("%s: failed to load model '%s': %s\n", __func__, fname, e.what());
-        fprintf(stderr, "%s: failed to load model '%s': %s\n", __func__, fname, e.what());
-        fflush(stderr);
-        if (ctx_audio) {
-            delete ctx_audio;
-        }
-        return nullptr;
-    } catch (...) {
-        LOG_ERR("%s: failed to load model '%s': unknown exception\n", __func__, fname);
-        fprintf(stderr, "%s: failed to load model '%s': unknown exception\n", __func__, fname);
-        fflush(stderr);
-        if (ctx_audio) {
-            delete ctx_audio;
-        }
+    audition_weights * w = audition_weights_load(fname, audition_params);
+    if (w == nullptr) {
         return nullptr;
     }
-
-    return ctx_audio;
+    return audition_init_from_weights(w, audition_params, true);
 }
 
 void audition_free(audition_ctx * ctx) {
     if (ctx == nullptr) {
         return;
     }
+    audition_weights * w = ctx->owns_weights ? ctx->weights : nullptr;
     delete ctx;
+    audition_weights_free(w);
+}
+
+struct audition_weights * audition_weights_load(const char * fname, struct audition_context_params params) {
+    audition_g_logger_state.verbosity_thold = params.verbosity;
+    audition_weights * w = nullptr;
+
+    LOG_INF("%s: initializing audition model from '%s'\n", __func__, fname);
+
+    try {
+        LOG_INF("%s: creating model loader...\n", __func__);
+        audition_model_loader loader(fname);
+        LOG_INF("%s: creating audition weights...\n", __func__);
+        w = new audition_weights(params);
+        LOG_INF("%s: loading hyperparameters...\n", __func__);
+        loader.load_hparams(w->model);
+        LOG_INF("%s: loading tensors...\n", __func__);
+        loader.load_tensors(*w);
+        LOG_INF("%s: audition weights loaded once (weight buffer %.2f MiB)\n", __func__,
+                w->buffer_size / 1024.0 / 1024.0);
+    } catch (const std::exception & e) {
+        LOG_ERR("%s: failed to load model '%s': %s\n", __func__, fname, e.what());
+        fprintf(stderr, "%s: failed to load model '%s': %s\n", __func__, fname, e.what());
+        fflush(stderr);
+        if (w) {
+            delete w;
+        }
+        return nullptr;
+    } catch (...) {
+        LOG_ERR("%s: failed to load model '%s': unknown exception\n", __func__, fname);
+        fprintf(stderr, "%s: failed to load model '%s': unknown exception\n", __func__, fname);
+        fflush(stderr);
+        if (w) {
+            delete w;
+        }
+        return nullptr;
+    }
+
+    return w;
+}
+
+void audition_weights_free(struct audition_weights * w) {
+    if (w == nullptr) {
+        return;
+    }
+    delete w;
+}
+
+struct audition_ctx * audition_init_from_weights(struct audition_weights * w, struct audition_context_params params, bool own_weights) {
+    if (w == nullptr) {
+        LOG_ERR("%s: shared weights is null\n", __func__);
+        return nullptr;
+    }
+    audition_ctx * ctx_audio = nullptr;
+
+    try {
+        LOG_INF("%s: creating audition exec ctx from shared weights...\n", __func__);
+        ctx_audio = new audition_ctx(params, w);
+        // Whisper KV cache belongs to this session: allocated on the session's
+        // own backend, clear/advance independently per session.
+        const auto & hparams = w->model.hparams;
+        audition_whisper_init_kv_cache(ctx_audio, hparams.n_embd, hparams.n_layer, hparams.n_ctx);
+        LOG_INF("%s: allocating compute metadata...\n", __func__);
+        audition_alloc_compute_meta(*ctx_audio);
+        LOG_INF("%s: audition exec ctx initialized successfully\n", __func__);
+    } catch (const std::exception & e) {
+        LOG_ERR("%s: failed to create audition exec ctx: %s\n", __func__, e.what());
+        fprintf(stderr, "%s: failed to create audition exec ctx: %s\n", __func__, e.what());
+        fflush(stderr);
+        if (ctx_audio) {
+            delete ctx_audio;
+        }
+        if (own_weights) {
+            audition_weights_free(w);
+        }
+        return nullptr;
+    } catch (...) {
+        LOG_ERR("%s: failed to create audition exec ctx: unknown exception\n", __func__);
+        if (ctx_audio) {
+            delete ctx_audio;
+        }
+        if (own_weights) {
+            audition_weights_free(w);
+        }
+        return nullptr;
+    }
+
+    ctx_audio->owns_weights = own_weights;
+    return ctx_audio;
 }
 
 
@@ -1378,14 +1492,22 @@ int audition_n_output_tokens(const struct audition_ctx * ctx, struct audition_au
     return n_patches;
 }
 
-int audition_n_mmproj_embd(const struct audition_ctx * ctx) {
-    switch (ctx->model.model_type) {
+// Whisper audio projector output dim = linear2 weight output axis.
+static int audition_model_mmproj_embd(const audition_model & model) {
+    switch (model.model_type) {
         case MiniCPM_o:
-            // 返回whisper音频投影器的输出维度
-            return ctx->model.whisper_proj_2_w->ne[1];
+            return model.whisper_proj_2_w->ne[1];
         default:
             GGML_ABORT("Unknown projector type");
     }
+}
+
+int audition_n_mmproj_embd(const struct audition_ctx * ctx) {
+    return audition_model_mmproj_embd(ctx->model);
+}
+
+int audition_weights_n_mmproj_embd(const struct audition_weights * w) {
+    return w ? audition_model_mmproj_embd(w->model) : -1;
 }
 
 
