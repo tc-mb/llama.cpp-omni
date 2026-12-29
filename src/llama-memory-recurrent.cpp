@@ -661,7 +661,19 @@ bool llama_memory_recurrent::find_slot(const llama_ubatch & ubatch) {
         const int32_t cell_id = s + min;
         auto & cell = cells[cell_id];
 
-        if (cell.pos >= 0 && last_pos != cell.pos + (llama_pos) n_seq_tokens) {
+        // A canvas can have several embeddings per cache position. Allow ties
+        // without hiding gaps or a backwards step inside the microbatch.
+        bool consecutive = cell.pos < 0 || last_pos == cell.pos + (llama_pos) n_seq_tokens;
+        if (!ubatch.token && ubatch.is_pos_2d() && hparams.rope_section_order == LLAMA_ROPE_SECTION_ORDER_ZYXT) {
+            consecutive = true;
+            llama_pos prev = cell.pos;
+            for (uint32_t j = 0; j < n_seq_tokens; ++j) {
+                const llama_pos p = ubatch.pos[i + j];
+                consecutive &= prev < 0 || p == prev || p == prev + 1;
+                prev = p;
+            }
+        }
+        if (!consecutive) {
             // What should happen when the pos backtracks or skips a value?
             // Clearing the state mid-batch would require special-casing which isn't done.
             LLAMA_LOG_WARN("%s: non-consecutive token position %d after %d for sequence %d with %u new tokens\n",

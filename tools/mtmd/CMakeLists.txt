@@ -9,6 +9,7 @@ add_library(mtmd
             mtmd.h
             mtmd-helper.cpp
             mtmd-helper.h
+            minicpmv-canvas.h
             clip.cpp
             clip.h
             clip-impl.h
