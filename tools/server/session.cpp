@@ -5,6 +5,8 @@
 #include <sstream>
 #include <iomanip>
 #include <chrono>
+#include <thread>
+#include <vector>
 
 SessionManager::~SessionManager() {
     shutdown();
@@ -34,8 +36,8 @@ std::string SessionManager::generate_uuid() {
 std::string SessionManager::allocate() {
     std::lock_guard<std::mutex> lock(mtx_);
 
-    if (active_ && active_->state != SessionState::CLOSED) {
-        return ""; // fail-fast: only one active session
+    if (shutting_down_ || (active_ && active_->state != SessionState::CLOSED)) {
+        return ""; // fail-fast: only one active session; no new sessions while shutting down
     }
 
     auto session = std::make_unique<OmniSession>();
@@ -120,6 +122,10 @@ void SessionManager::close(const std::string & session_id) {
         omni_free(to_free->octx);
         to_free->octx = nullptr;
     }
+    if (to_free && to_free->cleanup_output) {
+        to_free->cleanup_output();
+        to_free->cleanup_output = {};
+    }
 }
 
 void SessionManager::on_disconnect() {
@@ -139,6 +145,60 @@ void SessionManager::on_disconnect() {
         omni_free(to_free->octx);
         to_free->octx = nullptr;
     }
+    if (to_free && to_free->cleanup_output) {
+        to_free->cleanup_output();
+        to_free->cleanup_output = {};
+    }
+}
+
+void SessionManager::set_output_cleanup(const std::string & session_id, std::function<void()> cb) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (active_ && active_->session_id == session_id) {
+        active_->cleanup_output = std::move(cb);
+    }
+}
+
+size_t SessionManager::register_connection(std::function<void()> wake) {
+    size_t id;
+    bool wake_now;
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        id = ++next_connection_id_;
+        connections_.emplace(id, wake);
+        wake_now = shutting_down_;
+    }
+    if (wake_now && wake) {
+        wake(); // connections registered after request_shutdown must be woken too
+    }
+    return id;
+}
+
+void SessionManager::unregister_connection(size_t connection_id) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    connections_.erase(connection_id);
+}
+
+void SessionManager::request_shutdown() {
+    std::vector<std::function<void()>> wakes;
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        shutting_down_ = true;
+        for (const auto & entry : connections_) {
+            if (entry.second) {
+                wakes.push_back(entry.second);
+            }
+        }
+    }
+    // Each wake may wait for the peer's Close frame (up to 5 s); issue them in
+    // parallel so shutdown time does not grow with the connection count.
+    std::vector<std::thread> workers;
+    workers.reserve(wakes.size());
+    for (const auto & wake : wakes) {
+        workers.emplace_back(wake);
+    }
+    for (auto & worker : workers) {
+        worker.join();
+    }
 }
 
 bool SessionManager::has_active() const {
@@ -155,5 +215,10 @@ void SessionManager::shutdown() {
 
     if (to_free && to_free->owns_octx && to_free->octx) {
         omni_free(to_free->octx);
+        to_free->octx = nullptr;
+    }
+    if (to_free && to_free->cleanup_output) {
+        to_free->cleanup_output();
+        to_free->cleanup_output = {};
     }
 }

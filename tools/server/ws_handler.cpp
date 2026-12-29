@@ -116,6 +116,58 @@ static std::string o5_default_ref_audio_path() {
     return embedded;
 }
 
+// O5 sessions ignore config.keep_output / save_dir unless the server is started
+// with OMNI_O5_ALLOW_SAVE_DIR=1: a client could otherwise make the server copy
+// the session directory to an arbitrary path. O4.5 keeps the old behaviour.
+static bool o5_allow_session_save() {
+    static const bool allowed = [] {
+        const char * e = std::getenv("OMNI_O5_ALLOW_SAVE_DIR");
+        return e != nullptr && e[0] == '1';
+    }();
+    return allowed;
+}
+
+static void remove_session_output_dir(const std::string & path) {
+    if (path.empty()) {
+        return;
+    }
+    std::error_code ec;
+    fs::remove_all(path, ec);
+    if (ec) {
+        LOG_WRN("WS /backend: failed to remove session output directory %s: %s\n",
+                path.c_str(), ec.message().c_str());
+    }
+}
+
+// Copy the session directory tree to save_dir (timestamp suffix if it already
+// exists). Returns false on failure so the caller can keep the temp directory.
+static bool save_session_output(const std::string & src, const std::string & save_dir) {
+    std::error_code ec;
+    if (!fs::exists(src, ec)) {
+        return true; // nothing produced
+    }
+    fs::path dst(save_dir);
+    if (fs::exists(dst, ec)) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        dst += "_" + std::to_string(ms);
+    }
+    fs::create_directories(dst.parent_path(), ec);
+    if (ec) {
+        LOG_ERR("WS /backend: failed to create save directory %s: %s\n",
+                dst.parent_path().c_str(), ec.message().c_str());
+        return false;
+    }
+    fs::copy(src, dst, fs::copy_options::recursive, ec);
+    if (ec) {
+        LOG_ERR("WS /backend: failed to save session output %s -> %s: %s\n",
+                src.c_str(), dst.c_str(), ec.message().c_str());
+        return false;
+    }
+    LOG_INF("WS /backend: session output saved to %s\n", dst.c_str());
+    return true;
+}
+
 static double elapsed_ms(std::chrono::steady_clock::time_point start,
                          std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now()) {
     return std::chrono::duration<double, std::milli>(end - start).count();
@@ -495,6 +547,13 @@ static void apply_sampling_config(common_params & params, const ParsedSessionIni
     }
     if (cfg.contains("text_repetition_window_size") && cfg.at("text_repetition_window_size").is_number_integer()) {
         params.sampling.penalty_last_n = std::max(0, cfg.at("text_repetition_window_size").get<int>());
+    }
+    // Fixed seed makes sessions reproducible; unset keeps LLAMA_DEFAULT_SEED (random per session).
+    if (cfg.contains("seed") && cfg.at("seed").is_number_integer()) {
+        const int64_t seed = cfg.at("seed").get<int64_t>();
+        if (seed >= 0 && seed <= 0xFFFFFFFFLL) {
+            params.sampling.seed = static_cast<uint32_t>(seed);
+        }
     }
 }
 
@@ -1079,19 +1138,32 @@ static void fc_enqueue(FcOutboundQueue & out, json ev, bool best_effort = false)
 
 // Serializes every WebSocket write and close in one session. The terminal flag
 // prevents queued audio/events from being written after session.closed.
+// The socket pointer is detached when the handler returns so a cross-thread
+// close (HTTP close, server shutdown) cannot touch a destroyed WebSocket.
 struct WsSendState {
-    httplib::ws::WebSocket & ws;
+    httplib::ws::WebSocket * ws;
     std::mutex mtx;
     std::atomic<bool> terminated{false};
+    std::string session_id; // set once allocated, guarded by mtx
 
-    explicit WsSendState(httplib::ws::WebSocket & socket) : ws(socket) {}
+    explicit WsSendState(httplib::ws::WebSocket & socket) : ws(&socket) {}
+
+    void detach() {
+        std::lock_guard<std::mutex> lk(mtx);
+        ws = nullptr;
+    }
+
+    void set_session_id(const std::string & id) {
+        std::lock_guard<std::mutex> lk(mtx);
+        session_id = id;
+    }
 
     bool send(const json & ev) {
         std::lock_guard<std::mutex> lk(mtx);
-        if (terminated.load() || !ws.is_open()) {
+        if (terminated.load() || !ws || !ws->is_open()) {
             return false;
         }
-        return ws.send(ev.dump());
+        return ws->send(ev.dump());
     }
 
     void send_terminal(const json & ev) {
@@ -1099,8 +1171,8 @@ struct WsSendState {
         if (terminated.exchange(true)) {
             return;
         }
-        if (ws.is_open()) {
-            ws.send(ev.dump());
+        if (ws && ws->is_open()) {
+            ws->send(ev.dump());
         }
     }
 
@@ -1108,13 +1180,28 @@ struct WsSendState {
     // a send failure with open() true means the write itself failed (peer not reading).
     bool is_open() {
         std::lock_guard<std::mutex> lk(mtx);
-        return !terminated.load() && ws.is_open();
+        return !terminated.load() && ws && ws->is_open();
     }
 
     void close(httplib::ws::CloseStatus status = httplib::ws::CloseStatus::Normal,
                const std::string & reason = "") {
         std::lock_guard<std::mutex> lk(mtx);
-        ws.close(status, reason);
+        if (ws) {
+            ws->close(status, reason);
+        }
+    }
+
+    // Emit session.closed (when a session exists and no terminal frame was sent
+    // yet) and close the socket; used by shutdown and transport-close paths.
+    void close_session(const std::string & reason, httplib::ws::CloseStatus status) {
+        std::lock_guard<std::mutex> lk(mtx);
+        if (!ws || !ws->is_open()) {
+            return;
+        }
+        if (!terminated.exchange(true) && !session_id.empty()) {
+            ws->send(make_session_closed(session_id, reason).dump());
+        }
+        ws->close(status, reason);
     }
 };
 
@@ -1587,6 +1674,19 @@ static void fc_normalize_upstream_message(json & msg, std::string & msg_type) {
     msg = std::move(normalized);
 }
 
+// Connection registration scope guard: unregister and detach the socket
+// whenever the handler returns, from any path.
+struct WsConnectionGuard {
+    SessionManager & mgr;
+    std::shared_ptr<WsSendState> send_state;
+    size_t id;
+
+    ~WsConnectionGuard() {
+        mgr.unregister_connection(id);
+        send_state->detach();
+    }
+};
+
 // ============================================================================
 // Main WS handler
 // ============================================================================
@@ -1597,8 +1697,11 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                         llama_model * model,
                         llama_context * ctx,
                         omni_context *& shared_octx,
-                        std::mutex & octx_mutex) {
-    const std::string temp_dir = (fs::temp_directory_path() / "omni_ws").string();
+                        std::mutex & octx_mutex,
+                        const std::string & temp_root) {
+    const std::string temp_dir = temp_root.empty()
+        ? (fs::temp_directory_path() / "omni_ws").string()
+        : temp_root;
     fs::create_directories(temp_dir);
     int msg_counter = 0;
     std::vector<std::string> retained_media_files;
@@ -1607,6 +1710,15 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
     // shared_ptr to it so late audio can be sent without racing the handler.
     auto send_state = std::make_shared<WsSendState>(ws);
     std::shared_ptr<FcOutboundWriter> fc_writer;
+
+    // Register as soon as the connection opens (no session yet) so shutdown can
+    // wake a handler blocked waiting for session.init.
+    WsConnectionGuard conn_guard{
+        session_mgr, send_state,
+        session_mgr.register_connection([send_state]() {
+            send_state->close_session("server_shutdown", httplib::ws::CloseStatus::GoingAway);
+        })
+    };
 
     // Helper: send a JSON event over WS
     auto send_event = [&](const json & ev) -> bool {
@@ -1693,6 +1805,7 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
     }
 
     const int session_max_slice = session_max_slice_nums(parsed_init);
+    send_state->set_session_id(session_id);
     std::string session_output_dir = (fs::path(temp_dir) / session_id).string();
 
     omni_context * octx = nullptr;
@@ -1704,6 +1817,37 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
         fail_fast(session_id, "omni_init_failed");
         return;
     }
+
+    // config.keep_output=true: on close copy the session directory to
+    // <save_root>/<session_id> (save_root defaults to ./save; config.save_dir
+    // overrides it), then delete the temp directory only if the copy succeeded.
+    std::string save_dir;
+    const bool is_o5 = octx->version == omni::OmniVersion::O5;
+    const bool save_allowed = !is_o5 || o5_allow_session_save();
+    if (!save_allowed && parsed_init.config.is_object() &&
+        (parsed_init.config.contains("keep_output") || parsed_init.config.contains("save_dir"))) {
+        LOG_WRN("WS /backend: session %s: config.keep_output / config.save_dir ignored "
+                "(disabled for O5; set OMNI_O5_ALLOW_SAVE_DIR=1 to enable)\n", session_id.c_str());
+    }
+    if (save_allowed && parsed_init.config.is_object() &&
+        parsed_init.config.contains("keep_output") &&
+        parsed_init.config.at("keep_output").is_boolean() &&
+        parsed_init.config.at("keep_output").get<bool>()) {
+        std::string save_root = "./save";
+        if (parsed_init.config.contains("save_dir") && parsed_init.config.at("save_dir").is_string()) {
+            std::string custom_root = parsed_init.config.at("save_dir").get<std::string>();
+            if (!custom_root.empty()) {
+                save_root = std::move(custom_root);
+            }
+        }
+        save_dir = (fs::path(save_root) / session_id).string();
+    }
+    session_mgr.set_output_cleanup(session_id, [session_output_dir, save_dir]() {
+        if (!save_dir.empty() && !save_session_output(session_output_dir, save_dir)) {
+            return;
+        }
+        remove_session_output_dir(session_output_dir);
+    });
 
     // Full-duplex requires index=0 prefill before the first frame. This
     // initializes the system prompt and starts the duplex encoder/LLM pipeline.

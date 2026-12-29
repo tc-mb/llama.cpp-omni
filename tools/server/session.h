@@ -2,6 +2,7 @@
 
 #include <string>
 #include <string_view>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <functional>
@@ -27,6 +28,9 @@ struct OmniSession {
     bool owns_octx = false;
     double created_at = 0.0;
     std::function<void()> close_ws;
+    // Session-owned output directory cleanup (or save). Called after the omni
+    // context and its worker threads have been released.
+    std::function<void()> cleanup_output;
 };
 
 // SessionManager — manages the single active backend session.
@@ -59,11 +63,23 @@ public:
     // Check if an active session exists.
     bool has_active() const;
 
+    // Register the session's output directory cleanup/save callback.
+    void set_output_cleanup(const std::string & session_id, std::function<void()> cb);
+
+    // Open WS connections register a wake callback so server shutdown can close
+    // them (a handler blocked in ws.read() otherwise keeps listen() alive).
+    size_t register_connection(std::function<void()> wake);
+    void unregister_connection(size_t connection_id);
+    void request_shutdown();
+
     // Close all sessions (shutdown cleanup).
     void shutdown();
 
 private:
     mutable std::mutex mtx_;
     std::unique_ptr<OmniSession> active_;
+    std::map<size_t, std::function<void()>> connections_;
+    size_t next_connection_id_ = 0;
+    bool shutting_down_ = false;
     std::string generate_uuid();
 };

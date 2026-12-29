@@ -26,7 +26,8 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                        llama_model * model,
                        llama_context * ctx,
                        omni_context *& shared_octx,  // server-owned, reused across sessions
-                       std::mutex & octx_mutex);
+                       std::mutex & octx_mutex,
+                       const std::string & temp_root = std::string());
 
 // ============================================================================
 // Helpers: base64 audio/JPEG → temp files
