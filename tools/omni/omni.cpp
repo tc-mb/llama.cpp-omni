@@ -6014,18 +6014,13 @@ struct DuplexTokenEmbCache {
     std::unordered_map<std::string, std::vector<float>> text_emb;
     std::unordered_map<std::string, int>                text_ntok;
 
+    // FC input_event tokens are arbitrary ordinary ids; remember the shared
+    // model's token_embd weights and dequantize single rows on demand.
     std::unordered_map<int32_t, std::vector<float>> token_emb;
 
-    FILE *              gguf_file = nullptr;
-    struct gguf_context * gguf_ctx = nullptr;
-    struct ggml_context * gguf_meta = nullptr;
-    int64_t             emb_tensor_offset = 0;
-    int64_t             gguf_data_offset = 0;
-    int64_t             row_bytes = 0;
-    enum ggml_type      emb_type = GGML_TYPE_COUNT;
-    int64_t             n_vocab = 0;
+    const struct ggml_tensor * emb_tensor = nullptr;  // shared weights, read-only
+    int64_t                    n_vocab = 0;
 
-    ~DuplexTokenEmbCache();
     bool read_row(int32_t id, std::vector<float> & out);
 };
 
@@ -11696,7 +11691,7 @@ void t2w_thread_func(struct omni_context * ctx_omni, common_params *params) {
 
 static void duplex_encoder_thread_func(omni_context * ctx_omni, common_params * params);
 static void duplex_llm_thread_func(omni_context * ctx_omni, common_params * params);
-static bool duplex_init_emb_cache(omni_context * ctx_omni, common_params * params);
+static bool duplex_init_emb_cache(omni_context * ctx_omni);
 
 static void duplex_start_threads(omni_context * ctx_omni, common_params * params) {
     if (!ctx_omni || !ctx_omni->duplex_mode) return;
@@ -11711,7 +11706,7 @@ static void duplex_start_threads(omni_context * ctx_omni, common_params * params
     dup->running.store(true);
 
     if (!dup->emb_cache.initialized) {
-        duplex_init_emb_cache(ctx_omni, params);
+        duplex_init_emb_cache(ctx_omni);
     }
 
     if (!dup->encoder_thread.joinable()) {
@@ -11955,23 +11950,35 @@ static void duplex_encoder_thread_func(omni_context * ctx_omni, common_params * 
 // ---------------------------------------------------------------------------
 //
 // ---------------------------------------------------------------------------
-static void duplex_close_emb_reader(DuplexTokenEmbCache & cache) {
-    if (cache.gguf_ctx) {
-        gguf_free(cache.gguf_ctx);
-        cache.gguf_ctx = nullptr;
+const std::vector<std::pair<std::string, ggml_tensor *>> & llama_internal_get_tensor_map(const llama_model * model);
+
+static const ggml_tensor * duplex_find_model_tensor(const llama_model * model, const char * name) {
+    for (const auto & it : llama_internal_get_tensor_map(model)) {
+        if (it.first == name) {
+            return it.second;
+        }
     }
-    if (cache.gguf_meta) {
-        ggml_free(cache.gguf_meta);
-        cache.gguf_meta = nullptr;
-    }
-    if (cache.gguf_file) {
-        std::fclose(cache.gguf_file);
-        cache.gguf_file = nullptr;
-    }
+    return nullptr;
 }
 
-DuplexTokenEmbCache::~DuplexTokenEmbCache() {
-    duplex_close_emb_reader(*this);
+static bool duplex_dequantize_row(const struct ggml_tensor * t, int64_t row_idx,
+                                  int64_t hidden_size, std::vector<float> & out) {
+    const auto * traits = ggml_get_type_traits(t->type);
+    if (!traits || !traits->to_float) {
+        LOG_WRN("duplex_emb_cache: type %d has no to_float traits\n", (int)t->type);
+        return false;
+    }
+    // ne[0]=hidden_size, ne[1]=vocab_size, memory layout row-major [vocab, hidden]
+    if (traits->blck_size <= 0 || hidden_size % traits->blck_size != 0) {
+        LOG_WRN("duplex_emb_cache: hidden %lld not divisible by blck_size %lld\n",
+                (long long)hidden_size, (long long)traits->blck_size);
+        return false;
+    }
+    std::vector<uint8_t> row_data(ggml_row_size(t->type, hidden_size));
+    ggml_backend_tensor_get(t, row_data.data(), (size_t)row_idx * t->nb[1], row_data.size());
+    out.resize(hidden_size);
+    traits->to_float(row_data.data(), out.data(), hidden_size);
+    return true;
 }
 
 bool DuplexTokenEmbCache::read_row(int32_t id, std::vector<float> & out) {
@@ -11980,90 +11987,43 @@ bool DuplexTokenEmbCache::read_row(int32_t id, std::vector<float> & out) {
         out = cached->second;
         return true;
     }
-    if (gguf_file == nullptr || id < 0 || (int64_t) id >= n_vocab || row_bytes <= 0) {
+    if (emb_tensor == nullptr || id < 0 || (int64_t) id >= n_vocab) {
         return false;
     }
-    const auto * traits = ggml_get_type_traits(emb_type);
-    if (!traits || !traits->to_float) {
-        LOG_WRN("duplex_emb_cache: type %d has no to_float traits\n", (int) emb_type);
+    if (!duplex_dequantize_row(emb_tensor, id, hidden_size, out)) {
         return false;
     }
-    const int64_t offset = gguf_data_offset + emb_tensor_offset + (int64_t) id * row_bytes;
-#ifdef _WIN32
-    if (_fseeki64(gguf_file, offset, SEEK_SET) != 0) return false;
-#else
-    if (fseeko(gguf_file, (off_t) offset, SEEK_SET) != 0) return false;
-#endif
-    std::vector<char> raw((size_t) row_bytes);
-    if (std::fread(raw.data(), 1, (size_t) row_bytes, gguf_file) != (size_t) row_bytes) {
-        return false;
-    }
-    out.resize((size_t) hidden_size);
-    traits->to_float(raw.data(), out.data(), hidden_size);
     token_emb.emplace(id, out);
     return true;
 }
 
-static bool duplex_init_emb_cache(omni_context * ctx_omni, common_params * params) {
+static bool duplex_init_emb_cache(omni_context * ctx_omni) {
     if (!ctx_omni || !ctx_omni->duplex) return false;
     DuplexPipeline * dup = ctx_omni->duplex;
     DuplexTokenEmbCache & cache = dup->emb_cache;
     if (cache.initialized) return true;
 
-    const std::string gguf_path = params ? params->model.path : std::string();
-    if (gguf_path.empty()) {
-        LOG_WRN("duplex_emb_cache: params->model.path is empty\n");
-        return false;
-    }
-    duplex_close_emb_reader(cache);  // retry safety
-    auto fail = [&]() {
-        duplex_close_emb_reader(cache);
-        return false;
-    };
-
-    // Keep the file open: FC input_event tokens are arbitrary ordinary ids, so
-    // rows are dequantized on demand instead of preloading the whole table.
-    cache.gguf_file = std::fopen(gguf_path.c_str(), "rb");
-    if (cache.gguf_file == nullptr) {
-        LOG_WRN("duplex_emb_cache: failed to open llm gguf '%s'\n", gguf_path.c_str());
-        return fail();
-    }
-    struct gguf_init_params gp = { /*.no_alloc=*/ true, /*.ctx=*/ &cache.gguf_meta };
-    cache.gguf_ctx = gguf_init_from_file_ptr(cache.gguf_file, gp);
-    if (cache.gguf_ctx == nullptr || cache.gguf_meta == nullptr) {
-        LOG_WRN("duplex_emb_cache: failed to read llm gguf metadata '%s'\n", gguf_path.c_str());
-        return fail();
-    }
-
-    const int64_t emb_idx = gguf_find_tensor(cache.gguf_ctx, "token_embd.weight");
-    struct ggml_tensor * emb_t = emb_idx < 0
-        ? nullptr : ggml_get_tensor(cache.gguf_meta, "token_embd.weight");
+    // Look up token_embd.weight in the loaded model (no GGUF file reopen per
+    // session; the tensor is only read, so multiple sessions can share it).
+    const llama_model * model = llama_get_model(ctx_omni->ctx_llama);
+    const ggml_tensor * emb_t = duplex_find_model_tensor(model, "token_embd.weight");
     if (emb_t == nullptr) {
-        LOG_WRN("duplex_emb_cache: token_embd.weight not found\n");
-        return fail();
+        LOG_WRN("duplex_emb_cache: token_embd.weight not found in loaded model\n");
+        return false;
     }
 
     const int64_t hidden = emb_t->ne[0];
     const int64_t vocab  = emb_t->ne[1];
-    const int llm_hidden = llama_n_embd(llama_get_model(ctx_omni->ctx_llama));
+    const int llm_hidden = llama_n_embd(model);
     if ((int64_t)llm_hidden != hidden) {
-        LOG_WRN("duplex_emb_cache: hidden mismatch (llm=%d, gguf=%lld)\n",
+        LOG_WRN("duplex_emb_cache: hidden mismatch (llm=%d, tensor=%lld)\n",
                 llm_hidden, (long long)hidden);
-        return fail();
-    }
-    const auto * traits = ggml_get_type_traits(emb_t->type);
-    if (!traits || !traits->to_float || traits->blck_size <= 0 ||
-        hidden % traits->blck_size != 0) {
-        LOG_WRN("duplex_emb_cache: unsupported token_embd type %d\n", (int) emb_t->type);
-        return fail();
+        return false;
     }
 
-    cache.hidden_size       = (int) hidden;
-    cache.n_vocab           = vocab;
-    cache.emb_type          = emb_t->type;
-    cache.row_bytes         = (hidden / traits->blck_size) * traits->type_size;
-    cache.emb_tensor_offset = (int64_t) gguf_get_tensor_offset(cache.gguf_ctx, emb_idx);
-    cache.gguf_data_offset  = (int64_t) gguf_get_data_offset(cache.gguf_ctx);
+    cache.hidden_size = (int) hidden;
+    cache.n_vocab     = vocab;
+    cache.emb_tensor  = emb_t;
 
     const std::vector<std::string> fixed_texts = {
         "<unit><image>", "</image>",
@@ -12146,7 +12106,8 @@ static bool duplex_init_emb_cache(omni_context * ctx_omni, common_params * param
 
     if (cache.text_emb.empty()) {
         LOG_WRN("duplex_emb_cache: no text embed cached, fused prefill disabled\n");
-        return fail();
+        cache.emb_tensor = nullptr;
+        return false;
     }
 
     cache.initialized = true;
