@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <stdexcept>
@@ -405,6 +406,26 @@ struct CausalHiFTModel::Impl {
 CausalHiFTModel::CausalHiFTModel() = default;
 CausalHiFTModel::~CausalHiFTModel() = default;
 
+// The istft overlap-add is a conv_transpose_1d whose stock CUDA kernel tests
+// every input frame for every output sample (~1 ms per call, about a third of
+// the vocoder's GPU time). The ranged kernel adds the same terms in the same
+// order, so the PCM is bit-identical. Per backend, so only these (O5) vocoder
+// backends use it; OMNI_O5_T2W_RANGED_CONV=0 keeps the stock kernel.
+static void enable_ranged_conv_transpose(ggml_backend_t backend) {
+    const char * env = std::getenv("OMNI_O5_T2W_RANGED_CONV");
+    if (env != nullptr && std::atoi(env) == 0) {
+        return;
+    }
+    ggml_backend_dev_t dev = ggml_backend_get_device(backend);
+    ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+    using setter_t = void (*)(ggml_backend_t, bool);
+    auto setter = reg ? (setter_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_set_conv_transpose_1d_ranged")
+                      : nullptr;
+    if (setter && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU) {
+        setter(backend, true);
+    }
+}
+
 bool CausalHiFTModel::load(const std::string & path, const std::string & device, int threads) {
     impl_.reset();
     auto model = std::make_unique<Impl>();
@@ -438,6 +459,7 @@ bool CausalHiFTModel::load(const std::string & path, const std::string & device,
         !model->weights.hg_gguf_model_loader_load_from_file(path, model->backend)) {
         return false;
     }
+    enable_ranged_conv_transpose(model->backend);
     try {
         auto * metadata = model->weights.ctx_gguf;
         const std::pair<const char *, float *> activations[] = {{"nsf_alpha", &model->sine_amp},
