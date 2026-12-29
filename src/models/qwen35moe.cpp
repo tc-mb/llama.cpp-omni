@@ -132,6 +132,15 @@ void llama_model_qwen35moe::load_arch_tensors(llama_model_loader & ml) {
     auto create_routed_tensor = [&](const LLM_TN_IMPL & tensor_name,
                                     const std::initializer_list<int64_t> & dims,
                                     int flags) {
+        // Only the streaming slot bank needs writable storage. Otherwise map the
+        // original tensor or the expert family's strided view of its LES carrier.
+        if (!moe_slot_bank_enabled()) {
+            if (const auto * packed = moe_packed_entry(tensor_name.str().c_str())) {
+                return create_packed_expert_view(ml, tensor_name, dims, *packed);
+            }
+            return create_tensor(tensor_name, dims, flags);
+        }
+
         // 专家张量的内容来自 experts（运行时 preadv 写入），跟模型文件无关：
         //  - 必须避开 mmap 的文件映射包装（否则启用 mmap 时落进只读映射，写不进去）
         //  - gguf 里也可能根本没有它（用 strip_experts.py 剥离过），此时按 manifest 合成
@@ -148,14 +157,11 @@ void llama_model_qwen35moe::load_arch_tensors(llama_model_loader & ml) {
             tensor = create_expert_tensor_from_manifest(ml, tensor_name, dims, entry->type);
         }
         if (!tensor) {
-            if (required && moe_slot_bank_enabled()) {
+            if (required) {
                 throw std::runtime_error(format(
                     "routed tensor '%s' is in neither the GGUF nor the MoE experts",
                     tensor_name.str().c_str()));
             }
-            return tensor;
-        }
-        if (!moe_slot_bank_enabled()) {
             return tensor;
         }
         if (!entry) {

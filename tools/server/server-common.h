@@ -180,6 +180,9 @@ public:
 
     const mtmd::input_chunk_ptr & find_chunk(size_t idx) const;
 
+    // return the start index of the media chunk covering idx
+    size_t find_chunk_start(size_t idx) const;
+
     void push_back(llama_token tok);
 
     // will create a copy of the chunk if it contains non-text data
@@ -224,7 +227,8 @@ public:
                 size_t idx,
                 llama_pos pos,
                 int32_t seq_id,
-                size_t & n_tokens_out) const;
+                size_t & n_tokens_out,
+                bool logits_last = true) const;
 
     server_tokens clone() const;
 };

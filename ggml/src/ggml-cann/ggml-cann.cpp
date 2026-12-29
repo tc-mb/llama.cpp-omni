@@ -25,6 +25,9 @@
 #include "ggml-backend-impl.h"
 #include "ggml-cann/aclnn_ops.h"
 #include "ggml-cann/common.h"
+#ifdef GGML_CANN_KQUANTS
+#include "kquant-cache.h"
+#endif
 #include "ggml-impl.h"
 #include "ggml.h"
 
@@ -798,6 +801,9 @@ struct ggml_backend_cann_buffer_context {
     int32_t device;             ///< The device ID associated with this buffer context.
     void *  dev_ptr = nullptr;  ///< Pointer to the device memory allocated for the buffer.
 
+#ifdef GGML_CANN_KQUANTS
+    std::unique_ptr<cann_kquant::weight_cache> cache;
+#endif
     std::mutex tracker_mutex;   ///< Protects the trackers map
     std::unordered_map<void *, std::unique_ptr<TensorSetTracker>> trackers;
 
@@ -807,12 +813,25 @@ struct ggml_backend_cann_buffer_context {
      * @param device The device ID associated with this buffer context.
      * @param dev_ptr Pointer to the device memory allocated for the buffer.
      */
-    ggml_backend_cann_buffer_context(int32_t device, void * dev_ptr) : device(device), dev_ptr(dev_ptr) {}
+    ggml_backend_cann_buffer_context(int32_t device, void * dev_ptr) : device(device), dev_ptr(dev_ptr) {
+#ifdef GGML_CANN_KQUANTS
+        if (cann_kquant::cache_limit()) {
+            static cann_kquant::cache_budget budgets[GGML_CANN_MAX_DEVICES];
+            cache = std::make_unique<cann_kquant::weight_cache>(device, budgets[device]);
+        }
+#endif
+    }
 
     /**
      * @brief Destructor to free the device memory allocated for the buffer.
      */
-    ~ggml_backend_cann_buffer_context() { ACL_CHECK(aclrtFree(dev_ptr)); }
+    ~ggml_backend_cann_buffer_context() {
+#ifdef GGML_CANN_KQUANTS
+        cache.reset(); // Drain cached reads before freeing the original weights.
+#endif
+        ggml_cann_set_device(device);
+        ACL_CHECK(aclrtFree(dev_ptr));
+    }
 
     /**
      * @brief Get or create a tracker for the given tensor.
@@ -880,6 +899,21 @@ static bool ggml_backend_buft_is_cann(ggml_backend_buffer_type_t buft) {
     return buft->iface.get_name == ggml_backend_cann_buffer_type_name;
 }
 
+#ifdef GGML_CANN_KQUANTS
+cann_kquant::weight_cache * cann_kquant::buffer_cache(ggml_backend_buffer_t buffer) {
+    // Zero-byte allocations have the device buffer type but no context.
+    if (!buffer || !buffer->context || !ggml_backend_buft_is_cann(buffer->buft)) {
+        return nullptr;
+    }
+    return static_cast<ggml_backend_cann_buffer_context *>(buffer->context)->cache.get();
+}
+
+static std::unique_lock<std::mutex> cann_weight_write(ggml_backend_buffer_t buffer, bool async = false) {
+    auto * cache = cann_kquant::buffer_cache(buffer);
+    return cache ? cache->write(async) : std::unique_lock<std::mutex>();
+}
+#endif
+
 /**
  * @brief Free resources associated with a CANN buffer.
  *
@@ -888,9 +922,17 @@ static bool ggml_backend_buft_is_cann(ggml_backend_buffer_type_t buft) {
  *
  * @param buffer The CANN buffer to free.
  */
+// Monotonic epoch bumped on buffer free or K-quant weight cache retirement,
+// so captured ACL graphs never replay stale pointers on recycled addresses.
+static std::atomic<uint64_t> & ggml_cann_buffer_epoch() {
+    static std::atomic<uint64_t> epoch{ 0 };
+    return epoch;
+}
+
 static void ggml_backend_cann_buffer_free_buffer(ggml_backend_buffer_t buffer) {
     ggml_backend_cann_buffer_context * ctx = (ggml_backend_cann_buffer_context *) buffer->context;
     delete ctx;
+    ggml_cann_buffer_epoch().fetch_add(1, std::memory_order_release);
 }
 
 /**
@@ -923,13 +965,13 @@ static void * ggml_backend_cann_buffer_get_base(ggml_backend_buffer_t buffer) {
 static void ggml_backend_cann_transform_q4_0(ggml_tensor * tensor, const void * src, void * dst) {
     int64_t n_elems     = ggml_nelements(tensor);
     int64_t groups      = n_elems / QK4_0;
-    size_t  quant_bytes = n_elems * sizeof(uint8_t) / 2;
+    size_t  quant_bytes = (size_t) groups * (QK4_0 / 2);
 
     uint8_t *  quant_offset = (uint8_t *) dst;
     uint16_t * scale_offset = (uint16_t *) ((char *) dst + quant_bytes);
 
-    for (int i = 0; i < groups; i++) {
-        const block_q4_0 * group = (const block_q4_0 *) ((const char *) src + i * sizeof(block_q4_0));
+    for (int64_t i = 0; i < groups; i++) {
+        const block_q4_0 * group = (const block_q4_0 *) ((const char *) src + (size_t) i * sizeof(block_q4_0));
         *scale_offset            = group->d;
         scale_offset++;
 
@@ -954,36 +996,21 @@ static void ggml_backend_cann_transform_q4_0(ggml_tensor * tensor, const void * 
     }
 }
 
-/**
- * @brief Transform CANN processed data back into quantized Q4.0 format.
- *
- * This function transforms CANN processed data back into quantized Q4.0 format.
- * It reverses the transformation performed by
- * ggml_backend_cann_transform_q4_0(), converting the data back into its
- * original quantized form.
- *
- * @param tensor Pointer to the tensor information.
- * @param src Pointer to the source buffer containing transformed data.
- * @param dst Pointer to the destination buffer where the Q4.0 formatted data
- * will be stored.
- */
-static void ggml_backend_cann_transform_back_q4_0(const ggml_tensor * tensor, void * src, void * dst) {
-    int64_t n_elems     = ggml_nelements(tensor);
-    int64_t groups      = n_elems / QK4_0;
-    size_t  quant_bytes = n_elems * sizeof(uint8_t) / 2;
+static void ggml_backend_cann_transform_back_q4_0_blocks(int64_t          groups,
+                                                         void *           quant_src,
+                                                         const uint16_t * scale_src,
+                                                         void *           dst) {
+    const size_t quant_bytes = (size_t) groups * (QK4_0 / 2);
 
-    uint8_t *  quant_offset = (uint8_t *) src;
-    uint16_t * scale_offset = (uint16_t *) ((char *) src + quant_bytes);
-
-    for (; quant_offset < (uint8_t *) src + quant_bytes; quant_offset++) {
-        (*quant_offset) ^= 0x88;
+    uint8_t * quant_offset = (uint8_t *) quant_src;
+    for (size_t i = 0; i < quant_bytes; ++i) {
+        quant_offset[i] ^= 0x88;
     }
-    quant_offset = (uint8_t *) src;
 
-    for (int i = 0; i < groups; i++) {
-        block_q4_0 * group = (block_q4_0 *) ((char *) dst + i * sizeof(block_q4_0));
-        group->d           = *scale_offset;
-        scale_offset++;
+    const uint16_t * scale_offset = scale_src;
+    for (int64_t i = 0; i < groups; ++i) {
+        block_q4_0 * group = (block_q4_0 *) ((char *) dst + (size_t) i * sizeof(block_q4_0));
+        group->d           = *scale_offset++;
 
         // 0-15
         for (int j = 0; j < QK4_0 / 2; j += 2) {
@@ -1002,6 +1029,26 @@ static void ggml_backend_cann_transform_back_q4_0(const ggml_tensor * tensor, vo
 }
 
 /**
+ * @brief Transform CANN processed data back into quantized Q4.0 format.
+ *
+ * This function transforms CANN processed data back into quantized Q4.0 format.
+ * It reverses the transformation performed by
+ * ggml_backend_cann_transform_q4_0(), converting the data back into its
+ * original quantized form.
+ *
+ * @param tensor Pointer to the tensor information.
+ * @param src Pointer to the source buffer containing transformed data.
+ * @param dst Pointer to the destination buffer where the Q4.0 formatted data
+ * will be stored.
+ */
+static void ggml_backend_cann_transform_back_q4_0(const ggml_tensor * tensor, void * src, void * dst) {
+    const int64_t groups      = ggml_nelements(tensor) / QK4_0;
+    const size_t  quant_bytes = (size_t) groups * (QK4_0 / 2);
+    const uint16_t * scale_src = (const uint16_t *) ((const char *) src + quant_bytes);
+    ggml_backend_cann_transform_back_q4_0_blocks(groups, src, scale_src, dst);
+}
+
+/**
  * @brief Transform quantized Q8.0 tensor data into a format suitable for CANN
  * processing.
  *
@@ -1017,17 +1064,33 @@ static void ggml_backend_cann_transform_back_q4_0(const ggml_tensor * tensor, vo
 static void ggml_backend_cann_transform_q8_0(ggml_tensor * tensor, const void * src, void * dst) {
     int64_t n_elems     = ggml_nelements(tensor);
     int64_t groups      = n_elems / QK8_0;
-    size_t  quant_bytes = n_elems * sizeof(uint8_t);
+    size_t  quant_bytes = (size_t) groups * QK8_0;
 
     uint8_t *  quant_offset = (uint8_t *) dst;
     uint16_t * scale_offset = (uint16_t *) ((char *) dst + quant_bytes);
 
-    for (int i = 0; i < groups; i++) {
-        const block_q8_0 * group = (const block_q8_0 *) ((const char *) src + i * sizeof(block_q8_0));
+    for (int64_t i = 0; i < groups; i++) {
+        const block_q8_0 * group = (const block_q8_0 *) ((const char *) src + (size_t) i * sizeof(block_q8_0));
         *scale_offset            = group->d;
         scale_offset++;
         size_t group_quant_size = QK8_0 * sizeof(uint8_t);
         memcpy(quant_offset, group->qs, group_quant_size);
+        quant_offset += group_quant_size;
+    }
+}
+
+static void ggml_backend_cann_transform_back_q8_0_blocks(int64_t          groups,
+                                                         const void *     quant_src,
+                                                         const uint16_t * scale_src,
+                                                         void *           dst) {
+    const uint8_t *  quant_offset = (const uint8_t *) quant_src;
+    const uint16_t * scale_offset = scale_src;
+
+    for (int64_t i = 0; i < groups; ++i) {
+        block_q8_0 * group = (block_q8_0 *) ((char *) dst + (size_t) i * sizeof(block_q8_0));
+        group->d           = *scale_offset++;
+        const size_t group_quant_size = QK8_0 * sizeof(uint8_t);
+        memcpy(group->qs, quant_offset, group_quant_size);
         quant_offset += group_quant_size;
     }
 }
@@ -1046,21 +1109,10 @@ static void ggml_backend_cann_transform_q8_0(ggml_tensor * tensor, const void * 
  * will be stored.
  */
 static void ggml_backend_cann_transform_back_q8_0(const ggml_tensor * tensor, const void * src, void * dst) {
-    int64_t n_elems     = ggml_nelements(tensor);
-    int64_t groups      = n_elems / QK8_0;
-    size_t  quant_bytes = n_elems * sizeof(uint8_t);
-
-    const uint8_t *  quant_offset = (const uint8_t *) src;
-    const uint16_t * scale_offset = (const uint16_t *) ((const char *) src + quant_bytes);
-
-    for (int i = 0; i < groups; i++) {
-        block_q8_0 * group = (block_q8_0 *) ((char *) dst + i * sizeof(block_q8_0));
-        group->d           = *scale_offset;
-        scale_offset++;
-        size_t group_quant_size = QK8_0 * sizeof(uint8_t);
-        memcpy(group->qs, quant_offset, group_quant_size);
-        quant_offset += group_quant_size;
-    }
+    const int64_t groups      = ggml_nelements(tensor) / QK8_0;
+    const size_t  quant_bytes = (size_t) groups * QK8_0;
+    const uint16_t * scale_src = (const uint16_t *) ((const char *) src + quant_bytes);
+    ggml_backend_cann_transform_back_q8_0_blocks(groups, src, scale_src, dst);
 }
 
 /**
@@ -1155,6 +1207,11 @@ static enum ggml_status ggml_backend_cann_buffer_init_tensor(ggml_backend_buffer
         size_t padded_size   = ggml_backend_buft_get_alloc_size(buffer->buft, tensor);
 
         if (padded_size > original_size && tensor->view_src == nullptr) {
+            ggml_backend_cann_buffer_context * ctx = (ggml_backend_cann_buffer_context *) buffer->context;
+            ggml_cann_set_device(ctx->device);
+#ifdef GGML_CANN_KQUANTS
+            auto write = cann_weight_write(buffer);
+#endif
             size_t memset_size = padded_size - original_size;
             ACL_CHECK(aclrtMemset((char *) tensor->data + original_size, memset_size, 0, memset_size));
         }
@@ -1282,11 +1339,14 @@ static void ggml_backend_cann_buffer_set_tensor(ggml_backend_buffer_t buffer,
 
     ggml_cann_set_device(ctx->device);
 
+#ifdef GGML_CANN_KQUANTS
+    auto write = cann_weight_write(buffer);
+#endif
     // Only check env once.
     static bool weight_to_nz = parse_bool(get_env_as_lowercase("GGML_CANN_WEIGHT_NZ").value_or("on"));
 
     bool is_quantized = need_transform(tensor->type);
-    bool is_nz        = !is_quantized && tensor->type != GGML_TYPE_BF16 && weight_to_nz &&
+    bool is_nz        = tensor->type == GGML_TYPE_F16 && tensor->ne[2] == 1 && tensor->ne[3] == 1 && weight_to_nz &&
                  is_matmul_weight((const ggml_tensor *) tensor);
 
     // Plain tensor (not quantized, not NZ): direct copy, no tracking needed
@@ -1368,17 +1428,76 @@ static void ggml_backend_cann_buffer_get_tensor(ggml_backend_buffer_t buffer,
                                                 void *                data,
                                                 size_t                offset,
                                                 size_t                size) {
+    if (size == 0) {
+        return;
+    }
+
     ggml_backend_cann_buffer_context * ctx = (ggml_backend_cann_buffer_context *) buffer->context;
 
     ggml_cann_set_device(ctx->device);
 
     if (!need_transform(tensor->type)) {
-        ACL_CHECK(aclrtMemcpy(data, size, (char *) tensor->data + offset, size, ACL_MEMCPY_DEVICE_TO_HOST));
+        ACL_CHECK(aclrtMemcpy(data, size, (const char *) tensor->data + offset, size, ACL_MEMCPY_DEVICE_TO_HOST));
+        return;
+    }
+
+    // CANN stores Q4_0/Q8_0 weights as two contiguous planes (all quant payloads
+    // followed by all FP16 scales) for the base tensor. Slice only the covering
+    // block range so partial reads (e.g. single-row token embedding lookups) do
+    // not overrun the caller's destination buffer.
+    const ggml_tensor * base = tensor;
+    size_t effective_offset  = offset;
+    while (base->view_src != nullptr) {
+        effective_offset += base->view_offs;
+        base = base->view_src;
+    }
+    GGML_ASSERT(base->type == tensor->type);
+
+    const size_t total_bytes = ggml_nbytes(base);
+    GGML_ASSERT(effective_offset <= total_bytes && size <= total_bytes - effective_offset);
+
+    const bool    is_q4             = (base->type == GGML_TYPE_Q4_0);
+    const int64_t blck_size         = is_q4 ? QK4_0 : QK8_0;
+    const size_t  block_bytes       = is_q4 ? sizeof(block_q4_0) : sizeof(block_q8_0);
+    const size_t  block_quant_bytes = is_q4 ? (size_t) (QK4_0 / 2) : (size_t) QK8_0;
+    const int64_t total_groups      = ggml_nelements(base) / blck_size;
+    const size_t  total_quant_bytes = (size_t) total_groups * block_quant_bytes;
+
+    const size_t  group_start       = effective_offset / block_bytes;
+    const size_t  group_end         = (effective_offset + size + block_bytes - 1) / block_bytes;
+    const int64_t groups            = (int64_t) (group_end - group_start);
+    const size_t  head_skip         = effective_offset - group_start * block_bytes;
+    const size_t  slice_quant_bytes = (size_t) groups * block_quant_bytes;
+    const size_t  slice_scale_bytes = (size_t) groups * sizeof(uint16_t);
+    const size_t  slice_block_bytes = (size_t) groups * block_bytes;
+
+    std::vector<uint8_t>  quant_buf(slice_quant_bytes);
+    std::vector<uint16_t> scale_buf((size_t) groups);
+
+    const char * base_dev = (const char *) base->data;
+    ACL_CHECK(aclrtMemcpy(quant_buf.data(), slice_quant_bytes,
+                          base_dev + group_start * block_quant_bytes, slice_quant_bytes,
+                          ACL_MEMCPY_DEVICE_TO_HOST));
+    ACL_CHECK(aclrtMemcpy(scale_buf.data(), slice_scale_bytes,
+                          base_dev + total_quant_bytes + group_start * sizeof(uint16_t), slice_scale_bytes,
+                          ACL_MEMCPY_DEVICE_TO_HOST));
+
+    const bool block_aligned = (head_skip == 0 && size == slice_block_bytes);
+    std::vector<uint8_t> tmp_blocks;
+    void * dst = data;
+    if (!block_aligned) {
+        tmp_blocks.resize(slice_block_bytes);
+        dst = tmp_blocks.data();
+    }
+
+    if (is_q4) {
+        ggml_backend_cann_transform_back_q4_0_blocks(groups, quant_buf.data(), scale_buf.data(), dst);
     } else {
-        void * transform_buffer = malloc(size);
-        ACL_CHECK(aclrtMemcpy(transform_buffer, size, (char *) tensor->data + offset, size, ACL_MEMCPY_DEVICE_TO_HOST));
-        ggml_backend_cann_transform_back(tensor, transform_buffer, data);
-        free(transform_buffer);
+        ggml_backend_cann_transform_back_q8_0_blocks(groups, quant_buf.data(), scale_buf.data(), dst);
+    }
+
+    if (!block_aligned) {
+        memcpy(data, tmp_blocks.data() + head_skip, size);
     }
 }
 
@@ -1405,6 +1524,10 @@ static bool ggml_backend_cann_buffer_cpy_tensor(ggml_backend_buffer_t buffer,
         size_t memcpy_size = ggml_nbytes(src);
         // Same device.
         if (src_ctx->device == dst_ctx->device) {
+            ggml_cann_set_device(dst_ctx->device);
+#ifdef GGML_CANN_KQUANTS
+            auto write = cann_weight_write(buffer);
+#endif
             ACL_CHECK(aclrtMemcpy((char *) dst->data, memcpy_size, (const char *) src->data, memcpy_size,
                                   ACL_MEMCPY_DEVICE_TO_DEVICE));
             return true;
@@ -1417,6 +1540,9 @@ static bool ggml_backend_cann_buffer_cpy_tensor(ggml_backend_buffer_t buffer,
             int32_t canAccessPeer = 0;
             ACL_CHECK(aclrtDeviceCanAccessPeer(&canAccessPeer, src_ctx->device, dst_ctx->device));
             if (canAccessPeer) {
+#ifdef GGML_CANN_KQUANTS
+                auto write = cann_weight_write(buffer);
+#endif
                 ggml_cann_set_device(src_ctx->device);
                 ACL_CHECK(aclrtDeviceEnablePeerAccess(dst_ctx->device, 0));
                 ACL_CHECK(aclrtMemcpy((char *) dst->data, memcpy_size, (const char *) src->data, memcpy_size,
@@ -1441,6 +1567,9 @@ static void ggml_backend_cann_buffer_memset_tensor(ggml_backend_buffer_t buffer,
     ggml_backend_cann_buffer_context * ctx = (ggml_backend_cann_buffer_context *) buffer->context;
 
     ggml_cann_set_device(ctx->device);
+#ifdef GGML_CANN_KQUANTS
+    auto write = cann_weight_write(buffer);
+#endif
     ACL_CHECK(aclrtMemset((char *) tensor->data + offset, size, value, size));
 }
 
@@ -1457,6 +1586,9 @@ static void ggml_backend_cann_buffer_clear(ggml_backend_buffer_t buffer, uint8_t
     ggml_backend_cann_buffer_context * ctx = (ggml_backend_cann_buffer_context *) buffer->context;
 
     ggml_cann_set_device(ctx->device);
+#ifdef GGML_CANN_KQUANTS
+    auto write = cann_weight_write(buffer);
+#endif
     ACL_CHECK(aclrtMemset(ctx->dev_ptr, buffer->size, value, buffer->size));
 }
 
@@ -1563,7 +1695,7 @@ static size_t ggml_backend_cann_buffer_type_get_alloc_size(ggml_backend_buffer_t
         if (ne0 % MATRIX_ROW_PADDING != 0) {
             size += ggml_row_size(tensor->type, MATRIX_ROW_PADDING - ne0 % MATRIX_ROW_PADDING);
         }
-    } else if (weight_to_nz && tensor->type != GGML_TYPE_BF16
+    } else if (weight_to_nz && tensor->type == GGML_TYPE_F16 && tensor->ne[2] == 1 && tensor->ne[3] == 1
                && is_matmul_weight((const ggml_tensor *) tensor)) {
         // NZ format weight are not support quantized yet.
         // If ND tensor transform to NZ, size may changed.
@@ -1771,6 +1903,12 @@ ggml_backend_buffer_type_t ggml_backend_cann_host_buffer_type() {
  * @return true if the computation was successful; false otherwise.
  */
 static bool ggml_cann_compute_forward(ggml_backend_cann_context & ctx, struct ggml_tensor * dst) {
+#ifdef GGML_CANN_KQUANTS
+    if (ctx.kquant_cores > 0 && ggml_cann_supports_kquant(dst)) {
+        ggml_cann_compute_kquant(ctx, dst);
+        return true;
+    }
+#endif
     switch (dst->op) {
         case GGML_OP_REPEAT:
             ggml_cann_repeat(ctx, dst);
@@ -1842,6 +1980,11 @@ static bool ggml_cann_compute_forward(ggml_backend_cann_context & ctx, struct gg
                 case GGML_UNARY_OP_EXP:
                     GGML_CANN_CALL_OP_UNARY(Exp);
                     break;
+#ifdef ASCEND_950PR
+                case GGML_UNARY_OP_FLOOR:
+                    GGML_CANN_CALL_OP_UNARY(Floor);
+                    break;
+#endif
                 case GGML_UNARY_OP_ELU:
                     ggml_cann_elu(ctx, dst);
                     break;
@@ -1922,9 +2065,9 @@ static bool ggml_cann_compute_forward(ggml_backend_cann_context & ctx, struct gg
             ggml_cann_scale(ctx, dst);
             break;
         case GGML_OP_SQR:
-            GGML_ASSERT(dst->src[1] == nullptr);
-            dst->src[1] = dst->src[0];
-            ggml_cann_binary_op<aclnn_mul>(ctx, dst);
+            ggml_cann_op_unary([](ggml_backend_cann_context & ctx, aclTensor * src, aclTensor * out) {
+                aclnn_mul(ctx, src, src, out);
+            }, ctx, dst);
             break;
         case GGML_OP_SQRT:
             GGML_CANN_CALL_OP_UNARY(Sqrt);
@@ -1958,6 +2101,9 @@ static bool ggml_cann_compute_forward(ggml_backend_cann_context & ctx, struct gg
             break;
         case GGML_OP_IM2COL:
             ggml_cann_im2col(ctx, dst);
+            break;
+        case GGML_OP_POOL_1D:
+            ggml_cann_pool1d(ctx, dst);
             break;
         case GGML_OP_POOL_2D:
             ggml_cann_pool2d(ctx, dst);
@@ -2004,6 +2150,11 @@ static bool ggml_cann_compute_forward(ggml_backend_cann_context & ctx, struct gg
         case GGML_OP_GATED_LINEAR_ATTN:
             ggml_cann_gated_linear_attn(ctx, dst);
             break;
+#ifdef ASCEND_950PR
+        case GGML_OP_GATED_DELTA_NET:
+            ggml_cann_gated_delta_net(ctx, dst);
+            break;
+#endif
         case GGML_OP_SSM_CONV:
             ggml_cann_ssm_conv(ctx, dst);
             break;
@@ -2055,6 +2206,7 @@ static const char * ggml_backend_cann_name(ggml_backend_t backend) {
  */
 static void ggml_backend_cann_free(ggml_backend_t backend) {
     ggml_backend_cann_context * cann_ctx = (ggml_backend_cann_context *) backend->context;
+    ggml_cann_set_device(cann_ctx->device);
     ACL_CHECK(aclrtSynchronizeDevice());
     ACL_CHECK(aclrtResetDevice(cann_ctx->device));
 
@@ -2082,8 +2234,12 @@ static void ggml_backend_cann_set_tensor_async(ggml_backend_t backend,
     ggml_backend_buffer_t       buf      = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
 
     GGML_ASSERT(buf->buft == ggml_backend_cann_buffer_type(cann_ctx->device) && "unsupported buffer type");
-    GGML_ASSERT(!ggml_is_quantized(tensor->type));
+    GGML_ASSERT(!need_transform(tensor->type));
 
+    ggml_cann_set_device(cann_ctx->device);
+#ifdef GGML_CANN_KQUANTS
+    auto write = cann_weight_write(buf, true);
+#endif
     ACL_CHECK(aclrtMemcpyAsync((char *) tensor->data + offset, size, data, size, ACL_MEMCPY_HOST_TO_DEVICE,
                                cann_ctx->stream()));
 }
@@ -2108,8 +2264,9 @@ static void ggml_backend_cann_get_tensor_async(ggml_backend_t      backend,
     ggml_backend_buffer_t       buf      = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
 
     GGML_ASSERT(buf->buft == ggml_backend_cann_buffer_type(cann_ctx->device) && "unsupported buffer type");
-    GGML_ASSERT(!ggml_is_quantized(tensor->type));
+    GGML_ASSERT(!need_transform(tensor->type));
 
+    ggml_cann_set_device(cann_ctx->device);
     ACL_CHECK(aclrtMemcpyAsync(data, size, (char *) tensor->data + offset, size, ACL_MEMCPY_DEVICE_TO_HOST,
                                cann_ctx->stream()));
 }
@@ -2133,7 +2290,9 @@ static bool ggml_backend_cann_cpy_tensor_async(ggml_backend_t      backend_src,
                                                ggml_tensor *       dst) {
     GGML_ASSERT(ggml_backend_is_cann(backend_src) || ggml_backend_is_cann(backend_dst));
 
-    GGML_ASSERT(!is_matmul_weight((const ggml_tensor *) src));
+    // A K-quant projection such as output.weight is stored as raw GGUF bytes,
+    // not as an NZ matrix. Its name must not prevent a device-to-device copy.
+    GGML_ASSERT((ggml_is_quantized(src->type) && !need_transform(src->type)) || !is_matmul_weight(src));
 
     if (!ggml_backend_buft_is_cann(src->buffer->buft) || !ggml_backend_buft_is_cann(dst->buffer->buft)) {
         return false;
@@ -2149,24 +2308,29 @@ static bool ggml_backend_cann_cpy_tensor_async(ggml_backend_t      backend_src,
     if (copy_size == 0) {
         return true;
     }
-    if (backend_src != backend_dst) {
+
+    ggml_backend_cann_buffer_context * buf_ctx_src = (ggml_backend_cann_buffer_context *) buf_src->context;
+    ggml_backend_cann_buffer_context * buf_ctx_dst = (ggml_backend_cann_buffer_context *) buf_dst->context;
+
+    GGML_ASSERT(cann_ctx_src->device == buf_ctx_src->device);
+    GGML_ASSERT(cann_ctx_dst->device == buf_ctx_dst->device);
+
+    if (cann_ctx_src->device != cann_ctx_dst->device) {
 #ifdef ASCEND_310P
         // TODO: Support 310p P2P copy
         return false;
 #endif
-        ggml_backend_cann_buffer_context * buf_ctx_src = (ggml_backend_cann_buffer_context *) buf_src->context;
-        ggml_backend_cann_buffer_context * buf_ctx_dst = (ggml_backend_cann_buffer_context *) buf_dst->context;
-
-        GGML_ASSERT(cann_ctx_src->device == buf_ctx_src->device);
-        GGML_ASSERT(cann_ctx_dst->device == buf_ctx_dst->device);
-
         int32_t canAccessPeer = 0;
         ACL_CHECK(aclrtDeviceCanAccessPeer(&canAccessPeer, cann_ctx_src->device, cann_ctx_dst->device));
         if (!canAccessPeer) {
             return false;
         }
 
+#ifdef GGML_CANN_KQUANTS
+        auto write = cann_weight_write(buf_dst, true);
+#endif
         // need open both directions for memcpyasync between devices.
+        ggml_cann_set_device(cann_ctx_dst->device);
         ACL_CHECK(aclrtDeviceEnablePeerAccess(cann_ctx_src->device, 0));
         ggml_cann_set_device(cann_ctx_src->device);
         ACL_CHECK(aclrtDeviceEnablePeerAccess(cann_ctx_dst->device, 0));
@@ -2186,7 +2350,14 @@ static bool ggml_backend_cann_cpy_tensor_async(ggml_backend_t      backend_src,
         // ACL_CHECK(aclrtStreamWaitEvent(cann_ctx_dst->stream(), cann_ctx_src->copy_event));
         ACL_CHECK(aclrtSynchronizeStream(cann_ctx_src->stream()));
     } else {
-        // src and dst are on the same backend
+        // src and dst are on the same device
+#ifdef GGML_CANN_KQUANTS
+        auto write = cann_weight_write(buf_dst, true);
+#endif
+        ggml_cann_set_device(cann_ctx_dst->device);
+        if (backend_src != backend_dst) {
+            ACL_CHECK(aclrtSynchronizeStream(cann_ctx_src->stream()));
+        }
         ACL_CHECK(aclrtMemcpyAsync(dst->data, copy_size, src->data, copy_size, ACL_MEMCPY_DEVICE_TO_DEVICE,
                                    cann_ctx_dst->stream()));
     }
@@ -2261,7 +2432,8 @@ static void evaluate_and_capture_cann_graph(ggml_backend_cann_context * cann_ctx
                                             bool                        cann_graph_capture_required) {
 #ifdef USE_ACL_GRAPH
     if (use_cann_graph && cann_graph_capture_required) {  // Begin CANN graph capture
-        ACL_CHECK(aclmdlRICaptureBegin(cann_ctx->stream(), ACL_MODEL_RI_CAPTURE_MODE_GLOBAL));
+        ACL_CHECK(aclmdlRICaptureBegin(cann_ctx->stream(), ACL_MODEL_RI_CAPTURE_MODE_THREAD_LOCAL));
+        cann_ctx->capturing_graph = true;
     }
 #endif  // USE_ACL_GRAPH
     // Only perform the graph execution if CANN graphs are not enabled, or we are capturing the graph.
@@ -2302,6 +2474,7 @@ static void evaluate_and_capture_cann_graph(ggml_backend_cann_context * cann_ctx
         ggml_cann_graph * matched_graph = cann_ctx->graph_lru_cache.cache_list.front();
 
         if (cann_graph_capture_required) {  // End CANN graph capture
+            cann_ctx->capturing_graph = false;
             ACL_CHECK(aclmdlRICaptureEnd(cann_ctx->stream(), &matched_graph->graph));
         }
 
@@ -2326,7 +2499,26 @@ static void evaluate_and_capture_cann_graph(ggml_backend_cann_context * cann_ctx
 static enum ggml_status ggml_backend_cann_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
     ggml_backend_cann_context * cann_ctx = (ggml_backend_cann_context *) backend->context;
     ggml_cann_set_device(cann_ctx->device);
-    g_nz_workspaces[cann_ctx->device].clear();
+    {
+        auto & workspace = g_nz_workspaces[cann_ctx->device];
+        std::lock_guard<std::mutex> lock(workspace.mtx);
+        workspace.clear();
+    }
+
+#ifdef GGML_CANN_KQUANTS
+    // Graph stores (including writes through views) bypass the buffer API.
+    // Exclude their entire allocation before any fused or standalone op runs.
+    if (cann_kquant::cache_limit()) {
+        for (int i = 0; i < cgraph->n_nodes; ++i) {
+            const auto * node = cgraph->nodes[i];
+            if (!ggml_op_is_empty(node->op) && !ggml_is_empty(node) && (node->flags & GGML_TENSOR_FLAG_COMPUTE)) {
+                cann_weight_write(node->view_src ? node->view_src->buffer : node->buffer, true);
+            }
+        }
+        // weight_cache::release() switches to the buffer's device; restore ours.
+        ggml_cann_set_device(cann_ctx->device);
+    }
+#endif
 
     // calculate rope cache for fist layer in current device.
     cann_ctx->rope_cache.cached = false;
@@ -2337,14 +2529,17 @@ static enum ggml_status ggml_backend_cann_graph_compute(ggml_backend_t backend, 
 
     static bool prefill_use_graph = parse_bool(get_env_as_lowercase("GGML_CANN_PREFILL_USE_GRAPH").value_or(""));
     if (!prefill_use_graph) {
-        // Do not use acl_graph for prefill.
+        // Do not use acl_graph for multi-token LLM prefill.
         for (int i = 0; i < cgraph->n_nodes; i++) {
             ggml_tensor * node = cgraph->nodes[i];
-            // TODO: Optimize here. Currently, we can only
-            // get seq_len by FA's input.
             if (node->op == GGML_OP_FLASH_ATTN_EXT) {
-                // Q -> src[0], shape: [B, S, N, D]
+                // Q -> src[0], shape: [D, S, N, B]
                 use_cann_graph = (node->src[0]->ne[1] == 1);
+                break;
+            }
+            if (node->op == GGML_OP_GATED_DELTA_NET) {
+                // Q -> src[0], shape: [D, H_k, T, B]
+                use_cann_graph = (node->src[0]->ne[2] == 1);
                 break;
             }
         }
@@ -2355,24 +2550,39 @@ static enum ggml_status ggml_backend_cann_graph_compute(ggml_backend_t backend, 
     }
 
     if (use_cann_graph) {
-        // If no matching graph is found, the graph needs to be recaptured.
-        graph_capture_required = !cann_ctx->graph_lru_cache.find_and_move_to_front(cgraph);
-
-        if (graph_capture_required) {
-            // If no matching graph is found, add a new ACL graph.
+        uint64_t cur_epoch = ggml_cann_buffer_epoch().load(std::memory_order_acquire);
+#ifdef GGML_CANN_KQUANTS
+        cur_epoch += cann_kquant::cache_epoch().load(std::memory_order_acquire);
+#endif
+        const bool found = cann_ctx->graph_lru_cache.find_and_move_to_front(cgraph);
+        if (!found) {
+            // Warm up on first sight in eager mode: grows VMM pool, fills any
+            // K-quant weight cache / plans / cached-ones / RoPE cache, and avoids
+            // capturing one-shot graphs that never repeat.
             ggml_cann_graph * new_graph = ggml_cann_graph::create_from_cgraph(cgraph);
+            new_graph->buffer_epoch     = cur_epoch;
             cann_ctx->graph_lru_cache.push(new_graph);
-
-            // Pre-load rope cache before graph capture.  During capture the
-            // stream cannot perform host-to-device memcpy or device memory
-            // malloc/free.  Running the full cache init now populates the
-            // cache metadata so these branches are skipped during capture,
-            // while also warming up the memory pool.
-            for (int i = 0; i < cgraph->n_nodes; i++) {
-                ggml_tensor * node = cgraph->nodes[i];
-                if (node->op == GGML_OP_ROPE) {
-                    ggml_cann_rope_cache_preload(*cann_ctx, node);
-                    break;
+            use_cann_graph = false;
+        } else {
+            ggml_cann_graph * matched_graph = cann_ctx->graph_lru_cache.cache_list.front();
+            if (matched_graph->buffer_epoch != cur_epoch) {
+                if (matched_graph->graph != nullptr) {
+                    ACL_CHECK(aclmdlRIDestroy(matched_graph->graph));
+                    matched_graph->graph = nullptr;
+                }
+                matched_graph->buffer_epoch = cur_epoch;
+                // Re-warm eagerly under the new buffer/cache epoch before recapturing.
+                use_cann_graph = false;
+            }
+            if (use_cann_graph && matched_graph->graph == nullptr) {
+                graph_capture_required = true;
+                // Pre-load rope cache before graph capture so malloc/H2D branches are skipped.
+                for (int i = 0; i < cgraph->n_nodes; i++) {
+                    ggml_tensor * node = cgraph->nodes[i];
+                    if (node->op == GGML_OP_ROPE) {
+                        ggml_cann_rope_cache_preload(*cann_ctx, node);
+                        break;
+                    }
                 }
             }
         }
@@ -2398,9 +2608,18 @@ static enum ggml_status ggml_backend_cann_graph_compute(ggml_backend_t backend, 
  *              otherwise false.
  */
 static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
+#ifdef GGML_CANN_KQUANTS
+    if (ggml_cann_supports_kquant(op)) {
+        return ggml_cann_kquant_device(ggml_backend_dev_description(dev));
+    }
+#endif
     switch (op->op) {
         case GGML_OP_UNARY:
             switch (ggml_get_unary_op(op)) {
+#ifdef ASCEND_950PR
+                case GGML_UNARY_OP_FLOOR:
+                    return op->src[0]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
+#endif
                 case GGML_UNARY_OP_SILU:
                     return op->src[0]->type != GGML_TYPE_BF16;
                 case GGML_UNARY_OP_ABS:
@@ -2437,7 +2656,10 @@ static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_ten
         case GGML_OP_MUL_MAT:
             {
                 switch (op->src[0]->type) {
-#ifndef ASCEND_310P
+#if defined(ASCEND_310P) && defined(GGML_CANN_KQUANTS)
+                    case GGML_TYPE_BF16:
+                        return ggml_cann_supports_vector_mm(op);
+#elif !defined(ASCEND_310P)
                     case GGML_TYPE_BF16:
 #endif
                     case GGML_TYPE_F16:
@@ -2514,9 +2736,10 @@ static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_ten
                     return false;
                 }
 #else
-                if ((op->type != GGML_TYPE_F32 && op->type != GGML_TYPE_F16 && op->type != GGML_TYPE_BF16) ||
-                    (src->type != GGML_TYPE_F32 && src->type != GGML_TYPE_F16 && src->type != GGML_TYPE_BF16)) {
-                    // only support F32, F16 and BF16.
+                auto supported_cpy = [](ggml_type t) {
+                    return t == GGML_TYPE_F32 || t == GGML_TYPE_F16 || t == GGML_TYPE_BF16 || t == GGML_TYPE_I32;
+                };
+                if (!supported_cpy(op->type) || !supported_cpy(src->type)) {
                     return false;
                 }
 #endif
@@ -2542,12 +2765,15 @@ static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_ten
                     return false;
                 }
 #ifdef ASCEND_310P
-                // TODO: Support rope_dim < ne00(dim)
-                if (op->src[0]->ne[0] != op->op_params[1]) {
-                    return false;
-                }
                 if (!ggml_is_contiguous(op->src[0])) {
                     return false;
+                }
+                if (op->src[0]->ne[0] != op->op_params[1]) {
+#ifdef GGML_CANN_KQUANTS
+                    return op->op_params[2] == GGML_ROPE_TYPE_IMROPE && op->src[0]->type == GGML_TYPE_F32;
+#else
+                    return false;
+#endif
                 }
 #endif
                 return true;
@@ -2566,6 +2792,27 @@ static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_ten
                     return false;
                 }
                 return true;
+            }
+        case GGML_OP_POOL_1D:
+            {
+                if (op->src[0]->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32 ||
+                    !ggml_is_contiguous(op->src[0]) || !ggml_is_contiguous(op)) {
+                    return false;
+                }
+                const int32_t *   opts = (const int32_t *) op->op_params;
+                enum ggml_op_pool opt  = static_cast<ggml_op_pool>(opts[0]);
+#ifdef ASCEND_310P
+                if (opt == GGML_OP_POOL_MAX) {
+                    return false;
+                }
+#endif
+                if (opt != GGML_OP_POOL_AVG && opt != GGML_OP_POOL_MAX) {
+                    return false;
+                }
+                const int k0 = opts[1];
+                const int s0 = opts[2];
+                const int p0 = opts[3];
+                return k0 > 0 && s0 > 0 && p0 >= 0 && p0 <= (k0 / 2);
             }
         case GGML_OP_POOL_2D:
             {
@@ -2631,6 +2878,38 @@ static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_ten
         case GGML_OP_COUNT_EQUAL:
         case GGML_OP_GATED_LINEAR_ATTN:
             return true;
+#ifdef ASCEND_950PR
+        case GGML_OP_GATED_DELTA_NET:
+            {
+                static const bool fused_gdn =
+                    parse_bool(get_env_as_lowercase("GGML_CANN_FUSED_GDN").value_or("on"));
+                if (!fused_gdn) {
+                    return false;
+                }
+                const ggml_tensor * q = op->src[0];
+                const ggml_tensor * k = op->src[1];
+                const ggml_tensor * v = op->src[2];
+                const ggml_tensor * g = op->src[3];
+                const ggml_tensor * b = op->src[4];
+                const ggml_tensor * s = op->src[5];
+                const int64_t       D   = v->ne[0];
+                const int64_t       H_k = q->ne[1];
+                const int64_t       H_v = v->ne[1];
+                const int64_t       T   = v->ne[2];
+                const int64_t       B   = v->ne[3];
+                return q->type == GGML_TYPE_F32 && k->type == GGML_TYPE_F32 && v->type == GGML_TYPE_F32 &&
+                       g->type == GGML_TYPE_F32 && b->type == GGML_TYPE_F32 && s->type == GGML_TYPE_F32 &&
+                       op->type == GGML_TYPE_F32 && ggml_is_contiguous(g) && ggml_is_contiguous(b) &&
+                       ggml_is_contiguous(s) && ggml_is_contiguous(op) &&
+                       D >= 32 && D % 16 == 0 && H_k > 0 && H_v % H_k == 0 &&
+                       q->ne[0] == D && k->ne[0] == D && k->ne[1] == H_k &&
+                       q->ne[2] == T && k->ne[2] == T && q->ne[3] == B && k->ne[3] == B &&
+                       g->ne[0] == 1 && g->ne[1] == H_v && g->ne[2] == T && g->ne[3] == B &&
+                       b->ne[0] == 1 && b->ne[1] == H_v && b->ne[2] == T && b->ne[3] == B &&
+                       s->ne[0] == D * D * H_v && s->ne[1] == 1 && s->ne[2] == B && s->ne[3] == 1 &&
+                       ggml_nelements(op) == B * H_v * D * (T + D);
+            }
+#endif
         case GGML_OP_OUT_PROD:
             {
 #ifdef ASCEND_310P
@@ -2649,8 +2928,15 @@ static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_ten
             return true;
         case GGML_OP_SCALE:
             float bias;
-            memcpy(&bias, (const float *) (op->op_params) + 1, sizeof(float));
-            return bias == 0.0f;  // TODO: support bias != 0.0f
+            memcpy(&bias, op->op_params + 1, sizeof(bias));
+#ifdef ASCEND_950PR
+            if (bias != 0.0f) {
+                float scale;
+                memcpy(&scale, op->op_params, sizeof(scale));
+                return scale == 1.0f && op->src[0]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
+            }
+#endif
+            return bias == 0.0f;
         case GGML_OP_SOFT_MAX:
             // TODO: support attention sinks [TAG_ATTN_SINKS]
             if (op->src[2]) {
@@ -2663,8 +2949,18 @@ static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_ten
                 // FA not support on 310p device
                 return false;
 #endif
+#ifndef ASCEND_950PR
+                // Non-950PR builds use aclnnFusedInferAttentionScoreV2, which Ascend 950 rejects.
+                if (std::string_view(ggml_backend_dev_description(dev)).rfind("Ascend950", 0) == 0) {
+                    return false;
+                }
+#endif
                 // derived from [ggml-cuda.cu]
                 if (op->src[1]->type != GGML_TYPE_F16 || op->src[2]->type != GGML_TYPE_F16) {
+                    return false;
+                }
+                // The PSE path broadcasts a single mask across all query heads.
+                if (op->src[3] && (op->src[3]->type != GGML_TYPE_F16 || op->src[3]->ne[2] != 1)) {
                     return false;
                 }
                 if (op->src[1]->type != GGML_TYPE_F16 && op->src[1]->type != GGML_TYPE_F32 &&
@@ -2718,6 +3014,7 @@ static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_ten
  */
 static void ggml_backend_cann_event_record(ggml_backend_t backend, ggml_backend_event_t event) {
     ggml_backend_cann_context * cann_ctx = (ggml_backend_cann_context *) backend->context;
+    ggml_cann_set_device(cann_ctx->device);
     ACL_CHECK(aclrtRecordEvent((aclrtEvent) event->context, cann_ctx->stream()));
 }
 
@@ -2734,6 +3031,7 @@ static void ggml_backend_cann_event_record(ggml_backend_t backend, ggml_backend_
 static void ggml_backend_cann_event_wait(ggml_backend_t backend, ggml_backend_event_t event) {
     ggml_backend_cann_context * cann_ctx = (ggml_backend_cann_context *) backend->context;
     if (ggml_backend_is_cann(backend)) {
+        ggml_cann_set_device(cann_ctx->device);
         ACL_CHECK(aclrtStreamWaitEvent(cann_ctx->stream(), (aclrtEvent) event->context));
     } else {
         GGML_ABORT("fatal error");
@@ -2915,10 +3213,11 @@ static ggml_backend_event_t ggml_backend_cann_device_event_new(ggml_backend_dev_
  * @param event Pointer to the event structure to be freed.
  */
 static void ggml_backend_cann_device_event_free(ggml_backend_dev_t dev, ggml_backend_event_t event) {
+    ggml_backend_cann_device_context * dev_ctx = (ggml_backend_cann_device_context *) dev->context;
+    ggml_cann_set_device(dev_ctx->device);
     ACL_CHECK(aclrtDestroyEvent((aclrtEvent) event->context));
 
     delete event;
-    GGML_UNUSED(dev);
 }
 
 /**
@@ -2929,9 +3228,9 @@ static void ggml_backend_cann_device_event_free(ggml_backend_dev_t dev, ggml_bac
  * @param event Pointer to the event structure to be synchronized.
  */
 static void ggml_backend_cann_device_event_synchronize(ggml_backend_dev_t dev, ggml_backend_event_t event) {
+    ggml_backend_cann_device_context * dev_ctx = (ggml_backend_cann_device_context *) dev->context;
+    ggml_cann_set_device(dev_ctx->device);
     ACL_CHECK(aclrtSynchronizeEvent((aclrtEvent) event->context));
-
-    GGML_UNUSED(dev);
 }
 
 static const ggml_backend_device_i ggml_backend_cann_device_interface = {
@@ -2973,10 +3272,53 @@ static ggml_backend_dev_t ggml_backend_cann_reg_get_device(ggml_backend_reg_t re
     return ctx->devices[index];
 }
 
+#ifdef GGML_CANN_KQUANTS
+static bool ggml_backend_cann_kquant_cache_stats(ggml_backend_buffer_t buffer, size_t * bytes, size_t * hits) {
+    auto * cache = cann_kquant::buffer_cache(buffer);
+    if (!cache) {
+        return false;
+    }
+    const auto stats = cache->stats();
+    if (bytes) {
+        *bytes = stats.bytes;
+    }
+    if (hits) {
+        *hits = stats.hits;
+    }
+    return true;
+}
+
+#ifdef ASCEND_950PR
+static bool ggml_backend_cann_kquant_few_row_state(ggml_backend_t backend, bool * enabled, void ** scratch) {
+    if (!backend || !ggml_backend_is_cann(backend)) {
+        return false;
+    }
+    const auto * ctx = static_cast<const ggml_backend_cann_context *>(backend->context);
+    if (enabled) {
+        *enabled = ctx->kquant_few_row;
+    }
+    if (scratch) {
+        *scratch = ctx->kquant_few_row_scratch.cache;
+    }
+    return true;
+}
+#endif
+#endif
+
 static void * ggml_backend_cann_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     GGML_UNUSED(reg);
+#ifdef GGML_CANN_KQUANTS
+    if (std::strcmp(name, "ggml_backend_cann_kquant_cache_stats") == 0) {
+        return (void *) ggml_backend_cann_kquant_cache_stats;
+    }
+#ifdef ASCEND_950PR
+    if (std::strcmp(name, "ggml_backend_cann_kquant_few_row_state") == 0) {
+        return (void *) ggml_backend_cann_kquant_few_row_state;
+    }
+#endif
+#else
     GGML_UNUSED(name);
-    // reserved for future use
+#endif
     return nullptr;
 }
 

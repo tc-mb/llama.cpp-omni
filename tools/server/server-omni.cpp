@@ -18,11 +18,34 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <atomic>
+#include <chrono>
+#include <csignal>
+#include <filesystem>
+
+#include <unistd.h>
 
 #include "httplib.h"
 #include <nlohmann/json.hpp>
 
 using json = nlohmann::json;
+
+namespace {
+
+volatile std::sig_atomic_t g_omni_shutdown_requested = 0;
+
+void omni_signal_handler(int) {
+    g_omni_shutdown_requested = 1;
+}
+
+// /tmp/omni_ws_<pid>
+std::string make_temp_root() {
+    const auto id = static_cast<unsigned long long>(getpid());
+    return (std::filesystem::temp_directory_path() /
+            ("omni_ws_" + std::to_string(id))).string();
+}
+
+} // namespace
 
 static json format_error_response(const std::string & message, const std::string & type = "invalid_request_error") {
     return json{{"error", {{"message", message}, {"type", type}}}};
@@ -85,9 +108,12 @@ static bool ensure_omni_model_paths_from_llm(common_params & params) {
 }
 
 struct omni_server_state {
+    explicit omni_server_state(std::string root) : temp_root(std::move(root)) {}
+
     omni_context * octx = nullptr;    // WS backend uses this as shared_octx
     std::mutex octx_mutex;            // protects omni_context lifecycle + prefill/decode entry
     SessionManager session_mgr;       // WS backend session management
+    std::string temp_root;            // process-owned WS output root
 };
 
 int main(int argc, char ** argv) {
@@ -145,7 +171,21 @@ int main(int argc, char ** argv) {
         LOG_INF("Using explicit omni model paths from args\n");
     }
 
-    omni_server_state state;
+    omni_server_state state(make_temp_root());
+    {
+        std::error_code temp_root_ec;
+        std::filesystem::create_directories(state.temp_root, temp_root_ec);
+        if (temp_root_ec) {
+            LOG_ERR("failed to create WS temp root %s: %s\n",
+                    state.temp_root.c_str(), temp_root_ec.message().c_str());
+            return 1;
+        }
+    }
+
+    std::signal(SIGINT, omni_signal_handler);
+#ifdef SIGTERM
+    std::signal(SIGTERM, omni_signal_handler);
+#endif
 
     // GET /health
     svr.Get("/health", [&](const httplib::Request &, httplib::Response & res) {
@@ -158,6 +198,80 @@ int main(int argc, char ** argv) {
         json health = {{"status", "ok"}, {"engine", "comni"}};
         res.set_header("X-Engine", "comni");
         res_ok(res, health);
+    });
+
+    // GET /live — liveness probe with a real criterion. /health always answers
+    // 200 and only proves the process and httplib are alive; a hung inference
+    // thread or a frame that never finishes still reads as healthy.
+    //
+    // A session is stalled when it is ACTIVE, has input queued after its last
+    // output (last_input_ns > last_progress_ns), and has produced nothing for
+    // OMNI_STALL_TIMEOUT_MS (default 30000; 0 disables the check). The time is
+    // measured from last_progress_ns, never from last_input_ns: measuring from
+    // input would keep resetting while frames arrive and none complete.
+    //
+    // This handler must not take exec_mtx or call into the model: a decode
+    // thread holds exec_mtx for the session's lifetime, so touching it would
+    // hang the probe exactly when inference hangs. Only atomics and a short
+    // session-table snapshot are read.
+    svr.Get("/live", [&](const httplib::Request &, httplib::Response & res) {
+        static const int64_t stall_timeout_ms = [] {
+            const char * env = std::getenv("OMNI_STALL_TIMEOUT_MS");
+            if (env == nullptr || env[0] == '\0') {
+                return (int64_t) 30000;
+            }
+            char * end = nullptr;
+            const long long v = std::strtoll(env, &end, 10);
+            if (*end != '\0' || v < 0 || v > 24LL * 3600 * 1000) {
+                return (int64_t) 30000; // invalid -> default (cap 24 h avoids ns overflow)
+            }
+            return (int64_t) v;
+        }();
+        const int64_t threshold_ns = stall_timeout_ms * 1000000LL;
+
+        const auto snapshot = state.session_mgr.liveness_snapshot();
+        const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+
+        int     active_sessions = 0;
+        int     stalled         = 0;
+        int64_t oldest_stall_ns = 0;
+        for (const auto & s : snapshot) {
+            if (s.state != SessionState::ACTIVE) {
+                continue;
+            }
+            active_sessions++;
+            if (stall_timeout_ms == 0) {
+                continue;
+            }
+            const int64_t since_progress_ns = now - s.last_progress_ns;
+            if (s.last_input_ns > s.last_progress_ns && since_progress_ns > threshold_ns) {
+                stalled++;
+                if (since_progress_ns > oldest_stall_ns) {
+                    oldest_stall_ns = since_progress_ns;
+                }
+            }
+        }
+
+        res.set_header("X-Engine", "comni");
+        res.set_header("Cache-Control", "no-store");
+
+        json body = {
+            {"status",   stalled > 0 ? "stalled" : "ok"},
+            {"engine",   "comni"},
+            {"sessions", active_sessions},
+            {"stalled",  stalled},
+        };
+        if (stall_timeout_ms == 0) {
+            body["stall_check"] = "off";
+        }
+        if (stalled > 0) {
+            body["oldest_stall_ms"] = oldest_stall_ns / 1000000;
+            // 503: temporarily unavailable (k8s liveness handling); res_ok only
+            // writes the body, so set the status here.
+            res.status = 503;
+        }
+        res_ok(res, body);
     });
 
     // POST /v1/stream/omni_init
@@ -462,7 +576,7 @@ int main(int argc, char ** argv) {
     svr.WebSocket("/backend", [&](const httplib::Request &, httplib::ws::WebSocket & ws) {
         handle_ws_backend(ws, state.session_mgr, params,
                           /*model*/nullptr, /*ctx*/nullptr,
-                          state.octx, state.octx_mutex);
+                          state.octx, state.octx_mutex, state.temp_root);
     });
 
     svr.Post("/sessions/:session_id/close", [&](const httplib::Request & req, httplib::Response & res) {
@@ -517,12 +631,32 @@ int main(int argc, char ** argv) {
     });
 
     // start server
+    std::atomic<bool> shutdown_watcher_done{false};
+    std::thread shutdown_watcher([&]() {
+        while (!shutdown_watcher_done.load()) {
+            if (g_omni_shutdown_requested) {
+                // Wake every WS handler first: stop() only closes the listen
+                // socket, and listen() waits for handlers blocked in ws.read().
+                state.session_mgr.request_shutdown();
+                svr.stop();
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    });
+
     const bool listen_ok = svr.listen(params.hostname, params.port);
-    if (!listen_ok) {
+    if (!listen_ok && !g_omni_shutdown_requested) {
         LOG_ERR("Failed to listen on %s://%s:%d\n", use_tls ? "https" : "http", params.hostname.c_str(), params.port);
     }
 
+    shutdown_watcher_done.store(true);
+    if (shutdown_watcher.joinable()) {
+        shutdown_watcher.join();
+    }
+
     // cleanup
+    state.session_mgr.shutdown();
     {
         std::lock_guard<std::mutex> lock(state.octx_mutex);
         if (state.octx) {
@@ -530,7 +664,15 @@ int main(int argc, char ** argv) {
             state.octx = nullptr;
         }
     }
+    {
+        std::error_code temp_cleanup_ec;
+        std::filesystem::remove_all(state.temp_root, temp_cleanup_ec);
+        if (temp_cleanup_ec) {
+            LOG_WRN("failed to remove WS temp root %s: %s\n",
+                    state.temp_root.c_str(), temp_cleanup_ec.message().c_str());
+        }
+    }
     llama_backend_free();
 
-    return listen_ok ? 0 : 1;
+    return (listen_ok || g_omni_shutdown_requested) ? 0 : 1;
 }

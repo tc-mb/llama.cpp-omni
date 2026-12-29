@@ -591,6 +591,7 @@ struct common_params {
     std::string vpm_model                = ""; // vision encoder GGUF
     std::string projector_model          = ""; // projector GGUF
     std::string tts_bin_dir              = ""; // directory containing TTS projector/token2wav assets
+    int32_t     tts_n_ctx                = 0;  // MiniCPM-o 5.5 TTS context size, 0 = the TTS model's trained context
     bool vpm_batch_encode                = false; // batch-encode same-size vision slices (off by default; helps large/high-res images)
 
     // VoxCPM2 TTS

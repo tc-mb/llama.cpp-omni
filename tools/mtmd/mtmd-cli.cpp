@@ -242,7 +242,7 @@ static int eval_message(mtmd_cli_context & ctx, common_chat_msg & msg) {
 
     mtmd::input_chunks chunks(mtmd_input_chunks_init());
     auto bitmaps_c_ptr = ctx.bitmaps.c_ptr();
-    int32_t res = mtmd_tokenize(ctx.ctx_vision.get(),
+    int32_t res = mtmd_tokenize_for_decode(ctx.ctx_vision.get(),
                         chunks.ptr.get(), // output
                         &text, // text
                         bitmaps_c_ptr.data(),

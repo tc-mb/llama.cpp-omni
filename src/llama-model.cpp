@@ -1332,9 +1332,9 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
         const gguf_context * gctx = ml.metadata;
         const int key_layout = gguf_find_key(gctx, "les.moe.layout");
         if (key_layout >= 0) {
-            if (arch != LLM_ARCH_MINICPM5_MOE && arch != LLM_ARCH_QWEN4EXP) {
+            if (arch != LLM_ARCH_QWEN35MOE && arch != LLM_ARCH_MINICPM5_MOE && arch != LLM_ARCH_QWEN4EXP) {
                 throw std::runtime_error(
-                    "an LES expert layout without a slot bank is currently supported only for minicpm5_moe and qwen4exp");
+                    "an LES expert layout without a slot bank is currently supported only for qwen35moe, minicpm5_moe and qwen4exp");
             }
             les_check_requires(gctx);
             pimpl->moe_packed = llama_moe_experts::from_layout(
@@ -2463,8 +2463,19 @@ const llama_moe_experts_entry * llama_model::moe_packed_entry(const char * tenso
 
 ggml_tensor * llama_model_base::create_packed_expert_view(llama_model_loader & ml, const LLM_TN_IMPL & tn,
         const std::initializer_list<int64_t> & ne, const llama_moe_experts_entry & entry) {
+    if (ne.size() != 3 || ne.begin()[2] != entry.expert_count) {
+        throw std::runtime_error(format("invalid expert dimensions for '%s'", tn.str().c_str()));
+    }
+    // Use the actual layer width, which can differ between layers (MiniCPM5).
+    const int64_t n_ff_exp = entry.tensor_family == "ffn_down_exps" ? ne.begin()[0] :
+                             entry.tensor_family == "ffn_gate_up_exps" ? ne.begin()[1] / 2 : ne.begin()[1];
+    const auto shape = entry.shape(hparams.n_embd, n_ff_exp);
+    if (shape[0] != ne.begin()[0] || shape[1] != ne.begin()[1]) {
+        throw std::runtime_error(format("unexpected expert shape for '%s'", tn.str().c_str()));
+    }
     const buft_list_t * buft_list_layer = tn.bid == -1 ? nullptr : pimpl->dev_layer.at(tn.bid).buft_list;
-    ggml_tensor * carrier = ml.create_packed_carrier(hparams, buft_list_layer, entry.packed_tensor_name, entry.type, ne);
+    ggml_tensor * carrier = ml.create_packed_carrier(hparams, buft_list_layer, entry.packed_tensor_name,
+                                                     *pimpl->moe_packed, n_ff_exp);
     if (ggml_nbytes(carrier) != entry.expert_stride * (size_t) entry.expert_count) {
         throw std::runtime_error(format("expert carrier '%s' size does not match its layout", entry.packed_tensor_name.c_str()));
     }
@@ -2831,7 +2842,7 @@ int32_t llama_model_token_embd(
     // float 运算顺序，不涉及任何归约。实测在 1/2/3 个 ubatch 下，两条路径 prompt 末尾的
     // logits 最大绝对差都是 0.000000e+00（见 bench_prefill/test_logits_cmp.cpp）。
     const ggml_type_traits * traits = ggml_get_type_traits(t->type);
-    if (traits == nullptr || traits->to_float == nullptr) {
+    if (traits == nullptr || (t->type != GGML_TYPE_F32 && traits->to_float == nullptr)) {
         LLAMA_LOG_ERROR("%s: 类型 %s 没有 to_float，无法反量化\n",
                         __func__, ggml_type_name(t->type));
         return -1;
@@ -2849,7 +2860,7 @@ int32_t llama_model_token_embd(
 
     // 逐行取回：tok_embd 可能驻留在 GPU 上，统一走 backend 的 device→host 拷贝。
     // 行与行在词表里可能离得很远，所以不做整段合并。
-    std::vector<uint8_t> row(row_bytes);
+    std::vector<uint8_t> row(t->type == GGML_TYPE_F32 ? 0 : row_bytes);
 
     for (int32_t i = 0; i < n_tokens; ++i) {
         const llama_token tok = tokens[i];
@@ -2858,8 +2869,13 @@ int32_t llama_model_token_embd(
                             __func__, (int) tok, (long long) n_vocab);
             return -1;
         }
-        ggml_backend_tensor_get(t, row.data(), (size_t) tok * row_bytes, row_bytes);
-        traits->to_float(row.data(), out + (size_t) i * n_embd, n_embd);
+        float * dst = out + (size_t) i * n_embd;
+        if (t->type == GGML_TYPE_F32) {
+            ggml_backend_tensor_get(t, dst, (size_t) tok * row_bytes, n_embd * sizeof(float));
+        } else {
+            ggml_backend_tensor_get(t, row.data(), (size_t) tok * row_bytes, row_bytes);
+            traits->to_float(row.data(), dst, n_embd);
+        }
     }
 
     return 0;
@@ -2916,6 +2932,10 @@ int32_t llama_n_head(const llama_model * model) {
 
 uint32_t llama_n_pos_per_embd(const llama_model * model) {
     return model->hparams.n_pos_per_embd();
+}
+
+bool llama_model_rope_is_zyxt(const llama_model * model) {
+    return model->hparams.rope_section_order == LLAMA_ROPE_SECTION_ORDER_ZYXT;
 }
 
 llama_rope_type llama_model_rope_type(const llama_model * model) {

@@ -8,6 +8,7 @@
 #include "ggml.h"
 #include <functional>
 #include <memory>
+#include <random>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -322,12 +323,16 @@ class fmCausalConditionalCFM {
                              std::vector<float> & mel_bct_out, bool paired) const;
 
   private:
-    static ggml_tensor * deterministic_noise(ggml_context * ctx,
-                                             int64_t        C,
-                                             int64_t        T,
-                                             int64_t        B,
-                                             float          temperature,
-                                             int64_t        offset_ct);
+    // Noise generator per object (isolated per session): seed 42, consumed in
+    // order across chunks. reset_stream_state resets only chunk_call_id_ and
+    // does not reseed, which would start every chunk from the same numbers.
+    mutable std::mt19937 noise_gen_{42};
+    ggml_tensor * deterministic_noise(ggml_context * ctx,
+                                      int64_t        C,
+                                      int64_t        T,
+                                      int64_t        B,
+                                      float          temperature,
+                                      int64_t        offset_ct) const;
     static ggml_tensor * build_timestep_tensor(ggml_context * ctx, int64_t B_total, float t_value);
 };
 }  // namespace flow_matching
@@ -341,10 +346,14 @@ class fmCausalConv1d {
     fmCausalConv1d(int in_channels, int out_channels, int kernel_size);
     void set_parameters(fmMatrixWeight weight, ggml_tensor * bias);
     ggml_tensor * build_forward_graph(ggml_context * ctx, ggml_tensor * x) const;
+    // o5_direct (O5 only): concatenate the cached and new frames straight from their
+    // strided views and return the new cache as a view of x's last frames, instead of
+    // materialising each piece first. Same values, fewer copies.
     ggml_tensor * build_forward_chunk_graph(ggml_context * ctx,
                                             ggml_tensor *  x,
                                             ggml_tensor *  cnn_cache,
-                                            ggml_tensor ** new_cache) const;
+                                            ggml_tensor ** new_cache,
+                                            bool           o5_direct = false) const;
     int in_channels() const { return in_channels_; }
     int out_channels() const { return out_channels_; }
     int kernel_size() const { return kernel_size_; }
@@ -529,6 +538,7 @@ class fmDiTBlock {
     ggml_tensor * build_modulation(ggml_context * ctx, ggml_tensor * activated, bool with_bias = true) const;
     int hidden_size() const { return hidden_size_; }
     void set_internal_cache_limit(bool enabled) { attn_->set_internal_cache_limit(enabled); }
+    void set_o5_direct_conv(bool enabled);
     int num_heads() const { return num_heads_; }
     int head_dim() const { return head_dim_; }
   private:
@@ -784,12 +794,14 @@ class fmFlowMatchingGGUFModelLoader {
     void reset();
     bool init_backend(const std::string & device);
     bool bind_parameters();
-    static void fill_noise_ctb(std::vector<float> & noise_ctb,
-                               int64_t              C,
-                               int64_t              T,
-                               int64_t              B,
-                               float                temperature,
-                               int64_t              offset_ct);
+    // Noise generator per object (isolated per session): seed 42, consumed in
+    // order across chunks, not reseeded.
+    void fill_noise_ctb(std::vector<float> & noise_ctb,
+                        int64_t              C,
+                        int64_t              T,
+                        int64_t              B,
+                        float                temperature,
+                        int64_t              offset_ct) const;
     static void fill_timestep_1d(std::vector<float> & t_host, int64_t B_total, float t_value);
     static void bct_to_ctb(const float * bct, int64_t B, int64_t C, int64_t T, std::vector<float> & ctb_out);
     static void bc_to_cb(const float * bc, int64_t B, int64_t C, std::vector<float> & cb_out);
@@ -818,6 +830,7 @@ class fmFlowMatchingGGUFModelLoader {
     std::shared_ptr<fmCausalConditionalCFM>        cfm_;
     ggml_gallocr_t galloc_ = nullptr;
     int chunk_call_id_ = 0;
+    mutable std::mt19937 noise_gen_{42};
 };
 }  // namespace flow_matching
 }  // namespace omni
@@ -893,10 +906,13 @@ class fmCausalConvBlock {
     int in_channels() const { return in_channels_; }
     int out_channels() const { return out_channels_; }
     int kernel_size() const { return kernel_size_; }
+    // O5 only, see fmCausalConv1d::build_forward_chunk_graph.
+    void set_o5_direct(bool enabled) { o5_direct_ = enabled; }
   private:
     int in_channels_;
     int out_channels_;
     int kernel_size_;
+    bool o5_direct_ = false;
     fmCausalConv1d * conv1_ = nullptr;
     fmCausalConv1d * conv2_ = nullptr;
     ggml_tensor * ln_weight_ = nullptr;
@@ -1719,6 +1735,7 @@ struct O5FlowSnapshot {
     int revision = 1;
     bool finalized = false;
 };
+struct O5FlowGraph;  // token2wav-impl.cpp
 class flowGGUFModelRunner {
   public:
     flowGGUFModelRunner();
@@ -1811,6 +1828,9 @@ class flowGGUFModelRunner {
     bool o5_inference(const int32_t * tokens, int64_t count, bool final, std::vector<float> & mel,
                       flowStreamCacheHost & cache);
     bool o5_feed_inputs(ggml_context * ctx, int64_t frames);
+    std::unique_ptr<O5FlowGraph> o5_build_graph(int64_t count, bool final, int64_t conf_frames, int64_t est_frames);
+    bool o5_alloc_graph(O5FlowGraph & graph);
+    bool o5_reserve_graphs();
     T2WVersion version_ = T2WVersion::O45;
     bool cuda_graphs_enabled_ = true;
     std::vector<float> reference_noise_;
@@ -1823,6 +1843,10 @@ class flowGGUFModelRunner {
     flowGGUFModelLoader            loader_;
     std::unique_ptr<streamSession>        sess_;
     std::unique_ptr<streamSessionEncOnly> sess_enc_only_;
+    // CFM noise generator belongs to this runner (per session): seed 42,
+    // consumed across chunks. Lives on the runner, not streamSession, so a
+    // graph rebuild via sess_->clear() does not interrupt the random sequence.
+    std::mt19937 noise_gen_{42};
 };
 }  // namespace flow
 }  // namespace omni
@@ -2222,9 +2246,10 @@ class Token2Mel {
     std::vector<std::vector<float>> ane_att_caches_;        // n_timesteps × (depth*B*nh*max_cache_len*head_dim*2)
     std::vector<float>              ane_spk_proj_b2_80_;    // (B=2, 80)，[spk; zeros] for CFG
     int                             ane_valid_cache_len_ = 0;
-    // Noise generator：跟 baseline GGUF 路径（fmCausalConditionalCFM::deterministic_noise 内
-    // 的 static std::mt19937 gen(42)）对齐——跨 chunk 顺序消费，**绝不能每个 chunk 重置 seed**，
-    // 否则每帧 x_init 都从同一组随机数开始，导致音色帧间不连续（听起来像"卡字"/重音节）。
+    // ANE path noise generator: same convention as the GGUF path, seed 42,
+    // consumed across chunks, never reseeded; reseeding would start every
+    // chunk's x_init from the same numbers and make timbre discontinuous.
+    std::mt19937 ane_noise_gen_{42};
 };
 
 struct Token2MelSession {
@@ -2376,6 +2401,10 @@ class Token2Wav {
     std::vector<float> voc_speech_window_;
 
     bool models_loaded_ = false;
+
+    // push_tokens_window call counter, only for timing/logging the first call;
+    // starts at 0 on construction and is not reset by start_stream.
+    int64_t profile_call_id_ = 0;
 };
 
 struct Token2WavSession {

@@ -35,6 +35,42 @@ static bool decode_one(llama_context * ctx, llama_token tok, llama_pos pos) {
     return ok;
 }
 
+static void check_abort_boundary(const common_params & params, llama_model * model) {
+    auto cp = common_context_params_to_llama(params);
+    cp.n_seq_max = 1;
+    cp.n_rs_seq = 0; // no snapshots to fall back on
+    cp.n_ubatch = 2;
+    cp.n_batch = 4;
+    llama_context * ctx = llama_init_from_model(model, cp);
+    GGML_ASSERT(ctx);
+    auto tokens = common_tokenize(ctx, "The quick brown fox jumps", true);
+    GGML_ASSERT(tokens.size() >= 4);
+    const auto mem = llama_get_memory(ctx);
+    GGML_ASSERT(decode_one(ctx, tokens[0], 0));
+
+    // Keep the old prefix and the first completed ubatch, then resume at position 3.
+    int polls = 0;
+    llama_set_abort_callback(ctx, [](void * p) { return ++*static_cast<int *>(p) == 2; }, &polls);
+    GGML_ASSERT(llama_decode(ctx, llama_batch_get_one(tokens.data() + 1, 3)) == 2);
+    llama_set_abort_callback(ctx, nullptr, nullptr);
+    GGML_ASSERT(llama_memory_seq_pos_max(mem, 0) == 2);
+    GGML_ASSERT(decode_one(ctx, tokens[3], 3));
+    const float * logits = llama_get_logits_ith(ctx, 0);
+    GGML_ASSERT(logits);
+    const std::vector<float> resumed(logits, logits + llama_vocab_n_tokens(llama_model_get_vocab(model)));
+
+    llama_memory_clear(mem, true);
+    GGML_ASSERT(decode_one(ctx, tokens[0], 0));
+    GGML_ASSERT(llama_decode(ctx, llama_batch_get_one(tokens.data() + 1, 2)) == 0);
+    GGML_ASSERT(decode_one(ctx, tokens[3], 3));
+    logits = llama_get_logits_ith(ctx, 0);
+    GGML_ASSERT(logits);
+    for (size_t i = 0; i < resumed.size(); ++i) {
+        GGML_ASSERT(std::fabs(resumed[i] - logits[i]) < 1e-5f);
+    }
+    llama_free(ctx);
+}
+
 int main(int argc, char ** argv) {
     std::setlocale(LC_NUMERIC, "C");
 
@@ -61,6 +97,8 @@ int main(int argc, char ** argv) {
         fprintf(stderr, "%s : skipping for non-recurrent model\n", __func__);
         return 0;
     }
+
+    check_abort_boundary(params, model);
 
     const llama_vocab * vocab   = llama_model_get_vocab(model);
     const int           n_vocab = llama_vocab_n_tokens(vocab);

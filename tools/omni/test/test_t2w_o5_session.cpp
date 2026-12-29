@@ -17,7 +17,6 @@
 #include <thread>
 #include <vector>
 
-extern std::atomic<bool> t2w_thread_running;
 void t2w_thread_func_cpp(omni_context * ctx, common_params * params);
 
 namespace {
@@ -574,12 +573,12 @@ void check_o45_drain(const std::string & models, const std::string & device, int
     event->is_final = true;
     info.queue.push(event);
     ctx.stream_decode_start_time = std::chrono::high_resolution_clock::now();
-    t2w_thread_running.store(true);
+    ctx.t2w_thread_running.store(true);
     std::thread worker(t2w_thread_func_cpp, &ctx, nullptr);
     const bool drained = omni_duplex_drain_tts_audio(&ctx, 30000, 100);
     {
         std::lock_guard<std::mutex> lock(info.mtx);
-        t2w_thread_running.store(false);
+        ctx.t2w_thread_running.store(false);
     }
     info.cv.notify_all();
     worker.join();
@@ -646,10 +645,10 @@ void worker_checks(const std::string & models, const std::string & prompt, const
     }
     enqueue({}, false, true);
     enqueue({1234}, false, true);
-    t2w_thread_running.store(true);
+    ctx.t2w_thread_running.store(true);
     std::thread worker(t2w_thread_func_cpp, &ctx, nullptr);
     auto stop = [&]() {
-        t2w_thread_running.store(false);
+        ctx.t2w_thread_running.store(false);
         info.cv.notify_all();
         worker.join();
     };

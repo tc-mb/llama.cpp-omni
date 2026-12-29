@@ -36,6 +36,9 @@
 #include <aclnnop/aclnn_tril.h>
 #include <aclnnop/aclnn_triu.h>
 #include <aclnnop/aclnn_exp.h>
+#ifdef ASCEND_950PR
+#    include <aclnnop/aclnn_floor.h>
+#endif
 #include <aclnnop/aclnn_gelu.h>
 #include <aclnnop/aclnn_gelu_v2.h>
 #include <aclnnop/aclnn_hardsigmoid.h>
@@ -59,6 +62,15 @@
 
 #include <functional>
 #include <unordered_set>
+
+#ifdef GGML_CANN_KQUANTS
+bool ggml_cann_supports_kquant(const ggml_tensor * op);
+void ggml_cann_compute_kquant(ggml_backend_cann_context & ctx, ggml_tensor * dst);
+#ifdef ASCEND_310P
+bool ggml_cann_supports_vector_mm(const ggml_tensor * dst);
+void ggml_cann_vector_mm(ggml_backend_cann_context & ctx, ggml_tensor * dst);
+#endif
+#endif
 
 /**
  * @brief   Repeats a ggml tensor along each dimension to match the dimensions
@@ -151,16 +163,12 @@ void ggml_cann_clamp(ggml_backend_cann_context & ctx, ggml_tensor * dst);
  * @brief   Scales the elements of a ggml tensor by a constant factor using the
  *          CANN backend.
  *
- * @details This function multiplies each element of the input tensor `src` by
- *          a scaling factor `scale`, storing the result in the destination
- *          tensor `dst`. The operation is defined as:
- *          \f[
- *             dst = src \times scale
- *          \f]
+ * @details Computes `dst = src * scale + bias`. Nonzero bias is supported only
+ *          for F32 tensors with unit scale on 950PR.
  *
  * @param ctx The CANN context used for operations.
  * @param dst The destination tensor where the scaled values will be stored.
- *            dst->op is `GGML_OP_SCALE` and `scale` value is in dst->params.
+ *            dst->op is `GGML_OP_SCALE`; scale and bias are in dst->op_params.
  */
 void ggml_cann_scale(ggml_backend_cann_context & ctx, ggml_tensor * dst);
 
@@ -422,6 +430,8 @@ void ggml_cann_pad(ggml_backend_cann_context & ctx, ggml_tensor * dst);
  * @param dst The destination tensor on which the pooling operation is to be
  *            performed. dst->op is `GGML_OP_POOL_2D`.
  */
+void ggml_cann_pool1d(ggml_backend_cann_context & ctx, ggml_tensor * dst);
+
 void ggml_cann_pool2d(ggml_backend_cann_context & ctx, ggml_tensor * dst);
 
 /**
@@ -900,6 +910,10 @@ void ggml_cann_flash_attn_ext(ggml_backend_cann_context & ctx, ggml_tensor * dst
  */
 void ggml_cann_gated_linear_attn(ggml_backend_cann_context & ctx, ggml_tensor * dst);
 
+#ifdef ASCEND_950PR
+void ggml_cann_gated_delta_net(ggml_backend_cann_context & ctx, ggml_tensor * dst);
+#endif
+
 /**
  * @brief Launches an asynchronous task using the memory allocator.
  *
@@ -986,6 +1000,12 @@ void ggml_cann_op_add_rms_norm_fused(ggml_backend_cann_context & ctx,
  * @param tensor Pointer to the target ggml_tensor object (const-qualified).
  */
 static bool is_matmul_weight(const ggml_tensor * tensor) {
+#if defined(ASCEND_310P) && defined(GGML_CANN_KQUANTS)
+    // The F32 vector path reads ordinary rows, not Cube's NZ format.
+    if (tensor->type == GGML_TYPE_F32) {
+        return false;
+    }
+#endif
     std::string                                  name = ggml_get_name(tensor);
     static const std::unordered_set<std::string> weight_suffixes{ "output.weight",      "attn_q.weight",
                                                                   "attn_k.weight",      "attn_v.weight",

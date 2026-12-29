@@ -1139,15 +1139,20 @@ void llama_context::set_n_threads(int32_t n_threads, int32_t n_threads_batch) {
 void llama_context::set_abort_callback(bool (*abort_callback)(void * data), void * abort_callback_data) {
     LLAMA_LOG_DEBUG("%s: call\n", __func__);
 
-    this->abort_callback      = abort_callback;
-    this->abort_callback_data = abort_callback_data;
+    // Mid-graph cancellation can leave recurrent layers at different steps. Also,
+    // a canvas position can straddle two ubatches, so seq_rm(pos) is not an undo.
+    const bool boundary_only = llm_arch_is_recurrent(model.arch) || llm_arch_is_hybrid(model.arch) ||
+                               model.hparams.rope_section_order == LLAMA_ROPE_SECTION_ORDER_ZYXT;
+    this->abort_callback      = boundary_only ? abort_callback : nullptr;
+    this->abort_callback_data = boundary_only ? abort_callback_data : nullptr;
 
     for (auto & backend : backends) {
         auto * reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend.get()));
         if (reg) {
             auto * set_abort_callback_fn = (ggml_backend_set_abort_callback_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_abort_callback");
             if (set_abort_callback_fn) {
-                set_abort_callback_fn(backend.get(), this->abort_callback, this->abort_callback_data);
+                set_abort_callback_fn(backend.get(), boundary_only ? nullptr : abort_callback,
+                                                     boundary_only ? nullptr : abort_callback_data);
             }
         }
     }
@@ -1989,6 +1994,10 @@ int llama_context::decode(const llama_batch & batch_inp) {
     int64_t n_tokens_prev  = 0;
 
     do {
+        // Stop before process_ubatch applies any of this ubatch's memory updates.
+        if (abort_callback && abort_callback(abort_callback_data)) {
+            return 2;
+        }
         const auto & ubatch = mctx->get_ubatch();
 
         // count the outputs in this ubatch
@@ -2019,19 +2028,43 @@ int llama_context::decode(const llama_batch & batch_inp) {
             }
 
             for (uint32_t i = 0; i < ubatch.n_tokens; ++i) {
-                const auto & seq_id = ubatch.seq_id[i][0];
-
-                pos_min[seq_id] = std::min(pos_min[seq_id], ubatch.pos[i]);
+                for (int32_t j = 0; j < ubatch.n_seq_id[i]; ++j) {
+                    const auto seq_id = ubatch.seq_id[i][j];
+                    pos_min[seq_id] = std::min(pos_min[seq_id], ubatch.pos[i]);
+                }
             }
 
+            const bool is_recurrent = llm_arch_is_recurrent(model.arch) || llm_arch_is_hybrid(model.arch);
+            bool rollback_failed = false;
             for (int s = 0; s < LLAMA_MAX_SEQ; ++s) {
                 if (pos_min[s] == std::numeric_limits<llama_pos>::max()) {
                     continue;
                 }
 
+                // process_ubatch() applies memory metadata before allocating or running the graph.
+                // On recurrent/hybrid models with an existing prefix, a failed ubatch cannot safely
+                // use partial snapshot rollback (n_rs_seq > 0) because layers may not have shifted
+                // device snapshots in sync with cell.pos.
+                if (is_recurrent && pos_min[s] > 0) {
+                    LLAMA_LOG_ERROR("%s: cannot roll back recurrent seq_id = %d from pos = %d after failed ubatch; discarding invalid state\n",
+                                    __func__, s, pos_min[s]);
+                    memory->seq_rm(s, -1, -1);
+                    rollback_failed = true;
+                    continue;
+                }
+
                 LLAMA_LOG_WARN("%s: removing memory module entries for seq_id = %d, pos = [%d, +inf)\n", __func__, s, pos_min[s]);
 
-                memory->seq_rm(s, pos_min[s], -1);
+                if (!memory->seq_rm(s, pos_min[s], -1)) {
+                    LLAMA_LOG_ERROR("%s: cannot roll back seq_id = %d from pos = %d; discarding invalid state\n",
+                                    __func__, s, pos_min[s]);
+                    memory->seq_rm(s, -1, -1);
+                    rollback_failed = true;
+                }
+            }
+
+            if (rollback_failed) {
+                return -4;
             }
 
             switch (status) {

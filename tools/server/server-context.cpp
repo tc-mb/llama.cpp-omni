@@ -1898,7 +1898,7 @@ private:
         queue_results.send(std::move(res));
     }
 
-    void send_embedding(const server_slot & slot, const llama_batch & batch) {
+    void send_embedding(const server_slot & slot, const llama_batch * view) {
         auto res = std::make_unique<server_task_result_embd>();
         res->id        = slot.task->id;
         res->index     = slot.task->index;
@@ -1907,35 +1907,26 @@ private:
 
         const int n_embd_out = llama_model_n_embd_out(model_tgt);
 
-        std::vector<float> embd_res(n_embd_out, 0.0f);
-
-        for (int i = 0; i < batch.n_tokens; ++i) {
-            if (!batch.logits[i] || batch.seq_id[i][0] != slot.id) {
-                continue;
+        if (llama_pooling_type(slot.ctx_tgt) == LLAMA_POOLING_TYPE_NONE) {
+            GGML_ASSERT(view);
+            for (int i = 0; i < view->n_tokens; ++i) {
+                if (!view->logits[i] || view->seq_id[i][0] != slot.id) {
+                    continue;
+                }
+                if (const float * embd = llama_get_embeddings_ith(slot.ctx_tgt, i)) {
+                    res->embedding.emplace_back(embd, embd + n_embd_out);
+                } else {
+                    SLT_ERR(slot, "missing embedding at batch index %d\n", i);
+                    res->embedding.emplace_back(n_embd_out, 0.0f);
+                }
             }
-
-            const float * embd = nullptr;
-            if (llama_pooling_type(slot.ctx_tgt) == LLAMA_POOLING_TYPE_NONE) {
-                embd = llama_get_embeddings_ith(slot.ctx_tgt, i);
+        } else {
+            res->embedding.emplace_back(n_embd_out, 0.0f);
+            if (const float * embd = llama_get_embeddings_seq(slot.ctx_tgt, slot.id)) {
+                common_embd_normalize(embd, res->embedding.back().data(), n_embd_out, slot.task->params.embd_normalize);
             } else {
-                embd = llama_get_embeddings_seq(slot.ctx_tgt, batch.seq_id[i][0]);
+                SLT_ERR(slot, "missing pooled embedding for sequence %d\n", slot.id);
             }
-
-            if (embd == nullptr) {
-                SLT_ERR(slot, "failed to get embeddings, token = %d, seq_id = %d\n", batch.token[i], batch.seq_id[i][0]);
-
-                res->embedding.push_back(std::vector<float>(n_embd_out, 0.0f));
-                continue;
-            }
-
-            // normalize only when there is pooling
-            if (llama_pooling_type(slot.ctx_tgt) != LLAMA_POOLING_TYPE_NONE) {
-                common_embd_normalize(embd, embd_res.data(), n_embd_out, slot.task->params.embd_normalize);
-                res->embedding.push_back(embd_res);
-                break;
-            }
-
-            res->embedding.emplace_back(embd, embd + n_embd_out);
         }
 
         SLT_DBG(slot, "%s", "sending embeddings\n");
@@ -1943,31 +1934,20 @@ private:
         queue_results.send(std::move(res));
     }
 
-    void send_rerank(const server_slot & slot, const llama_batch & batch) {
+    void send_rerank(const server_slot & slot, int tok_idx) {
         auto res = std::make_unique<server_task_result_rerank>();
         res->id       = slot.task->id;
         res->index    = slot.task->index;
         res->n_tokens = slot.task->n_tokens();
 
-        for (int i = 0; i < batch.n_tokens; ++i) {
-            if (!batch.logits[i] || batch.seq_id[i][0] != slot.id) {
-                continue;
-            }
-
-            const float * embd = llama_get_embeddings_seq(ctx_tgt, batch.seq_id[i][0]);
-            if (embd == NULL) {
-                embd = llama_get_embeddings_ith(ctx_tgt, i);
-            }
-
-            if (embd == NULL) {
-                SLT_ERR(slot, "failed to get embeddings, token = %d, seq_id = %d\n", batch.token[i], batch.seq_id[i][0]);
-
-                res->score = -1e6;
-                continue;
-            }
-
-            res->score = embd[0];
+        const float * embd = llama_get_embeddings_seq(ctx_tgt, slot.id);
+        if (!embd) {
+            embd = llama_get_embeddings_ith(ctx_tgt, tok_idx);
         }
+        if (!embd) {
+            SLT_ERR(slot, "missing rerank embedding for sequence %d\n", slot.id);
+        }
+        res->score = embd ? embd[0] : -1e6;
 
         SLT_DBG(slot, "sending rerank result, res.score = %f\n", res->score);
 
@@ -2401,11 +2381,12 @@ private:
 
         const llama_model * model = llama_get_model(ctx_tgt);
         const int32_t n_embd = llama_model_n_embd(model);
-        if (n_embd <= 0 || batch.embd == nullptr) {
+        if (n_embd <= 0 || llama_model_n_embd_inp(model) != n_embd || batch.embd == nullptr) {
             return 0;
         }
         const bool use_mrope = mtmd_decode_use_mrope(mctx);
         const int32_t n_pos = use_mrope ? 4 : 1;
+        const bool use_zyxt = use_mrope && llama_model_rope_is_zyxt(model);
 
         // 上限取 n_batch：保证整段能落在**一次** llama_decode 里 —— embedding 路径的位置是
         // section-major（步长 = 总 token 数），跨切片就没法按偏移切了。
@@ -2415,17 +2396,20 @@ private:
         // 不能让 batch.seq_id[i] 指向本函数的局部缓冲 —— 解码发生在本函数返回之后，
         // 那样就是悬空指针（踩过：seq_id 读到垃圾值 → "Invalid input batch"）。
 
+        const size_t start = slot.prompt.n_tokens();
         size_t n_added = 0;
         llama_pos pos = slot.prompt.tokens.pos_next();
 
-        while (slot.prompt.n_tokens() < slot.task->n_tokens() && n_added < cap) {
-            const size_t idx = slot.prompt.n_tokens();
+        while (start + n_added < input_tokens.size() && n_added < cap) {
+            const size_t idx = start + n_added;
             const llama_token cur = input_tokens[idx];
 
             if (cur == LLAMA_TOKEN_NULL) {
                 // ── 一个图像切片 ────────────────────────────────────────
                 const mtmd_input_chunk * chunk = input_tokens.find_chunk(idx).get();
-                if (chunk == nullptr) {
+                if (chunk == nullptr ||
+                    mtmd_input_chunk_get_type(chunk) != MTMD_INPUT_CHUNK_TYPE_IMAGE ||
+                    mtmd_decode_use_non_causal(mctx, chunk)) {
                     break;
                 }
                 const int32_t n_tok = (int32_t) mtmd_input_chunk_get_n_tokens(chunk);
@@ -2454,10 +2438,7 @@ private:
                     pos_z[n_added + i] = rel[(size_t) i].z;
                 }
                 n_added += (size_t) n_tok;
-                pos     += mtmd_input_chunk_get_n_pos(chunk);
-
-                slot.prompt.tokens.push_back(chunk);
-                slot.n_prompt_tokens_processed += (size_t) n_tok;
+                pos += mtmd_input_chunk_get_n_pos(chunk);
             } else {
                 // ── 一段文本 token（连续的就一起取 embedding）───────────
                 size_t run = 0;
@@ -2468,14 +2449,7 @@ private:
                     }
                     run++;
                 }
-                if (run == 0) {
-                    break;
-                }
-                std::vector<llama_token> ids(run);
-                for (size_t i = 0; i < run; ++i) {
-                    ids[i] = input_tokens[idx + i];
-                }
-                if (llama_model_token_embd(model, ids.data(), (int32_t) run,
+                if (llama_model_token_embd(model, &input_tokens[idx], (int32_t) run,
                                            batch.embd + n_added * (size_t) n_embd) != 0) {
                     SRV_ERR("%s", "media-embd-batch: llama_model_token_embd failed\n");
                     return 0;
@@ -2484,9 +2458,9 @@ private:
                     pos_t[n_added + i] = pos;
                     pos_y[n_added + i] = pos;
                     pos_x[n_added + i] = pos;
-                    pos_z[n_added + i] = n_pos > 1 ? 0 : pos; // 第 4 维与 token 路径一致，填 0
-                    slot.prompt.tokens.push_back(ids[i]);
-                    slot.n_prompt_tokens_processed++;
+                    // ZYXT permutes [t, y, x, z] -> [z, y, x, t] for embedding batches, so text
+                    // tokens must carry pos in slot z too; TYXZ keeps the 4th dim 0.
+                    pos_z[n_added + i] = (n_pos > 1 && !use_zyxt) ? 0 : pos;
                     pos++;
                 }
                 n_added += run;
@@ -2497,12 +2471,25 @@ private:
             return 0;
         }
 
+        // Commit only the complete input range after all encodes and lookups succeeded.
+        while ((size_t) slot.prompt.n_tokens() < start + n_added) {
+            const size_t idx = slot.prompt.n_tokens();
+            if (input_tokens[idx] == LLAMA_TOKEN_NULL) {
+                slot.prompt.tokens.push_back(input_tokens.find_chunk(idx).get());
+            } else {
+                slot.prompt.tokens.push_back(input_tokens[idx]);
+            }
+        }
+        slot.n_prompt_tokens_processed += n_added;
+
         // 位置必须 section-major 写回（见函数头注释）
         for (size_t i = 0; i < n_added; ++i) {
-            batch.pos[i]                = pos_t[i];
-            batch.pos[i + n_added]      = n_pos > 1 ? pos_y[i] : pos_t[i];
-            batch.pos[i + 2 * n_added]  = n_pos > 1 ? pos_x[i] : pos_t[i];
-            batch.pos[i + 3 * n_added]  = n_pos > 1 ? pos_z[i] : pos_t[i];
+            batch.pos[i] = pos_t[i];
+            if (n_pos > 1) {
+                batch.pos[i + n_added]     = pos_y[i];
+                batch.pos[i + 2 * n_added] = pos_x[i];
+                batch.pos[i + 3 * n_added] = pos_z[i];
+            }
         }
         for (size_t i = 0; i < n_added; ++i) {
             batch.n_seq_id[i]  = 1;
@@ -2748,6 +2735,119 @@ private:
 
         float  alora_scale       = -1.0f;
         size_t alora_disabled_id = 0;
+        bool   any_mtmd_processed = false;
+
+        auto accept_special_token = [&](server_slot & slot, llama_token token) {
+            return params_base.special ||
+                slot.task->params.sampling.preserved_tokens.find(token) != slot.task->params.sampling.preserved_tokens.end();
+        };
+
+        auto activate_children = [&](server_slot & parent) {
+            std::vector<server_slot *> children;
+            if (parent.task->is_parent()) {
+                for (auto & other : slots) {
+                    if (other.state == SLOT_STATE_WAIT_OTHER && parent.task->id == other.task->id_parent) {
+                        SLT_INF(parent, " - copying state to child %d\n", other.id);
+                        parent.copy_state_to(other);
+                        other.state = SLOT_STATE_DONE_PROMPT;
+                        children.push_back(&other);
+                    }
+                }
+            }
+            return children;
+        };
+
+        auto fail_slot_with_children = [&](server_slot & slot, const std::string & err, error_type type = ERROR_TYPE_SERVER) {
+            const int parent_id = (slot.task && slot.task->is_parent()) ? slot.task->id : -1;
+            send_error(slot, err, type);
+            slot.release();
+            slot.prompt_clear(false);
+            if (parent_id >= 0) {
+                for (auto & other : slots) {
+                    if (other.state == SLOT_STATE_WAIT_OTHER && other.task && other.task->id_parent == parent_id) {
+                        send_error(other, err, type);
+                        other.release();
+                    }
+                }
+            }
+        };
+
+        // Direct media decode owns the latest output (-1) until the next llama_decode.
+        auto consume_output = [&](server_slot & slot, int tok_idx, const llama_batch * view, size_t media_tokens = 0) {
+            if (slot.state == SLOT_STATE_DONE_PROMPT) {
+                const bool embedding = slot.task->type == SERVER_TASK_TYPE_EMBEDDING;
+                if (embedding || slot.task->type == SERVER_TASK_TYPE_RERANK) {
+                    const auto pooling = llama_pooling_type(slot.ctx_tgt);
+                    // Each decode replaces embd_seq. Only LAST can span multiple calls.
+                    const bool single_decode = media_tokens == (size_t) slot.task->n_tokens() && media_tokens <= (size_t) n_batch;
+                    if (!view && embedding && pooling == LLAMA_POOLING_TYPE_NONE) {
+                        send_error(slot, "Per-token embeddings (pooling=none) are not supported for prompts ending in media", ERROR_TYPE_NOT_SUPPORTED);
+                    } else if (!view && pooling != LLAMA_POOLING_TYPE_LAST && !single_decode) {
+                        send_error(slot, embedding
+                            ? "Multi-chunk pooled embeddings (mean/cls/rank) are not supported for prompts ending in media"
+                            : "Multi-chunk pooled reranking is not supported for prompts ending in media", ERROR_TYPE_NOT_SUPPORTED);
+                    } else if (embedding) {
+                        send_embedding(slot, view);
+                    } else {
+                        send_rerank(slot, tok_idx);
+                    }
+                    slot.release();
+                    slot.i_batch = -1;
+                    return;
+                }
+
+                GGML_ASSERT(slot.task->need_sampling());
+                slot.state = SLOT_STATE_GENERATING;
+                if (slot.can_speculate()) {
+                    common_speculative_begin(spec.get(), slot.id, slot.prompt.tokens.get_text_tokens());
+                }
+            } else if (slot.state != SLOT_STATE_GENERATING) {
+                return;
+            }
+            if (slot.can_speculate() && !slot.spec_draft.empty()) {
+                return; // sampled by speculative decoding
+            }
+
+            llama_token id = common_sampler_sample(slot.smpl.get(), slot.ctx_tgt, tok_idx);
+
+            slot.i_batch = -1;
+
+            common_sampler_accept(slot.smpl.get(), id, true);
+
+            // here we have synchronized the llama_context (due to the sampling above), so we can do time measurement
+            const int64_t t_current = ggml_time_us();
+
+            slot.n_decoded += 1;
+
+            if (slot.n_decoded == 1) {
+                slot.t_start_generation = t_current;
+                slot.t_prompt_processing = (slot.t_start_generation - slot.t_start_process_prompt) / 1e3;
+                metrics.on_prompt_eval(slot);
+            }
+
+            slot.t_token_generation = std::max<int64_t>(1, t_current - slot.t_start_generation) / 1e3;
+
+            completion_token_output result;
+            result.tok          = id;
+            result.text_to_send = common_token_to_piece(slot.ctx_tgt, result.tok, accept_special_token(slot, result.tok));
+            result.prob         = 1.0f; // TODO: set it here instead of doing inside populate_token_probs
+
+            if (slot.task->params.sampling.n_probs > 0) {
+                populate_token_probs(slot, result, slot.task->params.post_sampling_probs, params_base.special, tok_idx);
+            }
+
+            if (!process_token(result, slot)) {
+                // release slot because of stop condition
+                slot.print_timings();
+                send_final_response(slot);
+                metrics.on_prediction(slot);
+                slot.release();
+
+                return;
+            }
+
+            slot.print_timings_tg();
+        };
 
         // next, batch any pending prompts without exceeding n_batch
         if (params_base.cont_batching || batch.n_tokens == 0) {
@@ -3037,6 +3137,10 @@ private:
                         if (n_past == slot.task->n_tokens() && n_past > 0) {
                             SLT_WRN(slot, "need to evaluate at least 1 token for each active slot (n_past = %d, task.n_tokens() = %d)\n", n_past, slot.task->n_tokens());
                             n_past--;
+                            if (slot.prompt.tokens.has_mtmd && slot.prompt.tokens[n_past] == LLAMA_TOKEN_NULL) {
+                                // Step back to the start of the trailing media chunk so keep_first() does not split it.
+                                n_past = (int) slot.prompt.tokens.find_chunk_start((size_t) n_past);
+                            }
                             SLT_WRN(slot, "n_past was set to %d\n", n_past);
                         }
 
@@ -3068,8 +3172,20 @@ private:
 
                     SLT_TRC(slot, "cached n_tokens = %d, memory_seq_rm [%d, end)\n", slot.prompt.n_tokens(), p0);
 
-                    common_context_seq_rm(ctx_tgt, slot.id, p0, -1);
-                    if (ctx_dft) {
+                    if (!llama_memory_seq_rm(llama_get_memory(ctx_tgt), slot.id, p0, -1)) {
+                        if (p0 > 0 && slot.n_prompt_tokens_processed == 0) {
+                            SLT_WRN(slot, "partial memory_seq_rm [%d, end) refused; resetting cached prompt\n", p0);
+                            slot.prompt.tokens.clear();
+                            slot.prompt.checkpoints.clear();
+                            slot.n_prompt_tokens_cache = 0;
+                            common_context_seq_rm(ctx_tgt, slot.id, -1, -1);
+                            if (ctx_dft) {
+                                common_context_seq_rm(ctx_dft.get(), slot.id, -1, -1);
+                            }
+                        } else {
+                            common_context_seq_rm(ctx_tgt, slot.id, p0, -1);
+                        }
+                    } else if (ctx_dft) {
                         common_context_seq_rm(ctx_dft.get(), slot.id, p0, -1);
                     }
 
@@ -3106,44 +3222,69 @@ private:
                     const bool n_before_user_known = n_before_user > 0;
 
                     bool has_mtmd = false;
+                    size_t last_mtmd_chunk_n_tokens = 0;
 
                     // [路线 A] 图文混合时把整段拼成一个 embedding 批次，一次 decode。
                     // 返回 >0 表示已接管，跳过下面的「逐 chunk 解码」与「逐 token 入批」两个循环。
-                    if (prefill_media_embd_batch(slot, input_tokens, n_batch) > 0) {
+                    // Skip when an aLoRA invocation boundary is pending so pre-invocation and invocation tokens are never merged.
+                    if (alora_scale <= 0.0f && prefill_media_embd_batch(slot, input_tokens, n_batch) > 0) {
                         has_mtmd = true;
                     } else {
 
                     // check if we should process the image
                     while (slot.prompt.n_tokens() < slot.task->n_tokens() && input_tokens[slot.prompt.n_tokens()] == LLAMA_TOKEN_NULL) {
+                        common_set_adapter_lora(ctx_tgt, slot.lora);
+                        llama_set_embeddings(ctx_tgt, slot.need_embd());
+
                         // process the image
+                        const auto & chunk = input_tokens.find_chunk(slot.prompt.n_tokens());
+                        const bool chunk_is_last = slot.prompt.n_tokens() + mtmd_input_chunk_get_n_tokens(chunk.get()) == (size_t) slot.task->n_tokens();
+                        const bool chunk_logits_last = chunk_is_last || slot.need_embd();
+                        if (chunk_is_last) {
+                            slot.init_sampler();
+                        }
                         size_t n_tokens_out = 0;
-                        int32_t res = input_tokens.process_chunk(ctx_tgt, mctx, slot.prompt.n_tokens(), slot.prompt.tokens.pos_next(), slot.id, n_tokens_out);
+                        int32_t res = input_tokens.process_chunk(ctx_tgt, mctx, slot.prompt.n_tokens(), slot.prompt.tokens.pos_next(), slot.id, n_tokens_out, chunk_logits_last);
                         if (res != 0) {
                             SLT_ERR(slot, "failed to process image, res = %d\n", res);
-                            send_error(slot, "failed to process image", ERROR_TYPE_SERVER);
-                            slot.release();
-                            continue;
+                            if (alora_scale > 0.0f) {
+                                slot.lora[alora_disabled_id].scale = alora_scale;
+                                alora_scale = -1.0f;
+                            }
+                            fail_slot_with_children(slot, "failed to process image", ERROR_TYPE_SERVER);
+                            break;
                         }
 
                         if (ctx_dft) {
                             // TODO: in the future, figure out how to infuse target embeddings to the images
                             //       for now, we skip this for simplicity
                             //       maybe we simply need to call `common_speculative_process()` on the mtmd batches in the `process_chunk` above?
-                            res = input_tokens.process_chunk(ctx_dft.get(), mctx, slot.prompt.n_tokens(), slot.prompt.tokens.pos_next(), slot.id, n_tokens_out);
+                            res = input_tokens.process_chunk(ctx_dft.get(), mctx, slot.prompt.n_tokens(), slot.prompt.tokens.pos_next(), slot.id, n_tokens_out, chunk_is_last);
                             if (res != 0) {
                                 GGML_ABORT("failed to process multi-modal data on draft context\n");
                             }
                         }
 
                         slot.n_prompt_tokens_processed += n_tokens_out;
+                        last_mtmd_chunk_n_tokens = n_tokens_out;
 
                         // add the image chunk to cache
-                        {
-                            const auto & chunk = input_tokens.find_chunk(slot.prompt.n_tokens());
-                            slot.prompt.tokens.push_back(chunk.get()); // copy
-                        }
+                        slot.prompt.tokens.push_back(chunk.get()); // copy
 
                         has_mtmd = true;
+
+                        // If this media chunk crossed or reached the aLoRA invocation boundary,
+                        // restore the adapter scale immediately so subsequent invocation tokens use it.
+                        if (alora_scale > 0.0f && slot.prompt.n_tokens() >= slot.alora_invocation_start - 1) {
+                            SRV_DBG("re-enabling alora after media chunk with scale %f (n_tokens = %d, alora_invocation_start = %d)\n",
+                                    alora_scale, slot.prompt.n_tokens(), slot.alora_invocation_start);
+                            slot.lora[alora_disabled_id].scale = alora_scale;
+                            alora_scale = -1.0f;
+                        }
+                    }
+
+                    if (!slot.is_processing()) {
+                        continue;
                     }
 
                     // add prompt tokens for processing in the current batch
@@ -3157,7 +3298,7 @@ private:
                         // if this is an alora request with pre-invocation
                         // tokens that are not cached, we need to stop filling
                         // this batch at those pre-invocation tokens.
-                        if (alora_scale > 0 && slot.prompt.n_tokens() == slot.alora_invocation_start - 1) {
+                        if (alora_scale > 0 && slot.prompt.n_tokens() >= slot.alora_invocation_start - 1) {
                             SLT_DBG(slot, "stop prompt batch filling at (n_tokens = %d, alora_invocation_start = %d)\n", slot.prompt.n_tokens(), slot.alora_invocation_start);
                             break;
                         }
@@ -3204,6 +3345,8 @@ private:
                     }
                     } // 路线 A 未接管时的原路径
 
+                    any_mtmd_processed |= has_mtmd;
+
                     // the number of tokens added to the batch for the current slot
                     const auto n_tokens_cur = batch.n_tokens - n_tokens_prev;
 
@@ -3212,16 +3355,39 @@ private:
                     // entire prompt has been processed
                     if (slot.prompt.n_tokens() == slot.task->n_tokens()) {
                         slot.state = SLOT_STATE_DONE_PROMPT;
-
-                        GGML_ASSERT(batch.n_tokens > 0);
-
-                        // extract the logits only for the last token
-                        batch.logits[batch.n_tokens - 1] = true;
-
                         slot.n_decoded = 0;
-                        slot.i_batch   = batch.n_tokens - 1;
 
-                        slot.init_sampler();
+                        if (n_tokens_cur > 0) {
+                            GGML_ASSERT(batch.n_tokens > 0);
+
+                            // extract the logits only for the last token
+                            batch.logits[batch.n_tokens - 1] = true;
+
+                            slot.i_batch = batch.n_tokens - 1;
+
+                            slot.init_sampler();
+                        } else {
+                            // The prompt ended with a media chunk decoded directly by process_chunk()
+                            // with logits_last = true, so its outputs are already in ctx_tgt at index -1.
+                            GGML_ASSERT(has_mtmd && last_mtmd_chunk_n_tokens > 0);
+                            slot.i_batch = -1;
+                            if (alora_scale > 0.0f) {
+                                slot.lora[alora_disabled_id].scale = alora_scale;
+                                alora_scale = -1.0f;
+                            }
+                            auto children = activate_children(slot);
+                            auto finish = [&](server_slot & s) {
+                                if (s.task->params.stream && s.task->params.return_progress) {
+                                    send_partial_response(s, {}, true);
+                                }
+                                consume_output(s, -1, nullptr, last_mtmd_chunk_n_tokens);
+                            };
+                            finish(slot);
+                            for (auto * child : children) {
+                                finish(*child);
+                            }
+                            continue;
+                        }
                     } else {
                         // skip ordinary mid-prompt checkpoints
                         if (!n_before_user_known && !near_prompt_end) {
@@ -3279,18 +3445,14 @@ private:
                     slot_batched = &slot;
                 }
 
-                if (batch.n_tokens >= n_batch) {
+                // Embedding batches own the whole submission: do not mix token-mode slots into batch_is_embd.
+                if (batch.n_tokens >= n_batch || batch_is_embd) {
                     break;
                 }
             }
         }
 
         SRV_DBG("decoding batch, n_tokens = %d\n", batch.n_tokens);
-
-        auto accept_special_token = [&](server_slot & slot, llama_token token) {
-            return params_base.special ||
-                slot.task->params.sampling.preserved_tokens.find(token) != slot.task->params.sampling.preserved_tokens.end();
-        };
 
         if (slot_batched) {
             // apply lora, only need to do it once per batch
@@ -3307,10 +3469,14 @@ private:
         }
 
         if (batch.n_tokens == 0) {
-            SRV_WRN("%s", "no tokens to decode\n");
+            if (any_mtmd_processed) {
+                n_empty_consecutive = 0;
+            } else {
+                SRV_WRN("%s", "no tokens to decode\n");
 
-            if (++n_empty_consecutive > 3) {
-                GGML_ABORT("fatal error - please provide logs and repro in %s\n", "https://github.com/ggml-org/llama.cpp/pull/20277");
+                if (++n_empty_consecutive > 3) {
+                    GGML_ABORT("fatal error - please provide logs and repro in %s\n", "https://github.com/ggml-org/llama.cpp/pull/20277");
+                }
             }
         } else {
             n_empty_consecutive = 0;
@@ -3361,7 +3527,9 @@ private:
                         err = "Compute error.";
                     }
 
-                    // TODO: handle ret == 2 (abort) when we start aborting
+                    if (ret == 2) {
+                        err = "Decode aborted.";
+                    }
 
                     if (!err.empty()) {
                         SRV_ERR("%s i = %d, n_batch = %d, ret = %d\n", err.c_str(), i, n_batch, ret);
@@ -3383,6 +3551,13 @@ private:
 
                 // retry with half the batch size to try to find a free slot in the KV cache
                 if (!try_clear_idle_slots()) {
+                    if (batch_is_embd) {
+                        SRV_ERR("Context size has been exceeded for embedding batch, n_tokens = %d, ret = %d\n", batch.n_tokens, ret);
+                        if (slot_batched && slot_batched->is_processing()) {
+                            fail_slot_with_children(*slot_batched, "Context size has been exceeded.");
+                        }
+                        break;
+                    }
                     n_batch /= 2;
                 }
 
@@ -3452,23 +3627,7 @@ private:
             // handle `n_cmpl > 1` tasks - when the main prompt is processed, activate all child tasks too
             for (auto & slot : slots) {
                 if (slot.state == SLOT_STATE_DONE_PROMPT && slot.task->is_parent()) {
-                    std::vector<server_slot *> children;
-                    for (auto & other : slots) {
-                        if (other.state == SLOT_STATE_WAIT_OTHER && slot.task->id == other.task->id_parent) {
-                            children.push_back(&other);
-                        }
-                    }
-
-                    // all children slots should already launched by launch_slots_with_parent_task()
-                    // copy state to the child slots
-                    for (auto & child : children) {
-                        SLT_INF(slot, " - copying state to child %d\n", child->id);
-
-                        GGML_ASSERT(child->state == SLOT_STATE_WAIT_OTHER);
-
-                        slot.copy_state_to(*child);
-                        child->state = SLOT_STATE_DONE_PROMPT;
-                    }
+                    activate_children(slot);
                 }
             }
 
@@ -3484,79 +3643,7 @@ private:
                     continue; // continue loop of slots
                 }
 
-                if (slot.state == SLOT_STATE_DONE_PROMPT) {
-                    if (slot.task->type == SERVER_TASK_TYPE_EMBEDDING) {
-                        // prompt evaluated for embedding
-                        send_embedding(slot, batch_view);
-                        slot.release();
-                        slot.i_batch = -1;
-                        continue; // continue loop of slots
-                    }
-
-                    if (slot.task->type == SERVER_TASK_TYPE_RERANK) {
-                        send_rerank(slot, batch_view);
-                        slot.release();
-                        slot.i_batch = -1;
-                        continue; // continue loop of slots
-                    }
-
-                    GGML_ASSERT(slot.task->need_sampling());
-
-                    // prompt evaluated for next-token prediction
-                    slot.state = SLOT_STATE_GENERATING;
-
-                    if (slot.can_speculate()) {
-                        common_speculative_begin(spec.get(), slot.id, slot.prompt.tokens.get_text_tokens());
-                    }
-                } else if (slot.state != SLOT_STATE_GENERATING) {
-                    continue; // continue loop of slots
-                }
-
-                if (slot.can_speculate() && !slot.spec_draft.empty()) {
-                    continue; // sample using speculative decoding
-                }
-
-                const int tok_idx = slot.i_batch - i;
-
-                llama_token id = common_sampler_sample(slot.smpl.get(), slot.ctx_tgt, tok_idx);
-
-                slot.i_batch = -1;
-
-                common_sampler_accept(slot.smpl.get(), id, true);
-
-                // here we have synchronized the llama_context (due to the sampling above), so we can do time measurement
-                const int64_t t_current = ggml_time_us();
-
-                slot.n_decoded += 1;
-
-                if (slot.n_decoded == 1) {
-                    slot.t_start_generation = t_current;
-                    slot.t_prompt_processing = (slot.t_start_generation - slot.t_start_process_prompt) / 1e3;
-                    metrics.on_prompt_eval(slot);
-                }
-
-                slot.t_token_generation = std::max<int64_t>(1, t_current - slot.t_start_generation) / 1e3;
-
-                completion_token_output result;
-                result.tok          = id;
-                result.text_to_send = common_token_to_piece(slot.ctx_tgt, result.tok, accept_special_token(slot, result.tok));
-                result.prob         = 1.0f; // TODO: set it here instead of doing inside populate_token_probs
-
-                if (slot.task->params.sampling.n_probs > 0) {
-                    populate_token_probs(slot, result, slot.task->params.post_sampling_probs, params_base.special, tok_idx);
-                }
-
-                if (!process_token(result, slot)) {
-                    // release slot because of stop condition
-                    slot.print_timings();
-                    send_final_response(slot);
-                    metrics.on_prediction(slot);
-                    slot.release();
-
-                    continue;
-                }
-
-                slot.print_timings_tg();
+                consume_output(slot, slot.i_batch - i, &batch_view);
             }
 
             // speculative decoding - main model sample and accept

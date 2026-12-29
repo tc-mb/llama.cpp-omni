@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <stdexcept>
@@ -85,6 +86,52 @@ ggml_tensor * conv(ggml_context * ctx, ggml_tensor * x, ggml_tensor * w, ggml_te
 
 } // namespace
 
+// Read-only part of causal_hift.gguf: weight tensors (on the loading backend),
+// STFT/ISTFT constants, harmonics and activation parameters. Loaded once and
+// borrowed through shared_ptr by multiple CausalHiFTModel instances, each of
+// which creates its own compute backend; backends on the same device can read
+// these buffers directly.
+struct CausalHiFTWeights {
+    std::string path;
+    ggml_backend_t backend = nullptr;
+    hg2_gguf_model_loader weights;
+    ggml_context * dsp_ctx = nullptr;
+    ggml_backend_buffer_t dsp_buffer = nullptr;
+    hg2_stft16_params dsp;
+    ggml_tensor * harmonics = nullptr;
+    float sine_amp = 0.1f;
+    float noise_std = 0.003f;
+    float voiced_threshold = 10.0f;
+    float slope = 0.1f;
+    float audio_limit = 0.99f;
+
+    ~CausalHiFTWeights() {
+        if (dsp_buffer) {
+            ggml_backend_buffer_free(dsp_buffer);
+        }
+        if (dsp_ctx) {
+            ggml_free(dsp_ctx);
+        }
+        weights.hg_gguf_model_loader_reset();
+        if (backend) {
+            ggml_backend_free(backend);
+        }
+    }
+};
+
+namespace {
+
+// cpu, auto, gpu[:N] or a named backend; returns nullptr on failure.
+ggml_backend_t causal_hift_init_backend(const std::string & device, int threads) {
+    ggml_backend_t backend = omni_init_t2w_backend(device);
+    if (backend && ggml_backend_is_cpu(backend)) {
+        ggml_backend_cpu_set_n_threads(backend, std::max(1, threads));
+    }
+    return backend;
+}
+
+} // namespace
+
 struct CausalHiFTModel::Impl {
     struct Graph {
         ggml_context * ctx = nullptr;
@@ -106,10 +153,11 @@ struct CausalHiFTModel::Impl {
             }
         }
     };
+    // Shared read-only weights; this object only owns the compute backend and
+    // graphs. The fields below are constants copied from w (DSP tensor pointers,
+    // activation parameters) read directly when building graphs.
+    std::shared_ptr<CausalHiFTWeights> w;
     ggml_backend_t backend = nullptr;
-    hg2_gguf_model_loader weights;
-    ggml_context * dsp_ctx = nullptr;
-    ggml_backend_buffer_t dsp_buffer = nullptr;
     hg2_stft16_params dsp;
     ggml_tensor * harmonics = nullptr;
     float sine_amp = 0.1f;
@@ -125,19 +173,13 @@ struct CausalHiFTModel::Impl {
             ggml_backend_synchronize(backend);
         }
         steady.reset();
-        if (dsp_buffer) {
-            ggml_backend_buffer_free(dsp_buffer);
-        }
-        if (dsp_ctx) {
-            ggml_free(dsp_ctx);
-        }
-        weights.hg_gguf_model_loader_reset();
         if (backend) {
             ggml_backend_free(backend);
         }
+        w.reset();
     }
     ggml_tensor * tensor(const std::string & name, ggml_type type = GGML_TYPE_F32) {
-        auto * value = weights.hg_gguf_model_loader_get_tensor(name);
+        auto * value = w->weights.hg_gguf_model_loader_get_tensor(name);
         if (!value || value->type != type) {
             throw std::runtime_error("Missing or invalid causal HiFT tensor: " + name);
         }
@@ -228,12 +270,16 @@ struct CausalHiFTModel::Impl {
         result->graph = ggml_new_graph_custom(result->ctx, 8192, false);
         return result;
     }
-    bool allocate_graph(Graph & graph) {
+    // shared 非空时图放进调用方的 gallocr（Graph 不拥有它），否则图自带一个。
+    bool allocate_graph(Graph & graph, ggml_gallocr_t shared = nullptr) {
         for (int i = 0; i < ggml_graph_n_nodes(graph.graph); ++i) {
             auto * node = ggml_graph_node(graph.graph, i);
             if (node->op == GGML_OP_MUL_MAT) {
                 ggml_mul_mat_set_prec(node, GGML_PREC_F32);
             }
+        }
+        if (shared) {
+            return ggml_gallocr_alloc_graph(shared, graph.graph);
         }
         graph.alloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
         return graph.alloc && ggml_gallocr_alloc_graph(graph.alloc, graph.graph);
@@ -433,24 +479,42 @@ struct CausalHiFTModel::Impl {
 CausalHiFTModel::CausalHiFTModel() = default;
 CausalHiFTModel::~CausalHiFTModel() = default;
 
-bool CausalHiFTModel::load(const std::string & path, const std::string & device, int threads) {
-    impl_.reset();
-    auto model = std::make_unique<Impl>();
-    model->backend = omni_init_t2w_backend(device);
-    if (model->backend && ggml_backend_is_cpu(model->backend)) {
-        ggml_backend_cpu_set_n_threads(model->backend, std::max(1, threads));
+// The istft overlap-add is a conv_transpose_1d whose stock CUDA kernel tests
+// every input frame for every output sample (~1 ms per call, about a third of
+// the vocoder's GPU time). The ranged kernel adds the same terms in the same
+// order, so the PCM is bit-identical. Per backend, so only these (O5) vocoder
+// backends use it; OMNI_O5_T2W_RANGED_CONV=0 keeps the stock kernel.
+static void enable_ranged_conv_transpose(ggml_backend_t backend) {
+    const char * env = std::getenv("OMNI_O5_T2W_RANGED_CONV");
+    if (env != nullptr && std::atoi(env) == 0) {
+        return;
     }
-    if (!model->backend || !omni_use_independent_metal_queue(model->backend) ||
-        !model->weights.hg_gguf_model_loader_load_from_file(path, model->backend)) {
-        return false;
+    ggml_backend_dev_t dev = ggml_backend_get_device(backend);
+    ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+    using setter_t = void (*)(ggml_backend_t, bool);
+    auto setter = reg ? (setter_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_set_conv_transpose_1d_ranged")
+                      : nullptr;
+    if (setter && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU) {
+        setter(backend, true);
+    }
+}
+
+std::shared_ptr<CausalHiFTWeights> causal_hift_weights_load(const std::string & path, const std::string & device,
+                                                            int threads) {
+    auto w = std::make_shared<CausalHiFTWeights>();
+    w->path = path;
+    w->backend = causal_hift_init_backend(device, threads);
+    if (!w->backend || !omni_use_independent_metal_queue(w->backend) ||
+        !w->weights.hg_gguf_model_loader_load_from_file(path, w->backend)) {
+        return nullptr;
     }
     try {
-        auto * metadata = model->weights.ctx_gguf;
-        const std::pair<const char *, float *> activations[] = {{"nsf_alpha", &model->sine_amp},
-                                                                {"nsf_sigma", &model->noise_std},
-                                                                {"nsf_voiced_threshold", &model->voiced_threshold},
-                                                                {"lrelu_slope", &model->slope},
-                                                                {"audio_limit", &model->audio_limit}};
+        auto * metadata = w->weights.ctx_gguf;
+        const std::pair<const char *, float *> activations[] = {{"nsf_alpha", &w->sine_amp},
+                                                                {"nsf_sigma", &w->noise_std},
+                                                                {"nsf_voiced_threshold", &w->voiced_threshold},
+                                                                {"lrelu_slope", &w->slope},
+                                                                {"audio_limit", &w->audio_limit}};
         for (auto entry : activations) {
             auto key = gguf_find_key(metadata, ("causal_hift." + std::string(entry.first)).c_str());
             if (key < 0 || gguf_get_kv_type(metadata, key) != GGUF_TYPE_FLOAT32) {
@@ -458,45 +522,88 @@ bool CausalHiFTModel::load(const std::string & path, const std::string & device,
             }
             *entry.second = gguf_get_val_f32(metadata, key);
         }
+        auto tensor = [&](const std::string & name) {
+            auto * value = w->weights.hg_gguf_model_loader_get_tensor(name);
+            if (!value || value->type != GGML_TYPE_F32) {
+                throw std::runtime_error("Missing or invalid causal HiFT tensor: " + name);
+            }
+            return value;
+        };
         for (int i = 0; i < 5; ++i) {
             auto prefix = "f0_predictor.condnet." + std::to_string(i * 2);
-            auto * w = model->tensor(prefix + ".weight");
-            auto * b = model->tensor(prefix + ".bias");
-            if (w->ne[0] != (i == 0 ? 4 : 3) || w->ne[1] != (i == 0 ? 80 : 512) || w->ne[2] != 512 ||
+            auto * wt = tensor(prefix + ".weight");
+            auto * b = tensor(prefix + ".bias");
+            if (wt->ne[0] != (i == 0 ? 4 : 3) || wt->ne[1] != (i == 0 ? 80 : 512) || wt->ne[2] != 512 ||
                 ggml_nelements(b) != 512) {
                 throw std::runtime_error("Invalid F0 dimensions");
             }
         }
-        if (ggml_nelements(model->tensor("f0_predictor.classifier.weight")) != 512 ||
-            ggml_nelements(model->tensor("f0_predictor.classifier.bias")) != 1) {
+        if (ggml_nelements(tensor("f0_predictor.classifier.weight")) != 512 ||
+            ggml_nelements(tensor("f0_predictor.classifier.bias")) != 1) {
             throw std::runtime_error("Invalid F0 classifier");
         }
-        auto * w = model->tensor("m_source.l_linear.weight");
-        auto * b = model->tensor("m_source.l_linear.bias");
-        if (ggml_nelements(w) != 9 || ggml_nelements(b) != 1) {
+        if (ggml_nelements(tensor("m_source.l_linear.weight")) != 9 ||
+            ggml_nelements(tensor("m_source.l_linear.bias")) != 1) {
             throw std::runtime_error("Invalid source linear");
         }
-        model->dsp_ctx = ggml_init({64 * 1024, nullptr, true});
-        if (!model->dsp_ctx || !model->dsp.hg_stft16_params_init(model->dsp_ctx)) {
-            return false;
+        // DSP constants live outside graph scratch memory and survive replay.
+        w->dsp_ctx = ggml_init({64 * 1024, nullptr, true});
+        if (!w->dsp_ctx || !w->dsp.hg_stft16_params_init(w->dsp_ctx)) {
+            return nullptr;
         }
-        model->harmonics = ggml_new_tensor_2d(model->dsp_ctx, GGML_TYPE_F32, 1, 9);
-        model->dsp_buffer = ggml_backend_alloc_ctx_tensors(model->dsp_ctx, model->backend);
-        if (!model->dsp_buffer) {
-            return false;
+        w->harmonics = ggml_new_tensor_2d(w->dsp_ctx, GGML_TYPE_F32, 1, 9);
+        w->dsp_buffer = ggml_backend_alloc_ctx_tensors(w->dsp_ctx, w->backend);
+        if (!w->dsp_buffer) {
+            return nullptr;
         }
-        ggml_backend_buffer_set_usage(model->dsp_buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-        model->dsp.hg_stft16_params_upload_consts(model->backend);
+        ggml_backend_buffer_set_usage(w->dsp_buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        w->dsp.hg_stft16_params_upload_consts(w->backend);
         const float harmonics[] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
-        ggml_backend_tensor_set(model->harmonics, harmonics, 0, sizeof(harmonics));
+        ggml_backend_tensor_set(w->harmonics, harmonics, 0, sizeof(harmonics));
+    } catch (const std::exception & error) {
+        std::fprintf(stderr, "CausalHiFT: %s\n", error.what());
+        return nullptr;
+    }
+    return w;
+}
+
+bool CausalHiFTModel::load(const std::string & path, const std::string & device, int threads) {
+    impl_.reset();
+    auto weights = causal_hift_weights_load(path, device, threads);
+    return weights && init_from_weights(std::move(weights), device, threads);
+}
+
+bool CausalHiFTModel::init_from_weights(std::shared_ptr<CausalHiFTWeights> weights, const std::string & device,
+                                        int threads) {
+    impl_.reset();
+    if (!weights) {
+        return false;
+    }
+    auto model = std::make_unique<Impl>();
+    model->w = std::move(weights);
+    model->backend = causal_hift_init_backend(device, threads);
+    if (!model->backend || !omni_use_independent_metal_queue(model->backend)) {
+        return false;
+    }
+    enable_ranged_conv_transpose(model->backend);
+    model->dsp = model->w->dsp;
+    model->harmonics = model->w->harmonics;
+    model->sine_amp = model->w->sine_amp;
+    model->noise_std = model->w->noise_std;
+    model->voiced_threshold = model->w->voiced_threshold;
+    model->slope = model->w->slope;
+    model->audio_limit = model->w->audio_limit;
+    try {
+        // Build once at load time so missing decoder tensors fail before streaming.
         model->load_decoder_history();
         // Invalid/missing device requests already failed above. If the chosen
         // accelerator is valid but lacks vocoder ops, fall back to CPU vocoder.
         if (!ggml_backend_is_cpu(model->backend) && !model->supports_streaming()) {
+            const std::string weights_path = model->w->path;
             std::fprintf(stderr, "CausalHiFT: device %s lacks required vocoder ops; falling back to CPU vocoder\n",
                          ggml_backend_name(model->backend));
             model.reset();
-            return load(path, "cpu", threads);
+            return load(weights_path, "cpu", threads);
         }
         if (!model->build(52, false)) {
             return false;
@@ -633,6 +740,9 @@ struct BoundedVocoderRunner::DeviceState {
     ggml_tensor * phase = nullptr;
     int64_t mel_frames = 0;
     int64_t source_frames = 0;
+    // steady 图和临时图共用的计算 buffer（只增不减），临时图不再每次分配、释放显存。
+    // buffer 变大时 steady 图的地址失效，要重建。
+    ggml_gallocr_t galloc = nullptr;
     std::unique_ptr<CausalHiFTModel::Impl::Graph> steady;
 
     explicit DeviceState(ggml_backend_t backend) {
@@ -651,6 +761,9 @@ struct BoundedVocoderRunner::DeviceState {
     }
     ~DeviceState() {
         steady.reset();
+        if (galloc) {
+            ggml_gallocr_free(galloc);
+        }
         if (buffer) {
             ggml_backend_buffer_free(buffer);
         }
@@ -828,8 +941,22 @@ bool BoundedVocoderRunner::process(const std::vector<float> & fresh, bool final,
             auto * head = ggml_view_1d(ctx, d.source, samples, 0);
             ggml_build_forward_expand(next->graph, ggml_cpy(ctx, tail, head));
         }
-        if (!model.allocate_graph(*next)) {
+        if (!d.galloc) {
+            d.galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(model.backend));
+            if (!d.galloc) {
+                return false;
+            }
+        }
+        const size_t buffer_before = ggml_gallocr_get_buffer_size(d.galloc, 0);
+        if (!model.allocate_graph(*next, d.galloc)) {
+            d.steady.reset();
             return false;
+        }
+        const size_t buffer_after = ggml_gallocr_get_buffer_size(d.galloc, 0);
+        if (buffer_after != buffer_before) {
+            d.steady.reset();
+            std::fprintf(stderr, "BoundedVocoderRunner: graph buffer grew %.2f -> %.2f MiB\n",
+                         buffer_before / (1024.0 * 1024.0), buffer_after / (1024.0 * 1024.0));
         }
         if (steady) {
             d.steady = std::move(next);
