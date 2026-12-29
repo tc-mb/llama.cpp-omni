@@ -1509,6 +1509,28 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
         return send_state->send(ev);
     };
 
+    // Only the handler releases the session slot, after its workers have stopped.
+    bool activated = false;
+    auto release_session = [&](const std::string & id) {
+        if (!activated) {
+            session_mgr.close(id);
+            return;
+        }
+        std::lock_guard<std::mutex> lock(octx_mutex);
+        OmniSession * session = session_mgr.get(id);
+        if (session && session->octx) {
+            omni_abort_audio(session->octx);
+            {
+                std::lock_guard<std::mutex> lk(session->octx->text_mtx);
+                session->octx->text_queue.clear();
+                session->octx->text_done_flag = true;
+            }
+            session->octx->text_cv.notify_all();
+            omni_prepare_for_reuse(session->octx);
+        }
+        session_mgr.close(id);
+    };
+
     // Helper: fail-fast — stop the writer, send session.closed, close WS
     auto fail_fast = [&](const std::string & session_id, const std::string & reason,
                          const json & diagnostic = json()) {
@@ -1520,7 +1542,7 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                 ? make_session_closed(session_id, reason)
                 : make_session_closed_with_diagnostic(session_id, reason, diagnostic));
         }
-        session_mgr.close(session_id);
+        release_session(session_id);
         for (const auto & path : retained_media_files) {
             fs::remove(path);
         }
@@ -1670,6 +1692,8 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
         if (!stream_prefill(octx, voice_wav, /*img*/"", /*index*/0)) {
             LOG_ERR("WS /backend: voice prefill failed\n");
             if (!voice_wav.empty()) fs::remove(voice_wav);
+            omni_abort_audio(octx);
+            omni_prepare_for_reuse(octx);
             fail_fast(session_id, "voice_prefill_failed");
             return;
         }
@@ -1684,9 +1708,12 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
         std::lock_guard<std::mutex> lock(octx_mutex);
         if (!session_mgr.activate(session_id, octx, /*owns_octx*/false)) {
             LOG_ERR("WS /backend: session activate failed for %s\n", session_id.c_str());
+            omni_abort_audio(octx);
+            omni_prepare_for_reuse(octx);
             fail_fast(session_id, "activate_failed");
             return;
         }
+        activated = true;
         session_mgr.set_close_callback(session_id, [send_state, session_id]() {
             // Preserve protocol ordering: emit session.closed before the
             // transport close wakes a blocked ws.read(). The terminal flag
@@ -1836,10 +1863,9 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
         // waiting for the next input frame. on_stuck closes the session when the
         // client stops reading (queue overflow or send timeout).
         fc_writer = std::make_shared<FcOutboundWriter>(fc_out, send_state,
-            [&session_mgr, send_state, session_id]() {
+            [send_state, session_id]() {
                 send_state->send_terminal(make_session_closed(session_id, "send_queue_overflow"));
                 send_state->close(httplib::ws::CloseStatus::Normal, "send_queue_overflow");
-                session_mgr.close(session_id);
             });
     }
 
@@ -2029,43 +2055,21 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                     max_slice = std::min(std::max(parsed_init.max_slice_nums, 1), 9);
                 }
                 if (!stream_prefill(octx, audio_path, image_path, input_index, max_slice)) {
-                    fail_fast(session_id, "prefill_failed");
-                    return;
+                    close_reason = "prefill_failed";
+                    goto cleanup;
                 }
             }
             const auto t_prefill_end = std::chrono::steady_clock::now();
             const double prefill_ms = elapsed_ms(t_prefill_start, t_prefill_end);
             const int fc_unit_index = octx->fc_unit_index;
 
-            // Spoken then non-spoken; both segments are one Unit of KV.
-            auto fc_done = std::make_shared<std::atomic<bool>>(false);
+            // The dedicated FC writer streams events while this handler waits for
+            // both segments. Only a successful non-spoken decode commits the unit.
             const std::string debug_dir = session_output_dir;
             const auto t_generate_start = std::chrono::steady_clock::now();
-            std::thread decode_thread([octx, debug_dir, fc_out, fc_done]() {
-                const bool spoken_ok = stream_decode(octx, debug_dir, -1);
-                if (spoken_ok && omni_fc_protocol_error(octx).empty()) {
-                    stream_decode_non_spoken(octx, debug_dir, -1);
-                }
-                // Store under the mutex that guards the waiter's predicate;
-                // storing + notifying outside the lock loses the wakeup when
-                // the handler has not entered cv.wait yet (session hangs).
-                {
-                    std::lock_guard<std::mutex> lk(fc_out->mtx);
-                    fc_done->store(true);
-                }
-                fc_out->cv.notify_all();
-            });
-
-            // The dedicated writer thread sends all FC events. The handler only
-            // waits for the LLM decode to finish; late T2W audio no longer
-            // blocks on the next input frame.
-            {
-                std::unique_lock<std::mutex> lk(fc_out->mtx);
-                fc_out->cv.wait(lk, [&] { return fc_done->load(); });
-            }
-            if (decode_thread.joinable()) {
-                decode_thread.join();
-            }
+            const bool unit_ok = stream_decode(octx, debug_dir, -1) &&
+                                 omni_fc_protocol_error(octx).empty() &&
+                                 stream_decode_non_spoken(octx, debug_dir, -1);
             const double generate_ms = elapsed_ms(t_generate_start);
             if (!omni_fc_protocol_error(octx).empty()) {
                 LOG_ERR("WS /backend: FC protocol error: %s\n",
@@ -2093,6 +2097,10 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                 LOG_ERR("WS /backend: closing FC session %s: audio_generation_failed\n",
                         session_id.c_str());
                 fail_fast(session_id, "audio_generation_failed");
+                return;
+            }
+            if (!unit_ok) {
+                fail_fast(session_id, "decode_failed");
                 return;
             }
             {
@@ -2258,8 +2266,8 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                         tmp_files.cleanup();
                         for (const auto & path : extra_image_paths) fs::remove(path);
                         for (const auto & path : turn_temp_paths) fs::remove(path);
-                        fail_fast(session_id, "system_prefill_failed");
-                        return;
+                        close_reason = "system_prefill_failed";
+                        goto cleanup;
                     }
                 }
                 int input_index = msg_counter > 0 ? msg_counter : ++msg_counter;
@@ -2269,8 +2277,8 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                     tmp_files.cleanup();
                     for (const auto & path : extra_image_paths) fs::remove(path);
                     for (const auto & path : turn_temp_paths) fs::remove(path);
-                    fail_fast(session_id, "prefill_failed");
-                    return;
+                    close_reason = "prefill_failed";
+                    goto cleanup;
                 }
                 for (const auto & image_path : extra_image_paths) {
                     if (!stream_prefill(octx, /*aud*/"", image_path,
@@ -2279,8 +2287,8 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                         tmp_files.cleanup();
                         for (const auto & path : extra_image_paths) fs::remove(path);
                         for (const auto & path : turn_temp_paths) fs::remove(path);
-                        fail_fast(session_id, "video_frame_prefill_failed");
-                        return;
+                        close_reason = "video_frame_prefill_failed";
+                        goto cleanup;
                     }
                 }
                 octx->use_tts = prev_use_tts;
@@ -2480,8 +2488,8 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                 if (!stream_prefill(octx, tmp_files.audio_path, tmp_files.image_path,
                                     input_index, parsed_input.max_slice_nums)) {
                     tmp_files.cleanup();
-                    fail_fast(session_id, "prefill_failed");
-                    return;
+                    close_reason = "prefill_failed";
+                    goto cleanup;
                 }
                 prefill_ms = elapsed_ms(t_prefill_start);
             }
@@ -2511,8 +2519,16 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
             }
 
             const auto t_generate_start = std::chrono::steady_clock::now();
-            std::thread decode_thread([octx, debug_dir]() {
-                stream_decode(octx, debug_dir, -1);
+            bool decode_ok = false; // read only after join
+            std::thread decode_thread([octx, debug_dir, &decode_ok]() {
+                decode_ok = stream_decode(octx, debug_dir, -1);
+                if (!decode_ok) {
+                    // Cancellation can precede pickup by the LLM worker.
+                    std::lock_guard<std::mutex> lock(octx->text_mtx);
+                    octx->text_done_flag = true;
+                    octx->text_streaming = false;
+                    octx->text_cv.notify_all();
+                }
             });
 
             // Collect full text for response.done
@@ -2587,6 +2603,10 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                 fail_fast(session_id, reason);
                 return;
             }
+            if (!decode_ok) {
+                fail_fast(session_id, "decode_failed");
+                return;
+            }
             double generate_ms = elapsed_ms(t_generate_start);
             {
                 const std::string text = sanitize_utf8_stream(utf8_pending, "", true);
@@ -2632,25 +2652,7 @@ cleanup:
     }
     // Send session.closed (best-effort)
     send_state->send_terminal(make_session_closed(session_id, close_reason));
-
-    // On disconnect, stop inference and recycle the shared context (via
-    // omni_prepare_for_reuse) rather than freeing it — the model stays loaded
-    // for the next session. Then drop the session and clean up temp media.
-    {
-        std::lock_guard<std::mutex> lock(octx_mutex);
-        OmniSession * session = session_mgr.get(session_id);
-        if (session && session->octx) {
-            omni_abort_audio(session->octx);
-            {
-                std::lock_guard<std::mutex> lk(session->octx->text_mtx);
-                session->octx->text_queue.clear();
-                session->octx->text_done_flag = true;
-            }
-            session->octx->text_cv.notify_all();
-            omni_prepare_for_reuse(session->octx);
-        }
-        session_mgr.close(session_id);
-    }
+    release_session(session_id);
 
     for (const auto & path : retained_media_files) {
         fs::remove(path);

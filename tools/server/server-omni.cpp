@@ -469,23 +469,21 @@ int main(int argc, char ** argv) {
         std::string session_id = req.path_params.at("session_id");
         LOG_INF("Close session requested: %s\n", session_id.c_str());
 
-        auto * session = state.session_mgr.get(session_id);
-        if (!session || session->state != SessionState::ACTIVE) {
-            res_error(res, format_error_response("session not found", "not_found"));
-            res.status = 404;
-            return;
-        }
-
-        state.session_mgr.request_transport_close(session_id);
-
         // Ask the in-flight unit to stop, then wait for the WS handler thread
         // to finish its unit and run omni_prepare_for_reuse itself. Calling
         // omni_prepare_for_reuse here raced with the WS decode thread (it
         // destroys duplex / DuplexDecodeReq while the llm thread was still
         // decoding, causing use-after-free crashes on client close).
         {
+            std::lock_guard<std::mutex> lock(state.octx_mutex);
             auto * closing = state.session_mgr.get(session_id);
-            if (closing && closing->octx) {
+            if (!closing || closing->state != SessionState::ACTIVE) {
+                res_error(res, format_error_response("session not found", "not_found"));
+                res.status = 404;
+                return;
+            }
+            state.session_mgr.request_transport_close(session_id);
+            if (closing->octx) {
                 omni_abort_audio(closing->octx);
                 {
                     std::lock_guard<std::mutex> lk(closing->octx->text_mtx);
@@ -504,14 +502,11 @@ int main(int argc, char ** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         if (!closed_by_handler) {
-            LOG_WRN("Close session %s timed out waiting for WS handler; forcing cleanup\n",
-                    session_id.c_str());
-            std::lock_guard<std::mutex> octx_lock(state.octx_mutex);
-            auto * closing = state.session_mgr.get(session_id);
-            if (closing && closing->octx) {
-                omni_prepare_for_reuse(closing->octx);
-            }
-            state.session_mgr.close(session_id);
+            // Timeout does not transfer ownership of the in-flight context.
+            LOG_WRN("Close session %s timed out waiting for WS handler\n", session_id.c_str());
+            res_error(res, format_error_response("session is still closing", "timeout"));
+            res.status = 503;
+            return;
         }
 
         json resp;
