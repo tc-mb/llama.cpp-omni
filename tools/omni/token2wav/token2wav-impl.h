@@ -171,6 +171,7 @@ class flowExtraModelLoaderGGUF {
     ggml_context * ctx_meta() const { return ctx_meta_; }
     ggml_context * ctx_data() const { return ctx_data_; }
     const std::string & path() const { return path_; }
+    ggml_backend_buffer_t weights_buffer() const { return buf_weights_; }
   private:
     void reset();
     std::string path_;
@@ -614,6 +615,7 @@ class fmFlowMatchingModelLoaderGGUF {
     fmMatrixWeight get_matrix_weight(const std::string & name) const;
     const std::string & path() const { return path_; }
     ggml_backend_t backend() const { return backend_; }
+    ggml_backend_buffer_t weights_buffer() const { return buf_weights_; }
     struct fmFusedQKV {
         fmMatrixWeight projection{};     // [dim, 3*dim]
         ggml_tensor * bias   = nullptr;  // [3*dim]
@@ -1632,6 +1634,7 @@ class ueUpsampleEncoderModelLoaderGGUF {
     bool load_from_file(const std::string & gguf_path, ggml_backend_t backend);
     ggml_tensor * get_tensor(const std::string & name) const;
     const std::string & path() const { return path_; }
+    ggml_backend_buffer_t weights_buffer() const { return buf_weights_; }
   private:
     gguf_context *        ctx_gguf_    = nullptr;
     ggml_context *        ctx_meta_    = nullptr;
@@ -1645,6 +1648,11 @@ class ueUpsampleEncoderModelLoaderGGUF {
 }  // namespace omni
 namespace omni {
 namespace flow {
+// Flow/encoder weights: the data contexts, weight buffers and fused QKV of the
+// three GGUF files, plus the backend they are allocated on (alive as long as the
+// weights). Holds weights only, no model objects: those carry lazy per-session
+// state (CFM call counters, position cache, ...), so each session builds its own
+// set bound to the same tensors through make_session_models().
 class flowGGUFModelLoader {
   public:
     flowGGUFModelLoader();
@@ -1655,12 +1663,16 @@ class flowGGUFModelLoader {
                         const std::string & flow_matching_gguf_path,
                         const std::string & flow_extra_gguf_path,
                         const std::string & device = "cpu");
-    std::shared_ptr<upsample_encoder_v2::ueUpsampleConformerEncoderV2> encoder() const { return encoder_model_; }
-    std::shared_ptr<flow_matching::fmDiT> estimator() const { return estimator_; }
-    std::shared_ptr<flow_matching::fmCausalConditionalCFM> decoder() const { return decoder_; }
-    std::shared_ptr<flowCausalMaskedDiffWithXvec> model() const { return flow_; }
+    // Build a fresh set of session model objects bound to these tensors and
+    // return them. Fused QKV is already prepared at load time. Can be called
+    // multiple times (multiple sessions).
+    bool make_session_models(std::shared_ptr<upsample_encoder_v2::ueUpsampleConformerEncoderV2> & encoder_out,
+                             std::shared_ptr<flow_matching::fmDiT> &                            estimator_out,
+                             std::shared_ptr<flow_matching::fmCausalConditionalCFM> &           decoder_out,
+                             std::shared_ptr<flowCausalMaskedDiffWithXvec> &                    flow_out);
     ggml_backend_t backend() const { return backend_; }
     const std::string & backend_name() const { return backend_name_; }
+    const std::string & path() const { return path_; }
     const flowExtraModelLoaderGGUF * flow_extra_weights() const { return flow_extra_.get(); }
     void release_estimator_weights() {
         if (flow_matching_) {
@@ -1672,20 +1684,19 @@ class flowGGUFModelLoader {
     const upsample_encoder_v2::ueUpsampleEncoderModelLoaderGGUF * encoder_weights() const {
         return encoder_weights_.get();
     }
+    // Weight buffer bytes, for the "loaded once" log.
+    uint64_t buffer_bytes() const { return buffer_bytes_; }
   private:
     void reset();
     bool init_backend(const std::string & device);
-    bool bind_all();
   private:
     ggml_backend_t backend_ = nullptr;
     std::string    backend_name_;
+    std::string    path_;
     std::unique_ptr<flowExtraModelLoaderGGUF>                          flow_extra_;
     std::unique_ptr<flow_matching::fmFlowMatchingModelLoaderGGUF>          flow_matching_;
     std::unique_ptr<upsample_encoder_v2::ueUpsampleEncoderModelLoaderGGUF> encoder_weights_;
-    std::shared_ptr<upsample_encoder_v2::ueUpsampleConformerEncoderV2> encoder_model_;
-    std::shared_ptr<flow_matching::fmDiT>                              estimator_;
-    std::shared_ptr<flow_matching::fmCausalConditionalCFM>             decoder_;
-    std::shared_ptr<flowCausalMaskedDiffWithXvec>                      flow_;
+    uint64_t       buffer_bytes_ = 0;
     int32_t encoder_pre_lookahead_len_ = 3;
 };
 }  // namespace flow
@@ -1743,12 +1754,19 @@ class flowGGUFModelRunner {
     flowGGUFModelRunner(const flowGGUFModelRunner &)             = delete;
     flowGGUFModelRunner & operator=(const flowGGUFModelRunner &) = delete;
     void reset();
+    // Self-loading path (single session): loads the weight set and creates this
+    // runner's compute backend and model objects.
     bool load_from_gguf(const std::string & encoder_gguf_path,
                         const std::string & flow_matching_gguf_path,
                         const std::string & flow_extra_gguf_path,
                         const std::string & device);
+    // Borrow a shared weight set: only creates this session's compute backend
+    // and model objects; the weight tensors and fused QKV point to the shared
+    // set (no second allocation).
+    bool init_from_weights(std::shared_ptr<flowGGUFModelLoader> weights, const std::string & device);
     void set_num_threads(int n_threads);
-    const std::string & backend_name() const { return loader_.backend_name(); }
+    const std::string & backend_name() const { return backend_name_; }
+    ggml_backend_t backend() const { return backend_; }
     void set_export_caches_to_host(bool enable) { export_caches_to_host_ = enable; }
     bool set_version(T2WVersion version, bool preserve_o5_prompt = false);
     void set_cuda_graphs(bool enabled) { cuda_graphs_enabled_ = enabled; }
@@ -1821,6 +1839,7 @@ class flowGGUFModelRunner {
 
   private:
     struct O5Session;
+    bool init_exec(const std::string & device);
     bool o5_setup_cache(const int32_t * tokens, int64_t token_count, const float * mel_btc,
                         int64_t mel_frames, const float * spk, int steps, float temperature,
                         flowStreamCacheHost & out);
@@ -1840,7 +1859,20 @@ class flowGGUFModelRunner {
     struct streamSessionEncOnly;
     int  num_threads_           = 1;
     bool export_caches_to_host_ = true;
-    flowGGUFModelLoader            loader_;
+    // Shared weight set (the self-loading path also holds it here).
+    std::shared_ptr<flowGGUFModelLoader> weights_;
+    bool owns_weights_ = false;
+    // This session's compute backend. CUDA graph switches live on the backend
+    // instance, one per session, so one session's eager tail does not disable
+    // another session's graph cache.
+    ggml_backend_t backend_     = nullptr;
+    std::string    backend_name_;
+    // This session's model objects (bound to weights_ tensors; lazy state is
+    // isolated per session).
+    std::shared_ptr<upsample_encoder_v2::ueUpsampleConformerEncoderV2> encoder_model_;
+    std::shared_ptr<flow_matching::fmDiT>                              estimator_;
+    std::shared_ptr<flow_matching::fmCausalConditionalCFM>             decoder_;
+    std::shared_ptr<flowCausalMaskedDiffWithXvec>                      flow_;
     std::unique_ptr<streamSession>        sess_;
     std::unique_ptr<streamSessionEncOnly> sess_enc_only_;
     // CFM noise generator belongs to this runner (per session): seed 42,
@@ -2118,6 +2150,12 @@ struct voc_hg2_model {
     bool voc_hg2_model_init_from_gguf(const std::string & gguf_path_in,
                                       const std::string & device,
                                       int32_t             num_threads_in);
+    // Borrow a shared weight loader: create this session's backend, galloc and
+    // hg2_model, with the weight tensors pointing into the shared buffer. The
+    // hg2_model is per session (graph scratch constants live on it).
+    bool voc_hg2_model_init_from_weights(std::shared_ptr<hifigan2::hg2_gguf_model_loader> shared_weights,
+                                         const std::string &                              device,
+                                         int32_t                                          num_threads_in);
     void voc_hg2_model_free();
 };
 struct voc_hg2_runner {
@@ -2147,6 +2185,8 @@ struct voc_hg2_runner {
 namespace omni {
 namespace flow {
 
+struct t2w_weights;
+
 class Token2Mel {
   public:
     struct PromptBundle {
@@ -2175,10 +2215,21 @@ class Token2Mel {
                     const std::string & coreml_model_path  = "",
                     const T2WConfig & config = {});
 
+    // Build this session's execution objects (compute backend, model objects,
+    // graph caches) from a shared weight set, without reading files.
+    bool init_from_weights(std::shared_ptr<t2w_weights> w,
+                           int                         threads,
+                           const std::string &         coreml_model_path,
+                           const T2WConfig &           config);
+
     static bool load_prompt_bundle_dir(const std::string & dir, PromptBundle & out);
 
     bool start_stream_with_prompt(const PromptBundle & prompt);
     bool start_stream_with_prompt_cache_gguf(const std::string & prompt_cache_gguf_path);
+    // Start streaming from an in-memory prompt cache template (the template is
+    // read-only; the mutable stream cache is copied into this session).
+    bool start_stream_with_host_cache(const flowStreamCacheHost & cache_host,
+                                      const std::vector<float> & spk_bc);
     const T2WConfig & config() const { return config_; }
 
     bool push_tokens(const int32_t * tokens, int64_t n_tokens, bool is_final, std::vector<float> & mel_bct_out);
@@ -2328,8 +2379,17 @@ class Token2Wav {
                      const T2WConfig & config = {},
                      const std::string & trt_vocoder_engine = "");
 
+    // Build this session's execution objects from a shared weight set; the
+    // stream caches still belong to this object and are reset by reset_stream.
+    bool load_models_from_weights(std::shared_ptr<t2w_weights> w,
+                                  const std::string &          coreml_model_path = "");
+
     bool start_stream_with_prompt_cache_gguf(const std::string & prompt_cache_gguf_path);
     bool start_stream_with_prompt(const Token2Mel::PromptBundle & prompt);
+    // Start streaming from a shared prompt cache template (voice fixed at
+    // session creation).
+    bool start_stream_with_prompt_template(const flowStreamCacheHost & prompt_cache,
+                                           const std::vector<float> & spk_bc);
 
     bool push_tokens_window(const int32_t *      tokens,
                             int64_t              n_tokens,
@@ -2407,6 +2467,71 @@ class Token2Wav {
     int64_t profile_call_id_ = 0;
 };
 
+// T2W weight owner (one per process). Flow/encoder/vocoder weight buffers,
+// fused QKV, the causal HiFT weights for O5, and the read-only prompt voice
+// template. Sessions create their runner, backend, allocator, graph caches and
+// stream caches per user and keep a strong reference here; the last reference
+// releases the weights.
+struct t2w_weights {
+    // Flow + encoder weights (fused QKV is done at load time).
+    std::shared_ptr<flowGGUFModelLoader> flow;
+    // o4.5 vocoder weights (hifigan2); empty for O5.
+    std::shared_ptr<omni::vocoder::hifigan2::hg2_gguf_model_loader> voc;
+    // Device the vocoder weight buffer lives on, alive with the weights.
+    ggml_backend_t voc_backend = nullptr;
+    // O5 vocoder weights (causal HiFT); empty for o4.5.
+    std::shared_ptr<omni::vocoder::CausalHiFTWeights> causal;
+
+    // O5: vocoder is the causal HiFT kept in causal, voc is empty. config holds
+    // the session steps/temperature; o4.5 keeps the default O45.
+    T2WVersion version = T2WVersion::O45;
+    T2WConfig config;
+
+    // Read-only prompt voice template. Sessions copy the mutable stream cache
+    // into their own execution objects and evolve independently.
+    bool                has_prompt_cache = false;
+    flowStreamCacheHost prompt_cache;
+    std::vector<float>  prompt_spk_bc;
+    int                 prompt_n_timesteps = 0;
+    float               prompt_temperature = 1.0f;
+
+    // Load config and size snapshot, for the "loaded once" checks.
+    std::string encoder_path, flow_matching_path, flow_extra_path, vocoder_path;
+    std::string device_token2mel, device_vocoder;
+    uint64_t    flow_buffer_bytes = 0;
+    uint64_t    voc_buffer_bytes  = 0;
+
+    ~t2w_weights();
+};
+
+// Load a T2W weight set (the three flow/encoder GGUFs + o4.5 vocoder GGUF,
+// with fused QKV ready before publishing) and the read-only voice template.
+// When device_vocoder is empty it follows device_token2mel on CUDA builds and
+// is CPU otherwise; OMNI_VOC_DEVICE overrides it. Device fallback is internal:
+// if loading on the target device fails, the whole set is retried on CPU once,
+// and the actual device is recorded in the weights. Returns nullptr on failure;
+// callers degrade with a warning (no T2W) rather than treat it as fatal. No
+// deduplication: call once per configuration.
+std::shared_ptr<t2w_weights> t2w_weights_load(const std::string & encoder_gguf,
+                                              const std::string & flow_matching_gguf,
+                                              const std::string & flow_extra_gguf,
+                                              const std::string & vocoder_gguf,
+                                              const std::string & device_token2mel,
+                                              const std::string & device_vocoder,
+                                              const std::string & prompt_cache_gguf = "");
+
+// O5 weight set: flow/encoder are load_from_gguf like o4.5, the vocoder is
+// the causal HiFT (causal_hift.gguf), and the prompt template's n_timesteps is
+// set from config (matching the self-loading O5 path).
+std::shared_ptr<t2w_weights> t2w_weights_load_o5(const std::string & encoder_gguf,
+                                                 const std::string & flow_matching_gguf,
+                                                 const std::string & flow_extra_gguf,
+                                                 const std::string & vocoder_gguf,
+                                                 const std::string & device_token2mel,
+                                                 const std::string & device_vocoder,
+                                                 const std::string & prompt_cache_gguf,
+                                                 const T2WConfig &   config);
+
 struct Token2WavSession {
     bool init_from_prompt_cache_gguf(const std::string & encoder_gguf,
                                      const std::string & flow_matching_gguf,
@@ -2429,6 +2554,17 @@ struct Token2WavSession {
                                  const T2WConfig & config = {},
                                  const std::string & coreml_model_path  = "",
                                  const std::string & trt_vocoder_engine = "");
+
+    // Build the session from a shared weight set: execution objects are created
+    // per session, weights are not loaded again. Voice uses the shared template
+    // (has_prompt_cache), falling back to prompt_bundle when the template is
+    // missing or fails. o4.5 only.
+    bool init_from_weights(std::shared_ptr<t2w_weights> w,
+                           const std::string &          prompt_bundle_dir,
+                           bool                         use_prompt_bundle,
+                           const std::string &          coreml_model_path = "");
+    // O5 counterpart of init_from_weights (causal HiFT + prompt template).
+    bool init_from_weights_o5(std::shared_ptr<t2w_weights> w);
 
     bool feed_tokens(const int32_t * tokens, int64_t n_tokens, bool is_final, std::vector<float> & wave_bt_out);
 
