@@ -2848,7 +2848,8 @@ static std::mt19937* get_sampler_rng(struct common_sampler * smpl) {
 // forward(x): relu(linear1(x)) -> linear2
 // ==============================================================================
 bool projector_init(projector_model & model, const std::string & fname, bool use_cuda) {
-    
+    projector_free(model);
+
     struct ggml_context * ctx_meta = nullptr;
     struct gguf_init_params meta_params = {
         /*.no_alloc = */ true,
@@ -2857,22 +2858,40 @@ bool projector_init(projector_model & model, const std::string & fname, bool use
     struct gguf_context * ctx_gguf = gguf_init_from_file(fname.c_str(), meta_params);
     if (!ctx_gguf) {
         LOG_ERR("Projector: failed to open '%s'\n", fname.c_str());
+        if (ctx_meta) {
+            ggml_free(ctx_meta);
+        }
         return false;
     }
-    int64_t proj_in_dim = 4096;
-    int64_t proj_out_dim = 768;
+    auto fail = [&]() {
+        gguf_free(ctx_gguf);
+        if (ctx_meta) {
+            ggml_free(ctx_meta);
+        }
+        projector_free(model);
+        return false;
+    };
+    int64_t proj_in_dim = 0;
+    int64_t proj_out_dim = 0;
     {
         struct ggml_tensor * l1 = ctx_meta ? ggml_get_tensor(ctx_meta, "linear1.weight") : nullptr;
         struct ggml_tensor * b1 = ctx_meta ? ggml_get_tensor(ctx_meta, "linear1.bias") : nullptr;
-        if (b1) {
-            proj_out_dim = b1->ne[0];
+        struct ggml_tensor * l2 = ctx_meta ? ggml_get_tensor(ctx_meta, "linear2.weight") : nullptr;
+        struct ggml_tensor * b2 = ctx_meta ? ggml_get_tensor(ctx_meta, "linear2.bias") : nullptr;
+        if (!l1 || !b1 || !l2 || !b2) {
+            LOG_ERR("Projector: '%s' is missing required linear1/linear2 weight or bias tensors\n", fname.c_str());
+            return fail();
         }
-        if (l1 && ggml_n_dims(l1) > 1) {
-            if (l1->ne[1] == proj_out_dim && l1->ne[0] != proj_out_dim) {
-                proj_in_dim = l1->ne[0];
-            } else if (l1->ne[0] == proj_out_dim && l1->ne[1] != proj_out_dim) {
-                proj_in_dim = l1->ne[1];
-            }
+        proj_out_dim = ggml_n_dims(b1) == 1 ? b1->ne[0] : 0;
+        if (ggml_n_dims(l1) == 2 && l1->ne[1] == proj_out_dim) {
+            proj_in_dim = l1->ne[0];
+        }
+        if (proj_in_dim <= 0 || proj_out_dim <= 0 ||
+            ggml_n_dims(b2) != 1 || b2->ne[0] != proj_out_dim ||
+            ggml_n_dims(l2) != 2 || l2->ne[0] != proj_out_dim || l2->ne[1] != proj_out_dim) {
+            LOG_ERR("Projector: '%s' has invalid tensor dimensions (in_dim=%lld, out_dim=%lld)\n",
+                    fname.c_str(), (long long) proj_in_dim, (long long) proj_out_dim);
+            return fail();
         }
     }
     
@@ -2892,8 +2911,7 @@ bool projector_init(projector_model & model, const std::string & fname, bool use
 
     if (!model.backend) {
         LOG_ERR("Projector: failed to init backend\n");
-        gguf_free(ctx_gguf);
-        return false;
+        return fail();
     }
     // A few small matmuls: run them on the calling (TTS) thread. Building a fresh
     // spinning CPU thread pool per call cost tens of ms on the projectors.
@@ -2912,6 +2930,10 @@ bool projector_init(projector_model & model, const std::string & fname, bool use
         /*.no_alloc   = */ true,
     };
     model.ctx_w = ggml_init(ctx_params);
+    if (!model.ctx_w) {
+        LOG_ERR("Projector: failed to init ggml context\n");
+        return fail();
+    }
     
     for (int64_t i = 0; i < n_tensors; i++) {
         const char * name = gguf_get_tensor_name(ctx_gguf, i);
@@ -2940,13 +2962,23 @@ bool projector_init(projector_model & model, const std::string & fname, bool use
             ggml_set_name(tensor, name);
         }
     }
+
+    if (!model.layer.linear1_weight || !model.layer.linear1_bias ||
+        !model.layer.linear2_weight || !model.layer.linear2_bias) {
+        LOG_ERR("Projector: '%s' failed to bind required linear1/linear2 tensors\n", fname.c_str());
+        return fail();
+    }
     
     model.buf_w = ggml_backend_alloc_ctx_tensors(model.ctx_w, model.backend);
+    if (!model.buf_w) {
+        LOG_ERR("Projector: failed to allocate weight buffer\n");
+        return fail();
+    }
     
     FILE * f = fopen(fname.c_str(), "rb");
     if (!f) {
         LOG_ERR("Projector: failed to open file for reading\n");
-        return false;
+        return fail();
     }
     
     for (int64_t i = 0; i < n_tensors; i++) {
@@ -2959,11 +2991,11 @@ bool projector_init(projector_model & model, const std::string & fname, bool use
         
         size_t tensor_size = ggml_nbytes(tensor);
         void * data = malloc(tensor_size);
-        if (fread(data, 1, tensor_size, f) != tensor_size) {
+        if (!data || fread(data, 1, tensor_size, f) != tensor_size) {
             LOG_ERR("Projector: failed to read tensor %s\n", name);
             free(data);
             fclose(f);
-            return false;
+            return fail();
         }
         
         ggml_backend_tensor_set(tensor, data, 0, tensor_size);
@@ -2992,6 +3024,9 @@ void projector_free(projector_model & model) {
     model.ctx_w = nullptr;
     model.buf_w = nullptr;
     model.backend = nullptr;
+    model.buf_type = nullptr;
+    model.layer = {};
+    model.hparams = {};
     model.initialized = false;
 }
 
@@ -3012,6 +3047,10 @@ static struct ggml_cgraph * projector_build_graph(projector_model & model, struc
 }
 
 std::vector<float> projector_forward(projector_model & model, const float * input_data, int n_tokens) {
+    if (!model.initialized) {
+        LOG_ERR("projector_forward: projector model is not initialized\n");
+        return {};
+    }
     const int in_dim = model.hparams.in_dim;
     const int out_dim = model.hparams.out_dim;
 
@@ -6389,11 +6428,38 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
                             version_request != omni::OmniVersion::Auto ? "forced" : "detected");
         
         // Load Projector Semantic from GGUF file
-        std::string projector_path = omni_resolve_model_file(tts_bin_dir, "MiniCPM-o-4_5-projector-F16.gguf", /*want_projector=*/true);
+        const std::string projector_path = params->projector_model.empty()
+            ? omni_resolve_model_file(tts_bin_dir, "MiniCPM-o-4_5-projector-F16.gguf", /*want_projector=*/true)
+            : params->projector_model;
         print_with_timestamp("Projector: loading from %s\n", projector_path.c_str());
-        if (projector_init(ctx_omni->projector, projector_path, true)) {
+        bool projector_ok = projector_init(ctx_omni->projector, projector_path, true);
+        if (projector_ok) {
+            const int expected_in_dim  = llama_model_n_embd(model);
+            const int expected_tts_dim = llama_model_n_embd(tts_model);
+            const int expected_emb_dim = ctx_omni->emb_text_weight
+                ? (int) ctx_omni->emb_text_weight->ne[0]
+                : expected_tts_dim;
+            if (ctx_omni->projector.hparams.in_dim != expected_in_dim ||
+                ctx_omni->projector.hparams.out_dim != expected_tts_dim ||
+                ctx_omni->projector.hparams.out_dim != expected_emb_dim) {
+                LOG_ERR("Projector: '%s' dimension mismatch: got (%d -> %d), expected (%d -> %d, emb_text=%d)\n",
+                        projector_path.c_str(),
+                        ctx_omni->projector.hparams.in_dim,
+                        ctx_omni->projector.hparams.out_dim,
+                        expected_in_dim,
+                        expected_tts_dim,
+                        expected_emb_dim);
+                projector_free(ctx_omni->projector);
+                projector_ok = false;
+            }
+        }
+        if (projector_ok) {
             print_with_timestamp("Projector: loaded successfully\n");
             omni_mem_mark("after tts_init+projector");
+        } else if (!params->projector_model.empty()) {
+            LOG_ERR("Projector: failed to load requested model '%s'\n", projector_path.c_str());
+            omni_free(ctx_omni);
+            return nullptr;
         } else {
             print_with_timestamp("Projector: failed to load, will use fallback implementation\n");
         }
