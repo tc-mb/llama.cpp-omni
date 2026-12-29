@@ -228,12 +228,16 @@ struct CausalHiFTModel::Impl {
         result->graph = ggml_new_graph_custom(result->ctx, 8192, false);
         return result;
     }
-    bool allocate_graph(Graph & graph) {
+    // shared 非空时图放进调用方的 gallocr（Graph 不拥有它），否则图自带一个。
+    bool allocate_graph(Graph & graph, ggml_gallocr_t shared = nullptr) {
         for (int i = 0; i < ggml_graph_n_nodes(graph.graph); ++i) {
             auto * node = ggml_graph_node(graph.graph, i);
             if (node->op == GGML_OP_MUL_MAT) {
                 ggml_mul_mat_set_prec(node, GGML_PREC_F32);
             }
+        }
+        if (shared) {
+            return ggml_gallocr_alloc_graph(shared, graph.graph);
         }
         graph.alloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
         return graph.alloc && ggml_gallocr_alloc_graph(graph.alloc, graph.graph);
@@ -615,6 +619,9 @@ struct BoundedVocoderRunner::DeviceState {
     ggml_tensor * phase = nullptr;
     int64_t mel_frames = 0;
     int64_t source_frames = 0;
+    // steady 图和临时图共用的计算 buffer（只增不减），临时图不再每次分配、释放显存。
+    // buffer 变大时 steady 图的地址失效，要重建。
+    ggml_gallocr_t galloc = nullptr;
     std::unique_ptr<CausalHiFTModel::Impl::Graph> steady;
 
     explicit DeviceState(ggml_backend_t backend) {
@@ -633,6 +640,9 @@ struct BoundedVocoderRunner::DeviceState {
     }
     ~DeviceState() {
         steady.reset();
+        if (galloc) {
+            ggml_gallocr_free(galloc);
+        }
         if (buffer) {
             ggml_backend_buffer_free(buffer);
         }
@@ -810,8 +820,22 @@ bool BoundedVocoderRunner::process(const std::vector<float> & fresh, bool final,
             auto * head = ggml_view_1d(ctx, d.source, samples, 0);
             ggml_build_forward_expand(next->graph, ggml_cpy(ctx, tail, head));
         }
-        if (!model.allocate_graph(*next)) {
+        if (!d.galloc) {
+            d.galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(model.backend));
+            if (!d.galloc) {
+                return false;
+            }
+        }
+        const size_t buffer_before = ggml_gallocr_get_buffer_size(d.galloc, 0);
+        if (!model.allocate_graph(*next, d.galloc)) {
+            d.steady.reset();
             return false;
+        }
+        const size_t buffer_after = ggml_gallocr_get_buffer_size(d.galloc, 0);
+        if (buffer_after != buffer_before) {
+            d.steady.reset();
+            std::fprintf(stderr, "BoundedVocoderRunner: graph buffer grew %.2f -> %.2f MiB\n",
+                         buffer_before / (1024.0 * 1024.0), buffer_after / (1024.0 * 1024.0));
         }
         if (steady) {
             d.steady = std::move(next);
