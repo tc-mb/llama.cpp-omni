@@ -3245,6 +3245,21 @@ static bool ggml_backend_cann_kquant_cache_stats(ggml_backend_buffer_t buffer, s
     return true;
 }
 
+#ifdef ASCEND_950PR
+static bool ggml_backend_cann_kquant_few_row_state(ggml_backend_t backend, bool * enabled, void ** scratch) {
+    if (!backend || !ggml_backend_is_cann(backend)) {
+        return false;
+    }
+    const auto * ctx = static_cast<const ggml_backend_cann_context *>(backend->context);
+    if (enabled) {
+        *enabled = ctx->kquant_few_row;
+    }
+    if (scratch) {
+        *scratch = ctx->kquant_few_row_scratch.cache;
+    }
+    return true;
+}
+#endif
 #endif
 
 static void * ggml_backend_cann_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
@@ -3253,6 +3268,11 @@ static void * ggml_backend_cann_reg_get_proc_address(ggml_backend_reg_t reg, con
     if (std::strcmp(name, "ggml_backend_cann_kquant_cache_stats") == 0) {
         return (void *) ggml_backend_cann_kquant_cache_stats;
     }
+#ifdef ASCEND_950PR
+    if (std::strcmp(name, "ggml_backend_cann_kquant_few_row_state") == 0) {
+        return (void *) ggml_backend_cann_kquant_few_row_state;
+    }
+#endif
 #else
     GGML_UNUSED(name);
 #endif

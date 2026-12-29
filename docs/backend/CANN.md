@@ -308,6 +308,12 @@ separate `build-950pr` directory. Both `-DUSE_ACL_GRAPH=ON` and
 The three commands above should run 6, 5 and 2 tests respectively on CANN0.
 This target does not enable K-quants on 950DT.
 
+On 950PR, K-quant support includes register-based SIMD unpacking for `Q3_K`,
+`Q4_K` and `Q6_K`, fused single-token K-quant GEMV
+([`GGML_CANN_KQUANT_GEMV`](#ggml_cann_kquant_gemv), enabled by default with zero
+weight-cache HBM overhead), and optional grouped MoE prefill
+([`GGML_CANN_KQUANT_FEW_ROW`](#ggml_cann_kquant_few_row)).
+
 The 950PR build also enables:
 
 - **1-D pooling** (`GGML_OP_POOL_1D`, `AVG` and `MAX`), **I32 `GGML_OP_CPY`**,
@@ -456,6 +462,68 @@ another stream may wait for the fill; ordinary hits do not synchronize the devic
 With tests enabled, build `test-cann-kquant-cache`
 and run `ctest --test-dir <build> -R '^test-cann-kquant-cache-' --output-on-failure`
 on an idle device. The test uses two backends on device 0 and synthetic weights.
+
+### GGML_CANN_KQUANT_GEMV
+
+**Enabled by default on Ascend 950PR (`on`).** Set `GGML_CANN_KQUANT_GEMV=off`
+before creating a backend to fall back to unpacked F32 `Mm` / `BatchMatMul` for
+single-token K-quant projections. Requires `GGML_CANN_KQUANTS=ON` on
+`Ascend950PR_95xx`.
+
+Fuses `Q3_K`, `Q4_K` and `Q6_K` dequantization with F32 dot-product
+accumulation directly in vector registers for:
+
+- **Single-token dense `MUL_MAT`** (`x->ne[1] == 1`, `K % 256 == 0`, `K <= 8192`)
+  when no `GGML_CANN_KQUANT_CACHE_MIB` F32 weight cache is active on that buffer.
+  Prefer leaving `GGML_CANN_KQUANT_CACHE_MIB=0` on 950PR so decode reads packed
+  quantized weights instead of 4× larger cached F32 matrices.
+- **Single-token routed `MUL_MAT_ID`** (`ids->ne[1] == 1`) for **any `top_k`**
+  (including variable/pruned `top_k < 8`), supporting both broadcast (gate/up)
+  and per-slot (down) activations while emitting `NaN` for out-of-range expert
+  IDs without reading weights.
+
+### GGML_CANN_KQUANT_FEW_ROW
+
+Experimental, **off by default**. Set `GGML_CANN_KQUANT_FEW_ROW=on` before
+creating a backend to accelerate grouped routed `MUL_MAT_ID` prefill on
+`Ascend950PR_9579`. Requires `GGML_CANN_KQUANTS=ON` (works in both eager and
+ACL Graph modes on 950PR). The kernels keep the original GGUF layout and F32
+activations and work independently of the F32 weight cache.
+
+Each eligible operation selects 8 of 256 experts and uses either a broadcast
+2048 → 512 projection or a per-slot 512 → 2048 projection. The I32 routing
+table must be 32-byte aligned with a row stride of 8 or 256 elements. `Q3_K`,
+`Q4_K` and `Q6_K` all use register-based SIMD unpacking.
+
+- **1 token:** handled by fused GEMV when `GGML_CANN_KQUANT_GEMV=on`; when
+  `GGML_CANN_KQUANT_GEMV=off`, unpacks the selected experts directly while
+  keeping the original matmul shapes (no grouping or routing scratch needed).
+- **8–128 tokens:** group up to eight rows per expert and use batched matmul.
+  At 128 tokens the backend reserves at most 352 groups for 1,024 selections.
+  Empty groups skip unpacking, but matmul still computes padded rows, so
+  workloads with little expert reuse may be slower.
+- **Other token counts, Top-K values or supported layouts:** keep the original
+  per-token path (or fused GEMV for `T = 1`). Eligibility is checked per
+  operation, including when the model varies Top-K by layer or phase. Changing
+  the matmul shape can affect rounding, notably for Top-6 and Top-7.
+
+Use `-b 128 -ub 128` to allow a full 128-token microbatch. When comparing
+outputs with the option off and on, keep the microbatch size fixed: changing
+it can change floating-point results even with the option off.
+
+The first grouped operation on each backend allocates about 27.52 MiB of
+scratch outside the weight cache budget, in addition to the normal temporary
+weights and ACLNN workspace. If this allocation would leave less than 2 GiB
+of free HBM or fails for lack of resources, the backend disables both fast
+paths until recreated.
+
+With tests enabled, compare both paths on an idle
+device 0 with at least 3 GiB free. Check that the test runs rather than skips:
+
+```sh
+cmake --build build-950pr --target test-cann-kquant-few-row
+ctest --test-dir build-950pr -R '^test-cann-kquant-few-row$' --output-on-failure
+```
 
 ### GGML_CANN_ACL_GRAPH
 

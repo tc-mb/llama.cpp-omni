@@ -8,6 +8,9 @@
 #include <aclnnop/aclnn_copy.h>
 #include <aclnnop/aclnn_mm.h>
 #include <aclnnop/aclnn_reduce_sum.h>
+#ifdef ASCEND_950PR
+#    include <aclnnop/aclnn_index_select.h>
+#endif
 
 #include <algorithm>
 #include <memory>
@@ -26,6 +29,11 @@ int plan_index(ggml_type type) {
 }
 
 void * device_plan(ggml_backend_cann_context & ctx, ggml_type type) {
+#ifdef ASCEND_950PR
+    GGML_UNUSED(ctx);
+    GGML_UNUSED(type);
+    return nullptr;
+#else
     auto & cache = ctx.kquant_plans[plan_index(type)];
     if (!cache.cache) {
         GGML_ASSERT(!ctx.capturing_graph);
@@ -36,6 +44,7 @@ void * device_plan(ggml_backend_cann_context & ctx, ggml_type type) {
         ACL_CHECK(aclrtMemcpy(cache.cache, cache.size, table.get(), cache.size, ACL_MEMCPY_HOST_TO_DEVICE));
     }
     return cache.cache;
+#endif
 }
 
 // All dimensions and strides here are in GGML order.
@@ -99,6 +108,129 @@ void multiply(ggml_backend_cann_context & ctx, void * weights, void * input, voi
     }
 #endif
 }
+
+#ifdef ASCEND_950PR
+namespace few = cann_kquant::few_row;
+
+// Both gathers run on the compute stream, outside the multiply loop. No
+// unpacked weights need to survive either call, so IndexSelect can reuse work.
+void select_rows(ggml_backend_cann_context & ctx, ggml_cann_pool_alloc & work, float * input, int32_t * indices,
+                 float * output, int64_t width, int64_t rows, int64_t count) {
+    int64_t in[]  = {width, rows};
+    int64_t out[] = {width, count};
+    size_t nb[]   = {sizeof(float), width * sizeof(float)};
+    size_t ib[]   = {sizeof(int32_t)};
+    auto src = ggml_cann_create_tensor(input, ACL_FLOAT, sizeof(float), in, nb, 2);
+    auto ids = ggml_cann_create_tensor(indices, ACL_INT32, sizeof(int32_t), &count, ib, 1);
+    auto dst = ggml_cann_create_tensor(output, ACL_FLOAT, sizeof(float), out, nb, 2);
+    uint64_t size = 0;
+    aclOpExecutor * executor = nullptr;
+    ACL_CHECK(aclnnIndexSelectGetWorkspaceSize(src.get(), 0, ids.get(), dst.get(), &size, &executor));
+    ggml_cann_pool_alloc extra(ctx.pool());
+    void * scratch = size == 0 ? nullptr : (size <= work.actual_size ? work.get() : extra.alloc(size));
+    ACL_CHECK(aclnnIndexSelect(scratch, size, executor, ctx.stream()));
+}
+
+bool try_gemv(ggml_backend_cann_context & ctx, ggml_tensor * dst) {
+    auto * w = dst->src[0];
+    auto * x = dst->src[1];
+    const int64_t k = w->ne[0];
+    const int64_t m = w->ne[1];
+    if (k <= 0 || k > 8192 || k % 256 != 0 || m <= 0 ||
+        uintptr_t(x->data) % 32 != 0 || uintptr_t(dst->data) % 32 != 0) {
+        return false;
+    }
+    const uint32_t bytes = ggml_type_size(w->type);
+    if (dst->op == GGML_OP_MUL_MAT) {
+        if (x->ne[1] != 1) {
+            return false;
+        }
+        ggml_cann_gemv_k(ctx.stream(), w->data, x->data, nullptr, dst->data, bytes,
+                         uint32_t(k), uint32_t(m), 1, 1, 0, 0, ctx.kquant_cores);
+        return true;
+    }
+    auto * ids = dst->src[2];
+    if (ids->ne[1] != 1 || ids->ne[0] <= 0) {
+        return false;
+    }
+    ggml_cann_gemv_k(ctx.stream(), w->data, x->data, ids->data, dst->data, bytes,
+                     uint32_t(k), uint32_t(m), uint32_t(ids->ne[0]), uint32_t(x->ne[1]),
+                     uint32_t(w->ne[2]), w->nb[2], ctx.kquant_cores);
+    return true;
+}
+
+bool try_few_row(ggml_backend_cann_context & ctx, ggml_tensor * dst, void * map, ggml_cann_pool_alloc & work) {
+    constexpr int64_t hidden = 2048, intermediate = 512;
+    auto * w   = dst->src[0];
+    auto * x   = dst->src[1];
+    auto * ids = dst->src[2];
+    const int64_t k = w->ne[0];
+    const int64_t m = w->ne[1];
+    const bool down = x->ne[1] == few::top_k;
+    // BatchMatMul and the flattened Mm are not bitwise interchangeable for
+    // arbitrary shapes (notably Top-6/7). Keep the token path for those.
+    const bool single = ids->ne[1] == 1;
+    if (ids->ne[0] != few::top_k || (!single && ids->ne[1] < 8) ||
+        ids->ne[1] > few::max_tokens || w->ne[2] != few::experts ||
+        !((k == hidden && m == intermediate && x->ne[1] == 1) || (k == intermediate && m == hidden && down)) ||
+        (ids->nb[1] != few::top_k * sizeof(int32_t) && ids->nb[1] != few::experts * sizeof(int32_t)) ||
+        uintptr_t(ids->data) % 32 != 0) {
+        return false;
+    }
+
+    if (single) {
+        ggml_cann_unpack_selected_k(ctx.stream(), map, w->data, ids->data, work.get(), ggml_type_size(w->type),
+                                    k * m / tile, w->nb[2], ctx.kquant_cores);
+        multiply(ctx, work.get(), x->data, dst->data, k, down ? m : few::top_k * m, 1, down ? few::top_k : 1,
+                 k * sizeof(float), (down ? m : few::top_k * m) * sizeof(float));
+        return true;
+    }
+
+    // Reserve only the worst-case live groups, rounded to a full batch.
+    // Only the storage is reused: IDs at the same address may change on every call.
+    constexpr size_t max_values = few::capacity(few::entries) * few::rows * (hidden + intermediate);
+    constexpr size_t bytes = max_values * sizeof(float) + few::words * sizeof(int32_t);
+    auto & scratch = ctx.kquant_few_row_scratch;
+    if (!scratch.cache) {
+        if (ctx.capturing_graph) {
+            return false;
+        }
+        scratch.cache = cann_kquant::try_alloc_optional(bytes);
+        if (!scratch.cache) {
+            GGML_LOG_WARN("%s: insufficient scratch memory, disabling few-row K-quants for this context\n",
+                          ctx.name.c_str());
+            ctx.kquant_few_row = false;
+            return false;
+        }
+        scratch.size = bytes;
+        GGML_LOG_DEBUG("%s: allocated %zu bytes for few-row K-quant scratch\n", ctx.name.c_str(), bytes);
+    }
+
+    const int64_t entries = ids->ne[1] * few::top_k;
+    const int64_t groups  = few::capacity(entries);
+    const int64_t padded  = groups * few::rows;
+    auto * expanded = static_cast<float *>(scratch.cache);
+    auto * sorted   = expanded + padded * k;
+    auto * routes   = reinterpret_cast<int32_t *>(expanded + max_values);
+    ggml_cann_route_k(ctx.stream(), ids->data, routes, ids->ne[1], ids->nb[1], down);
+    select_rows(ctx, work, static_cast<float *>(x->data), routes + few::gather, expanded,
+                k, down ? entries : ids->ne[1], padded);
+
+    // At least ceil(entries/rows) groups, including invalid IDs. The first
+    // batch therefore overwrites every slot before any padded batch can read it.
+    GGML_ASSERT(entries >= few::batch * few::rows);
+    const size_t decoded = few::batch * k * m * sizeof(float);
+    GGML_ASSERT(decoded <= work.actual_size);
+    for (int64_t first = 0; first < groups; first += few::batch) {
+        ggml_cann_unpack_grouped_k(ctx.stream(), map, w->data, routes, work.get(), ggml_type_size(w->type),
+                                   k * m / tile, first, w->nb[2], ctx.kquant_cores);
+        multiply(ctx, work.get(), expanded + first * few::rows * k, sorted + first * few::rows * m,
+                 k, m, few::rows, few::batch, k * sizeof(float), m * sizeof(float));
+    }
+    select_rows(ctx, work, sorted, routes + few::restore, static_cast<float *>(dst->data), m, padded, entries);
+    return true;
+}
+#endif
 } // namespace
 
 #ifdef ASCEND_310P
@@ -198,6 +330,12 @@ void ggml_cann_compute_kquant(ggml_backend_cann_context & ctx, ggml_tensor * dst
         return;
     }
     if (dst->op == GGML_OP_MUL_MAT) {
+        auto * cache = cann_kquant::buffer_cache(w->buffer);
+#ifdef ASCEND_950PR
+        if (!cache && ctx.kquant_gemv && try_gemv(ctx, dst)) {
+            return;
+        }
+#endif
         // Keep the same row chunks and multiplication order on fills, hits and misses.
         const int64_t rows = std::min(m, max_elements / k / 8 * 8);
         auto submit = [&](float * cached, bool unpack) {
@@ -217,18 +355,28 @@ void ggml_cann_compute_kquant(ggml_backend_cann_context & ctx, ggml_tensor * dst
                 multiply(ctx, decoded, x->data, out, k, count, x->ne[1], 1, k * sizeof(float), m * sizeof(float));
             }
         };
-        auto * cache = cann_kquant::buffer_cache(w->buffer);
         if (!cache || !cache->use(ctx.device, ctx.stream(), w, submit, !ctx.capturing_graph)) {
             submit(nullptr, true);
         }
         return;
     }
 
+#ifdef ASCEND_950PR
+    if (ctx.kquant_gemv && try_gemv(ctx, dst)) {
+        return;
+    }
+#endif
+
     // Read routing IDs on the device. A row can be a narrow top-k view into
     // a full argsort. The family view's data already includes its LES offset.
     auto * ids = dst->src[2];
     const int64_t group = std::min(ids->ne[0], max_elements / (k * m));
     ggml_cann_pool_alloc work(ctx.pool(), group * k * m * sizeof(float));
+#ifdef ASCEND_950PR
+    if (ctx.kquant_few_row && try_few_row(ctx, dst, map, work)) {
+        return;
+    }
+#endif
     for (int64_t t = 0; t < ids->ne[1]; ++t) {
         for (int64_t start = 0; start < ids->ne[0]; start += group) {
             const int64_t count = std::min(group, ids->ne[0] - start);
