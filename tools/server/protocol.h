@@ -131,8 +131,8 @@ struct ParsedSessionInit {
     // closes every FC session; the constrained mask keeps the FSM consistent.
     bool fc_constrained = true;
     bool fc_greedy = true;          // decode_mode=greedy
-    std::vector<int> non_spoken_budgets_listening;  // [30]
-    std::vector<int> non_spoken_budgets_speaking;   // [15]
+    std::vector<int> non_spoken_budgets_listening;  // [45]
+    std::vector<int> non_spoken_budgets_speaking;   // [25]
 };
 
 struct ParsedInput {

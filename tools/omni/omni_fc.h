@@ -196,8 +196,8 @@ private:
 
 //
 struct FcBudgetSchedule {
-    static constexpr int kDefaultListening = 30;
-    static constexpr int kDefaultSpeaking  = 15;
+    static constexpr int kDefaultListening = 45;
+    static constexpr int kDefaultSpeaking  = 25;
 
     std::vector<int> non_spoken_listening = {kDefaultListening};
     std::vector<int> non_spoken_speaking  = {kDefaultSpeaking};
