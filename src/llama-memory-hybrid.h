@@ -88,6 +88,9 @@ public:
     llama_kv_cache * get_mem_attn() const;
     llama_memory_recurrent * get_mem_recr() const;
 
+protected:
+    bool seq_rm_blocked_by_repeated_pos(llama_seq_id seq_id, llama_pos p0, llama_pos p1) const;
+
 private:
     const llama_hparams & hparams;
 
