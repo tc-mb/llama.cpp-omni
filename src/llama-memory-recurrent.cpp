@@ -71,6 +71,8 @@ llama_memory_recurrent::llama_memory_recurrent(
 
     r_l.resize(n_layer);
     s_l.resize(n_layer);
+    // one PLE conv-history slot per layer; only the layers the file marks are filled
+    p_l.resize(n_layer);
 
     for (int i = 0; i < n_layer; i++) {
         if (filter && !filter(i)) {
@@ -103,6 +105,14 @@ llama_memory_recurrent::llama_memory_recurrent(
         ggml_format_name(s, "cache_s_l%d", i);
         r_l[i] = r;
         s_l[i] = s;
+
+        // qwen4exp PLE: the n-gram conv history needs its own row, separate from the
+        // delta-net conv state right next to it
+        if (hparams.ple_conv_state() > 0 && hparams.is_ple(i)) {
+            ggml_tensor * p = ggml_new_tensor_2d(ctx, type_r, hparams.ple_conv_state(), n_rows);
+            ggml_format_name(p, "cache_ple_r_l%d", i);
+            p_l[i] = p;
+        }
     }
 
     // allocate tensors and initialize the buffers to avoid NaNs in the padding
@@ -389,6 +399,19 @@ llama_pos llama_memory_recurrent::seq_pos_max(llama_seq_id seq_id) const {
     return result;
 }
 
+void llama_memory_recurrent::seq_recr_tail_set_pos(llama_seq_id seq_id, llama_pos pos) {
+    if (seq_id < 0 || (uint32_t) seq_id >= size) {
+        return;
+    }
+
+    const int32_t tail_id = cells[seq_id].tail;
+    if (tail_id < 0) {
+        return;
+    }
+
+    cells[tail_id].pos = pos;
+}
+
 void llama_memory_recurrent::set_rs_idx(llama_seq_id seq_id, uint32_t idx) {
     if (seq_id < 0 || (size_t) seq_id >= rs_idx.size()) {
         return;
@@ -638,7 +661,19 @@ bool llama_memory_recurrent::find_slot(const llama_ubatch & ubatch) {
         const int32_t cell_id = s + min;
         auto & cell = cells[cell_id];
 
-        if (cell.pos >= 0 && last_pos != cell.pos + (llama_pos) n_seq_tokens) {
+        // A canvas can have several embeddings per cache position. Allow ties
+        // without hiding gaps or a backwards step inside the microbatch.
+        bool consecutive = cell.pos < 0 || last_pos == cell.pos + (llama_pos) n_seq_tokens;
+        if (!ubatch.token && ubatch.is_pos_2d() && hparams.rope_section_order == LLAMA_ROPE_SECTION_ORDER_ZYXT) {
+            consecutive = true;
+            llama_pos prev = cell.pos;
+            for (uint32_t j = 0; j < n_seq_tokens; ++j) {
+                const llama_pos p = ubatch.pos[i + j];
+                consecutive &= prev < 0 || p == prev || p == prev + 1;
+                prev = p;
+            }
+        }
+        if (!consecutive) {
             // What should happen when the pos backtracks or skips a value?
             // Clearing the state mid-batch would require special-casing which isn't done.
             LLAMA_LOG_WARN("%s: non-consecutive token position %d after %d for sequence %d with %u new tokens\n",
@@ -1234,11 +1269,22 @@ uint32_t llama_memory_recurrent_context::get_size() const {
 }
 
 ggml_tensor * llama_memory_recurrent_context::get_r_l(int32_t il) const {
-    return mem->r_l[il];
+    if ((size_t) il >= mem->r_l.size() || mem->r_l[il] == nullptr) {
+        LLAMA_LOG_ERROR("%s: no r_l for layer %d (size %zu)\n", __func__, il, mem->r_l.size());
+    }
+    return (size_t) il < mem->r_l.size() ? mem->r_l[il] : nullptr;
 }
 
 ggml_tensor * llama_memory_recurrent_context::get_s_l(int32_t il) const {
     return mem->s_l[il];
+}
+
+ggml_tensor * llama_memory_recurrent_context::get_p_l(int32_t il) const {
+    // a PLE module exists only on the layers the file marks, so guard the index
+    if ((size_t) il >= mem->p_l.size()) {
+        return nullptr;
+    }
+    return mem->p_l[il];
 }
 
 int32_t llama_memory_recurrent_context::s_copy(int i) const {

@@ -9,6 +9,7 @@
 
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -142,6 +143,7 @@ enum llm_type {
     LLM_TYPE_744B_A40B, // GLM-5
     LLM_TYPE_E2B,
     LLM_TYPE_E4B,
+    LLM_TYPE_A3B,       // Qwen4 / Qwen3.8-Flash-Next
 };
 
 std::string llama_rope_scaling_type_name(llama_rope_scaling_type rope_scaling_type);
@@ -216,6 +218,11 @@ struct llama_layer_nextn {
     struct ggml_tensor * shared_head_head_s    = nullptr;
     struct ggml_tensor * shared_head_head_in_s = nullptr;
     struct ggml_tensor * shared_head_norm      = nullptr;
+
+    // qwen4exp MTP: the draft block carries its own hyper-connection mixer for the head
+    struct ggml_tensor * hc_head_norm = nullptr;
+    struct ggml_tensor * hc_head_down = nullptr;
+    struct ggml_tensor * hc_head_up   = nullptr;
 };
 
 struct llama_layer {
@@ -520,6 +527,36 @@ struct llama_layer {
     struct llama_layer_shortconv shortconv;
 
     struct llama_layer_nextn nextn;
+
+    // qwen4exp: hyper-connections (two modules per layer: attn and ffn)
+    struct ggml_tensor * hc_attn_norm   = nullptr;
+    struct ggml_tensor * hc_attn_down   = nullptr;
+    struct ggml_tensor * hc_attn_up     = nullptr;
+    struct ggml_tensor * hc_attn_inject = nullptr;
+    struct ggml_tensor * hc_ffn_norm    = nullptr;
+    struct ggml_tensor * hc_ffn_down    = nullptr;
+    struct ggml_tensor * hc_ffn_up      = nullptr;
+    struct ggml_tensor * hc_ffn_inject  = nullptr;
+
+    // qwen4exp: per-layer n-gram embeddings (PLE)
+    struct ggml_tensor * ple_key        = nullptr;
+    struct ggml_tensor * ple_value      = nullptr;
+    struct ggml_tensor * ple_norm_key   = nullptr;
+    struct ggml_tensor * ple_norm_query = nullptr;
+    struct ggml_tensor * ple_norm_conv  = nullptr;
+    struct ggml_tensor * ple_conv1d     = nullptr;
+
+    // qwen4exp: weights the converter may fuse, [a | b] in one tensor
+    struct ggml_tensor * hc_attn_down_inject = nullptr;
+    struct ggml_tensor * hc_ffn_down_inject  = nullptr;
+    struct ggml_tensor * wqkv_z              = nullptr;
+    struct ggml_tensor * ssm_beta_alpha_cat  = nullptr;
+
+    // qwen4exp QSA: the lightning indexer's own q/k projections and norms
+    struct ggml_tensor * index_q_proj = nullptr;
+    struct ggml_tensor * index_k_proj = nullptr;
+    struct ggml_tensor * index_q_norm = nullptr;
+    struct ggml_tensor * index_k_norm = nullptr;
 };
 
 struct llama_device {
@@ -578,6 +615,14 @@ struct llama_model {
     struct ggml_tensor * altup_proj           = nullptr;
     struct ggml_tensor * altup_unembd_proj    = nullptr;
     struct ggml_tensor * per_layer_tok_embd   = nullptr;
+    // qwen4exp: the FP8 PLE table keeps its per-tensor scale beside it
+    struct ggml_tensor * per_layer_tok_embd_s = nullptr;
+    // qwen4exp: alias the per-tensor scale the arch file reads
+    struct ggml_tensor * per_layer_tok_embd_scale = nullptr;
+
+    // qwen4exp: tensors whose rows are gathered on demand and must not be prefetched whole
+    std::unordered_set<const struct ggml_tensor *> can_prefetch;
+
     struct ggml_tensor * per_layer_model_proj = nullptr;
     struct ggml_tensor * per_layer_proj_norm  = nullptr;
 
@@ -590,6 +635,11 @@ struct llama_model {
     struct ggml_tensor * dspark_markov_w2   = nullptr;
     struct ggml_tensor * dspark_conf_proj   = nullptr;
     struct ggml_tensor * dspark_conf_proj_b = nullptr;
+
+    // qwen4exp: the head's hyper-connection mixer (replaces output_norm)
+    struct ggml_tensor * hc_head_norm = nullptr;
+    struct ggml_tensor * hc_head_down = nullptr;
+    struct ggml_tensor * hc_head_up   = nullptr;
 
     // unified vector to store target-model extracted layer ids in eagle3, dflash, etc.
     std::vector<int32_t> target_layer_ids;
@@ -664,6 +714,8 @@ struct llama_model {
     /// 由 `LLAMA_MOE_DECODE_WINDOW` 决定（`auto` = bank / MoE 层数）。
     int32_t moe_decode_window() const;
 
+    int32_t moe_prefill_resident() const;
+
     /// 每层的 decode 窗口宽度（**按 MoE 层序号**，不含预读暂存区）。
     ///
     /// 为什么需要按层：实测各层的「窗口容量→miss」曲线差别很大 —— layer 0 要到
@@ -713,6 +765,14 @@ protected:
 
     struct impl;
     std::unique_ptr<impl> pimpl;
+
+private:
+    friend class llama_moe_slot_runtime;
+    // Contexts share the model's physical expert tensors. Disable cross-phase reuse
+    // for a group of overlapping runtimes until all members of that group are gone.
+    mutable std::mutex moe_window_users_mutex;
+    struct moe_window_group;
+    mutable std::weak_ptr<moe_window_group> moe_window_users;
 };
 
 llama_model * llama_model_create(llm_arch arch, const llama_model_params & params);
@@ -731,6 +791,14 @@ struct llama_model_base : public llama_model {
     const int TENSOR_NOT_REQUIRED;
     const int TENSOR_SKIP;
     const int TENSOR_SKIP_IF_VIRTUAL;
+    const int TENSOR_ALLOW_RESHAPE;
+    const int TENSOR_READ_LAZY;
+
+    struct nextn_flags_t {
+        int trunk; // TENSOR_NOT_REQUIRED when the file holds only the NextN layers
+        int mtp;   // TENSOR_NOT_REQUIRED when the file holds only the trunk, TENSOR_SKIP when MTP is not loaded
+    };
+    nextn_flags_t nextn_flags(llama_model_loader & ml, llm_tensor trunk_probe = LLM_TENSOR_ATTN_NORM) const;
 
     explicit llama_model_base(const llama_model_params & params);
     virtual ~llama_model_base() = default;
@@ -782,6 +850,7 @@ const char * llm_type_name(llm_type type);
 // note: cast to int64_t since we will use these for the tensor dimensions
 #define LLAMA_LOAD_LOCALS \
     const int     n_layer        = hparams.n_layer;          GGML_UNUSED(n_layer); \
+    const int     n_layer_all    = hparams.n_layer_all;      GGML_UNUSED(n_layer_all); \
     const int64_t n_head         = hparams.n_head();         GGML_UNUSED(n_head); \
     const int64_t n_head_kv      = hparams.n_head_kv();      GGML_UNUSED(n_head_kv); \
     const int64_t n_embd         = hparams.n_embd;           GGML_UNUSED(n_embd); \

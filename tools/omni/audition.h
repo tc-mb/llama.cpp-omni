@@ -93,7 +93,8 @@ bool preprocess_audio(
         const float * samples,
         size_t n_samples,
         const whisper_filters & filters,
-        std::vector<whisper_mel> & output);
+        std::vector<whisper_mel> & output,
+        bool fixed_floor = false);
 
 } // namespace whisper_preprocessor
 
@@ -180,3 +181,13 @@ void audition_whisper_free_kv_cache(struct audition_ctx * ctx);
 
 // Clear KV cache and reset iteration counter (call before processing new audio sequence)
 void audition_whisper_clear_kv_cache(struct audition_ctx * ctx);
+
+bool audition_decode_audio(const unsigned char * data, size_t len, std::vector<float> & pcm);
+// Start a new streaming session: drops buffered audio and the encoder cache.
+void audition_stream_reset(struct audition_ctx * ctx);
+// Feed PCM of one unit. Returns token count, 0 if more audio is needed, -1 on error.
+int audition_stream_encode(struct audition_ctx * ctx, int n_threads, const float * pcm, size_t n_samples,
+                           std::vector<float> & out);
+// Offline chunked encode (reference audio). Returns token count, -1 on error.
+int audition_offline_encode_chunked(struct audition_ctx * ctx, int n_threads, const float * pcm, size_t n_samples,
+                                    std::vector<float> & out);

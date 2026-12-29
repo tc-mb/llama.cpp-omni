@@ -348,6 +348,7 @@ enum projector_type {
     PROJECTOR_TYPE_MINICPMV4_6,
     PROJECTOR_TYPE_MINICPMV4_7,
     PROJECTOR_TYPE_MINICPM_OCR_1_0,
+    PROJECTOR_TYPE_MINICPMO5,
     PROJECTOR_TYPE_GRANITE_SPEECH,
     PROJECTOR_TYPE_MIMOVL,
     PROJECTOR_TYPE_UNKNOWN,
@@ -399,6 +400,7 @@ static std::map<projector_type, std::string> PROJECTOR_TYPE_NAMES = {
     { PROJECTOR_TYPE_MINICPMV4_6, "minicpmv4_6"},
     { PROJECTOR_TYPE_MINICPMV4_7, "minicpmv4_7"},
     { PROJECTOR_TYPE_MINICPM_OCR_1_0, "minicpm_ocr_1_0"},
+    { PROJECTOR_TYPE_MINICPMO5, "minicpmo5"},
     { PROJECTOR_TYPE_GRANITE_SPEECH, "granite_speech"},
     { PROJECTOR_TYPE_MIMOVL,     "mimovl"},
 };
@@ -417,6 +419,12 @@ struct clip_image_u8 {
     int nx;
     int ny;
 
+    // Size before any crop the preprocessor applied. 0 means "the same as nx/ny". The patch
+    // grid a tile was cut from decides its position embedding even when the tensor handed to
+    // the model is a fixed shape, so it has to survive the crop.
+    int src_nx = 0;
+    int src_ny = 0;
+
     std::vector<uint8_t> buf;
 };
 
@@ -427,6 +435,10 @@ struct clip_image_u8 {
 struct clip_image_f32 {
     int nx;
     int ny;
+
+    // See clip_image_u8::src_nx.
+    int src_nx = 0;
+    int src_ny = 0;
 
     std::vector<float> buf;
 };

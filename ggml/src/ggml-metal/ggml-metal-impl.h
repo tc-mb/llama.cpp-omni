@@ -1,6 +1,9 @@
 #ifndef GGML_METAL_IMPL
 #define GGML_METAL_IMPL
 
+#define GGML_METAL_TRANSPOSE_TILE 32
+#define GGML_METAL_MM_ID_COLS 32
+
 // kernel parameters for mat-mat threadgroups
 //
 // TODO: become function constants
@@ -13,6 +16,18 @@
 #define N_MM_BLOCK_Y 2
 #define N_MM_SIMD_GROUP_X 2
 #define N_MM_SIMD_GROUP_Y 2
+#define N_MM_TILE_ROWS (SZ_SIMDGROUP * N_MM_BLOCK_Y * N_MM_SIMD_GROUP_Y)
+#define N_MM_TILE_COLS (SZ_SIMDGROUP * N_MM_BLOCK_X * N_MM_SIMD_GROUP_X)
+
+// Output work per threadgroup for the prepacked F16 path.
+#define N_MM_PACKED_ROWS 16
+#define N_MM_PACKED_COLS 64
+#define N_MM_PACKED_SIMDGROUPS 2
+
+// Two SIMD groups cover a 768-element vector using 16 products per lane.
+#define N_SWIGLU_MV_K     768
+#define N_SWIGLU_MV_GROUPS  2
+#define N_SWIGLU_MV_ROWS    4
 
 // kernel parameters for mat-vec threadgroups
 //
@@ -50,6 +65,7 @@
 
 #define N_R0_Q4_K 2
 #define N_SG_Q4_K 2
+#define N_R0_Q4_K_ID_SHORT 8
 
 #define N_R0_Q5_K 1
 #define N_SG_Q5_K 2
@@ -101,6 +117,7 @@
 #define FC_SUM_ROWS                    1400
 #define FC_UPSCALE                     1500
 #define FC_GATED_DELTA_NET             1600
+#define FC_LIGHTNING_INDEXER           2200
 #define FC_GROUP_NORM                  2500
 
 // op-specific constants
@@ -109,6 +126,12 @@
 
 #define OP_FLASH_ATTN_EXT_VEC_NQPSG 1
 #define OP_FLASH_ATTN_EXT_VEC_NCPSG 32
+
+#define OP_LIGHTNING_INDEXER_DK    128
+#define OP_LIGHTNING_INDEXER_NHPTG   8
+#define OP_LIGHTNING_INDEXER_NKPSG   8
+#define OP_LIGHTNING_INDEXER_NSG     8
+#define OP_LIGHTNING_INDEXER_NBPTG   8
 
 #define OP_UNARY_NUM_SCALE      10
 #define OP_UNARY_NUM_FILL       11
@@ -145,6 +168,9 @@
 
 #define OP_SUM_ROWS_NUM_SUM_ROWS 10
 #define OP_SUM_ROWS_NUM_MEAN     11
+#define OP_SUM_ROWS_NUM_DOT      12
+#define OP_SUM_ROWS_NUM_DOT_FRAMES 13
+#define N_SUM_ROWS_DOT_FRAMES       4
 
 // kernel argument structs
 //
@@ -234,6 +260,22 @@ typedef struct {
     uint64_t offs;
     uint64_t o1[8];
 } ggml_metal_kargs_bin;
+
+typedef struct {
+    uint64_t scale_batch_stride;
+    uint64_t shift_batch_stride;
+    uint32_t width;
+    uint32_t rows;
+    uint32_t has_shift;
+} ggml_metal_kargs_channel_mul_add;
+
+typedef struct {
+    uint64_t channel_stride;
+    uint64_t plane_stride;
+    uint32_t width;
+    uint32_t channels;
+    float bias;
+} ggml_metal_kargs_hift_snake;
 
 typedef struct {
     int64_t ne0;
@@ -602,6 +644,7 @@ typedef struct {
 typedef struct {
     int32_t  IC;
     int32_t  IL;
+    int32_t  OL;
     int32_t  K;
     int32_t  s0;
     uint64_t nb0;
@@ -654,6 +697,7 @@ typedef struct {
 typedef struct {
     uint64_t  ofs0;
     uint64_t  ofs1;
+    uint64_t  stride_w;
     int32_t  IW;
     int32_t  IH;
     int32_t  CHW;
@@ -1176,5 +1220,22 @@ typedef struct {
 typedef struct {
     int64_t  np;
 } ggml_metal_kargs_opt_step_sgd;
+
+typedef struct {
+    int32_t  n_kv;
+    int32_t  n_batch;
+    int32_t  mask_ne3;
+    uint64_t nb1;
+    uint64_t nb3;
+    uint64_t nbq1;
+    uint64_t nbq2;
+    uint64_t nbq3;
+    uint64_t nbk2;
+    uint64_t nbk3;
+    uint64_t nbw1;
+    uint64_t nbw3;
+    uint64_t nbm1;
+    uint64_t nbm3;
+} ggml_metal_kargs_lightning_indexer;
 
 #endif // GGML_METAL_IMPL

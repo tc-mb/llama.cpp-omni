@@ -129,6 +129,9 @@ public:
 
     bool get_can_shift() const override;
 
+    void set_mrope_shift(bool enable) override { mrope_shift = enable; }
+    bool get_mrope_shift() const override { return mrope_shift; }
+
     void clear(bool data) override;
 
     bool seq_rm  (llama_seq_id seq_id,                              llama_pos p0, llama_pos p1) override;
@@ -146,6 +149,47 @@ public:
 
     void state_write(llama_io_write_i & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) const override;
     void state_read (llama_io_read_i  & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) override;
+
+    // qwen4exp QSA: drop everything a sequence holds. A failed sparse-attention restore
+    // needs the sequence gone before the retry, and the caller does not care whether the
+    // stale K/V rows are zeroed (the cells are free, so no graph reads them).
+    void state_clear(llama_seq_id seq_id) {
+        if (seq_id == -1) {
+            clear(true);
+            return;
+        }
+        seq_rm(seq_id, -1, -1);
+    }
+
+    // qwen4exp QSA: storage accessors the sparse-attention graph needs
+    ggml_tensor * get_k_storage(int32_t il) const {
+        const int32_t ikv = map_layer_ids.at(il);
+        return layers[ikv].k;
+    }
+
+    uint32_t get_n_seq_max() const { return n_seq_max; }
+
+    uint32_t get_stream(llama_seq_id seq_id) const {
+        GGML_ASSERT(seq_id >= 0 && (size_t) seq_id < seq_to_stream.size());
+        return seq_to_stream[seq_id];
+    }
+
+    // qwen4exp QSA: reads a stream's cell bookkeeping (positions, sequence sets) without
+    // touching the K/V tensors, so the indexer can block-pool on the same occupancy.
+    const llama_kv_cells & get_cells(llama_seq_id seq_id) const {
+        GGML_ASSERT(seq_id >= -1 && (seq_id == -1 || (size_t) seq_id < seq_to_stream.size()));
+        return v_cells[seq_id < 0 ? 0 : seq_to_stream[seq_id]];
+    }
+
+    // qwen4exp QSA: like state_read, but reports the slot layout it restored so a second
+    // cache (the indexer) can be restored onto the same cells. sinfos_in is accepted for
+    // call symmetry; this cache is the authority on layout, so it is not consulted.
+    void state_read_sinfo(
+            llama_io_read_i & io,
+               llama_seq_id   seq_id,
+      llama_state_seq_flags   flags,
+          slot_info_vec_t *   sinfos_out,
+    const slot_info_vec_t *   sinfos_in);
 
     //
     // llama_kv_cache specific API
@@ -206,11 +250,33 @@ public:
 
     void set_input_k_shift(ggml_tensor * dst) const;
 
-    void set_input_kq_mask   (ggml_tensor * dst, const llama_ubatch * ubatch, bool causal_attn) const;
+    void set_input_kq_mask   (ggml_tensor * dst, const llama_ubatch * ubatch, bool causal_attn, const slot_info & sinfo) const;
     void set_input_pos_bucket(ggml_tensor * dst, const llama_ubatch * ubatch) const;
 
     void set_input_k_rot(ggml_tensor * dst) const;
     void set_input_v_rot(ggml_tensor * dst) const;
+
+    // Collect pos-ordered (stable by cell index) T/H/W for seq_id. T=pos, H=ext.y, W=ext.x.
+    bool collect_seq_thw(
+            llama_seq_id              seq_id,
+            std::vector<llama_pos> & out_t,
+            std::vector<llama_pos> & out_h,
+            std::vector<llama_pos> & out_w) const;
+
+    // Canvas kv_surgery: inverse-rotate full-attn keys from old T/H/W onto new T/H/W
+    // (IMROPE section-wise), then update cell pos/ext. `old_t/h/w` and `new_t/h/w`
+    // describe the suffix starting at sequence index `start` (pos-ordered cells).
+    // Empty `ils` = every layer in this cache. Caller must apply pending K-shift first.
+    bool realign_seq_canvas_keys(
+            llama_seq_id                 seq_id,
+            int32_t                     start,
+            const std::vector<llama_pos> & old_t,
+            const std::vector<llama_pos> & old_h,
+            const std::vector<llama_pos> & old_w,
+            const std::vector<llama_pos> & new_t,
+            const std::vector<llama_pos> & new_h,
+            const std::vector<llama_pos> & new_w,
+            const std::vector<int32_t>  * ils = nullptr);
 
 private:
     const llama_model & model;
@@ -241,6 +307,8 @@ private:
 
     // env: LLAMA_ATTN_ROT_DISABLE
     bool attn_rot_k = false;
+
+    bool mrope_shift = false;
     bool attn_rot_v = false;
 
     // if all layers participating in the cache have constant head size, the value is stored here
@@ -374,7 +442,11 @@ public:
     // the indices address the global KV cache (not per stream) - this is not relevant for the user of this API, but
     //   helps understand the implementation logic of cpy_k and cpy_v
     ggml_tensor * build_input_k_idxs(ggml_context * ctx, const llama_ubatch & ubatch) const;
-    ggml_tensor * build_input_v_idxs(ggml_context * ctx, const llama_ubatch & ubatch) const;
+
+    // qwen4exp PLE: for each token of `ubatch`, find the token ids at the `n_prev`
+    // preceding positions in its sequence. A position with no cached cell reads as -1.
+    // apply() has already stored the current ubatch, so its own tokens are visible.
+    void get_prev_tokens(const llama_ubatch & ubatch, int32_t n_prev, std::vector<llama_token> & out) const;    ggml_tensor * build_input_v_idxs(ggml_context * ctx, const llama_ubatch & ubatch) const;
 
     ggml_tensor * build_input_k_rot(ggml_context * ctx) const;
     ggml_tensor * build_input_v_rot(ggml_context * ctx) const;

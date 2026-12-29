@@ -8,6 +8,10 @@
 #define LLAMA_MAX_SEQ 256
 
 struct llama_cparams {
+    // qwen4exp: optional operator fusions, off unless a backend opts in
+    bool fused_dsv4_hc_pre  = false;
+    bool fused_dsv4_hc_post = false;
+    bool fused_top_k_mask    = false;
     uint32_t n_ctx;           // context size used during inference
     uint32_t n_ctx_seq;       // context for a single sequence
     uint32_t n_batch;
@@ -32,10 +36,16 @@ struct llama_cparams {
     float yarn_beta_slow;
 
     bool embeddings;
+    bool external_output_head;
     bool embeddings_pre_norm;        // also extract the hidden state before the final output norm
-    bool embeddings_pre_norm_masked; // extract for only rows where batch.logits != 0
+    bool embeddings_pre_norm_masked;
+    // qwen4exp: MTP hidden-state extraction variants, off unless the caller asks
+    bool embeddings_nextn        = false;
+    bool embeddings_nextn_masked = false; // extract for only rows where batch.logits != 0
     bool causal_attn;
     bool offload_kqv;
+    // qwen4exp: replay the recurrent state on rollback; off in this tree
+    bool rs_replay = false;
     bool flash_attn;
     bool auto_fa;
     bool fused_gdn_ar;       // use fused gated delta net (autoregressive)

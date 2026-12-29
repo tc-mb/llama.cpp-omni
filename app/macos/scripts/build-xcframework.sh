@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# Native macOS (arm64, not Catalyst). Build from this checkout, or an explicit LLAMA_SRC override.
+set -euo pipefail
+
+app="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+: "${LLAMA_SRC:=}"
+root="$(cd -- "${LLAMA_SRC:-${app}/../..}" && pwd)"
+: "${MACOS_MIN_OS:=26.0}"
+: "${JOBS:=$(sysctl -n hw.ncpu 2>/dev/null || echo 8)}"
+
+if [[ ! -f "${root}/CMakeLists.txt" || ! -d "${root}/tools/mtmd" || ! -f "${root}/tools/omni/omni-ios.h" ]]; then
+    echo "error: ${root} is not a llama.cpp-omni checkout" >&2
+    exit 1
+fi
+if ! grep -q 'omni_ios_create_live' "${root}/tools/omni/omni-ios.h"; then
+    echo "error: ${root}/tools/omni/omni-ios.h does not declare omni_ios_create_live" >&2
+    exit 1
+fi
+
+if [[ -n "${CMAKE_GENERATOR:-}" ]]; then
+    generator="${CMAKE_GENERATOR}"
+elif command -v ninja >/dev/null 2>&1; then
+    generator="Ninja"
+else
+    generator="Unix Makefiles"
+fi
+case "${generator}" in
+    Ninja)            gen_slug="ninja" ;;
+    "Unix Makefiles") gen_slug="make" ;;
+    *)                gen_slug="$(printf '%s' "${generator}" | tr '[:upper:] ' '[:lower:]-' | tr -cd 'a-z0-9_-')" ;;
+esac
+
+out="${app}/build/native-${gen_slug}"
+if [[ -f "${out}/CMakeCache.txt" ]]; then
+    cached_src="$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "${out}/CMakeCache.txt" | head -n 1)"
+    if [[ -n "${cached_src}" && "${cached_src}" != "${root}" ]]; then
+        rm -rf -- "${out}"
+    fi
+fi
+
+mkdir -p "${out}" "${app}/thirdparty" "${app}/Config"
+
+echo "==> engine source: ${root}"
+echo "==> generator: ${generator} (build dir: ${out})"
+
+# Probe ONLY what src/llama-moe-experts.cpp actually reads (les.moe.layout).
+# Do not emit unsupported packings such as descriptor.
+layouts=""
+conds=""
+if [[ -f "${root}/src/llama-moe-experts.cpp" ]] && grep -q 'les.moe.layout' "${root}/src/llama-moe-experts.cpp"; then
+    layouts="layout"
+    conds="LCOMNI_EXPERTS_LAYOUT"
+fi
+if [[ -n "${layouts}" ]]; then
+    echo "==> streamed experts: readable packings = ${layouts}"
+else
+    echo "==> streamed experts: none (MoE models must be loadable whole)"
+fi
+
+cmake -S "${root}" -B "${out}" -G "${generator}" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_OSX_ARCHITECTURES=arm64 \
+    -DCMAKE_OSX_SYSROOT=macosx \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOS_MIN_OS}" \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DLLAMA_BUILD_COMMON=ON \
+    -DLLAMA_BUILD_TOOLS=ON \
+    -DLLAMA_BUILD_APP=OFF \
+    -DLLAMA_BUILD_EXAMPLES=OFF \
+    -DLLAMA_BUILD_SERVER=OFF \
+    -DLLAMA_BUILD_TESTS=OFF \
+    -DLLAMA_OPENSSL=OFF \
+    -DGGML_RPC=OFF \
+    -DGGML_NATIVE=OFF \
+    -DGGML_OPENMP=OFF \
+    -DGGML_METAL=ON \
+    -DGGML_METAL_EMBED_LIBRARY=ON \
+    -DGGML_BLAS=ON \
+    -DGGML_BLAS_VENDOR=Apple \
+    -DENABLE_COREML=ON
+
+cmake --build "${out}" --target mtmd omni --parallel "${JOBS}"
+
+libs=(
+    "${out}/src/libllama.a"
+    "${out}/ggml/src/libggml.a"
+    "${out}/ggml/src/libggml-base.a"
+    "${out}/ggml/src/libggml-cpu.a"
+    "${out}/ggml/src/ggml-metal/libggml-metal.a"
+    "${out}/ggml/src/ggml-blas/libggml-blas.a"
+    "${out}/tools/mtmd/libmtmd.a"
+    "${out}/tools/omni/libomni.a"
+    "${out}/tools/omni/libomni_fc_protocol.a"
+    "${out}/common/libllama-common.a"
+    "${out}/common/libllama-common-base.a"
+)
+for lib in "${libs[@]}"; do
+    if [[ ! -f "${lib}" ]]; then
+        echo "error: missing ${lib}" >&2
+        exit 1
+    fi
+done
+
+stage="$(mktemp -d "${out}/package.XXXXXX")"
+trap 'rm -rf -- "${stage}"' EXIT
+mkdir -p "${stage}/Headers"
+
+cp "${root}/include/llama.h"             "${stage}/Headers/"
+cp "${root}/ggml/include/ggml.h"         "${stage}/Headers/"
+cp "${root}/ggml/include/ggml-opt.h"     "${stage}/Headers/"
+cp "${root}/ggml/include/ggml-alloc.h"   "${stage}/Headers/"
+cp "${root}/ggml/include/ggml-backend.h" "${stage}/Headers/"
+cp "${root}/ggml/include/ggml-cpu.h"     "${stage}/Headers/"
+cp "${root}/ggml/include/ggml-metal.h"   "${stage}/Headers/"
+cp "${root}/ggml/include/ggml-blas.h"    "${stage}/Headers/"
+cp "${root}/ggml/include/gguf.h"         "${stage}/Headers/"
+cp "${root}/tools/mtmd/mtmd.h"           "${stage}/Headers/"
+cp "${root}/tools/mtmd/mtmd-helper.h"    "${stage}/Headers/"
+cp "${root}/tools/omni/omni-ios.h"       "${stage}/Headers/"
+
+cat > "${stage}/Headers/module.modulemap" <<'MODMAP'
+module llama {
+    header "llama.h"
+    header "ggml.h"
+    header "ggml-opt.h"
+    header "ggml-alloc.h"
+    header "ggml-backend.h"
+    header "ggml-cpu.h"
+    header "ggml-metal.h"
+    header "ggml-blas.h"
+    header "gguf.h"
+    header "mtmd.h"
+    header "mtmd-helper.h"
+    header "omni-ios.h"
+    export *
+    link "c++"
+    link framework "Accelerate"
+    link framework "CoreML"
+    link framework "Metal"
+    link framework "MetalKit"
+    link framework "Foundation"
+}
+MODMAP
+
+xcrun libtool -static -o "${stage}/libllama.a" "${libs[@]}"
+xcodebuild -create-xcframework -library "${stage}/libllama.a" -headers "${stage}/Headers" \
+    -output "${stage}/llama.xcframework"
+
+cat > "${stage}/Engine.xcconfig" <<EOF
+// Generated by scripts/build-xcframework.sh. Do not edit by hand.
+// Describes the framework currently in thirdparty/; regenerate by rebuilding that.
+//
+// One Swift compilation condition per readable streamed-expert packing; the app offers a
+// streamed-expert model only when its packing is compiled in.
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = \$(inherited)${conds:+ ${conds}}
+EOF
+
+# Replace only our generated products after all build and packaging steps succeed.
+dest="${app}/thirdparty/llama.xcframework"
+if [[ -e "${dest}" ]]; then mv "${dest}" "${stage}/previous.xcframework"; fi
+mv "${stage}/llama.xcframework" "${dest}"
+mv "${stage}/Engine.xcconfig" "${app}/Config/Engine.xcconfig"
+printf 'Built %s\n' "${dest}"
+printf 'Wrote %s (%s)\n' "${app}/Config/Engine.xcconfig" "${conds:-no streamed experts}"

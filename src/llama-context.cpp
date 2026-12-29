@@ -33,7 +33,7 @@ static llm_graph_type ctx_type_to_graph_type(llama_context_type ctx_type) {
 
 llama_context::llama_context(
         const llama_model & model,
-              llama_context_params params) :
+              llama_context_params params, bool external_head) :
     model(model),
     moe_slots(model.moe_slot_bank_enabled() ? std::make_unique<llama_moe_slot_runtime>(model) : nullptr),
     cvec(std::make_unique<llama_adapter_cvec>()),
@@ -60,7 +60,10 @@ llama_context::llama_context(
         cparams.n_rs_seq = 0;
     }
 
-    cparams.embeddings                  = params.embeddings;
+    cparams.external_output_head        = external_head && model.arch == LLM_ARCH_LLAMA &&
+                                          params.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT &&
+                                          !(params.samplers && params.n_samplers);
+    cparams.embeddings                  = params.embeddings || external_head;
     cparams.embeddings_pre_norm         = false;
     cparams.embeddings_pre_norm_masked  = false;
     cparams.offload_kqv      = params.offload_kqv;
@@ -209,12 +212,24 @@ llama_context::llama_context(
     // n_ubatch * n_expert_used distinct experts at once. When the slot bank holds fewer slots
     // than experts they may not fit, and the slot runtime throws in the middle of the graph.
     // Cap n_ubatch at bank / n_expert_used. A bank that holds every expert needs no cap.
+    // Keep the conservative worst-case bound; raising the bank removes the cap entirely.
     if (model.moe_slot_bank_enabled()) {
         const uint32_t bank   = (uint32_t) model.moe_slot_bank_size();
         const uint32_t n_exp  = model.hparams.n_expert;
         const uint32_t n_used = std::max<uint32_t>(1, model.hparams.n_expert_used);
         if (bank < n_exp) {
-            const uint32_t ub_max = std::max<uint32_t>(1, bank / n_used);
+            uint32_t ub_max = std::max<uint32_t>(1, bank / n_used);
+            // LLAMA_MOE_UB_MAX overrides the worst-case cap. Raising it folds a multi-ubatch
+            // prefill into one graph so the bank is filled once per layer instead of once per
+            // ubatch. It is still bounded by the bank: a graph that needs more distinct
+            // experts than there are slots throws inside the graph, so only raise this
+            // together with a bank that can hold the whole batch.
+            if (const char * ub_env = std::getenv("LLAMA_MOE_UB_MAX")) {
+                const int v = std::atoi(ub_env);
+                if (v > 0 && (uint32_t) v > ub_max) {
+                    ub_max = (uint32_t) v;
+                }
+            }
             if (cparams.n_ubatch > ub_max) {
                 LLAMA_LOG_WARN("%s: n_ubatch %u -> %u (MoE slot bank %u < %u experts, top-%u)\n",
                         __func__, cparams.n_ubatch, ub_max, bank, n_exp, n_used);
@@ -1124,15 +1139,20 @@ void llama_context::set_n_threads(int32_t n_threads, int32_t n_threads_batch) {
 void llama_context::set_abort_callback(bool (*abort_callback)(void * data), void * abort_callback_data) {
     LLAMA_LOG_DEBUG("%s: call\n", __func__);
 
-    this->abort_callback      = abort_callback;
-    this->abort_callback_data = abort_callback_data;
+    // Mid-graph cancellation can leave recurrent layers at different steps. Also,
+    // a canvas position can straddle two ubatches, so seq_rm(pos) is not an undo.
+    const bool boundary_only = llm_arch_is_recurrent(model.arch) || llm_arch_is_hybrid(model.arch) ||
+                               model.hparams.rope_section_order == LLAMA_ROPE_SECTION_ORDER_ZYXT;
+    this->abort_callback      = boundary_only ? abort_callback : nullptr;
+    this->abort_callback_data = boundary_only ? abort_callback_data : nullptr;
 
     for (auto & backend : backends) {
         auto * reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend.get()));
         if (reg) {
             auto * set_abort_callback_fn = (ggml_backend_set_abort_callback_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_abort_callback");
             if (set_abort_callback_fn) {
-                set_abort_callback_fn(backend.get(), this->abort_callback, this->abort_callback_data);
+                set_abort_callback_fn(backend.get(), boundary_only ? nullptr : abort_callback,
+                                                     boundary_only ? nullptr : abort_callback_data);
             }
         }
     }
@@ -1141,7 +1161,7 @@ void llama_context::set_abort_callback(bool (*abort_callback)(void * data), void
 void llama_context::set_embeddings(bool value) {
     LLAMA_LOG_DEBUG("%s: value = %d\n", __func__, value);
 
-    cparams.embeddings = value;
+    cparams.embeddings = value || cparams.external_output_head;
 
     // TODO: not sure yet if we want to reserve here
     //sched_need_reserve = true;
@@ -1255,6 +1275,9 @@ int32_t llama_context::n_expert_used() const {
 }
 
 bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
+    if (sampler && cparams.external_output_head) {
+        return false;
+    }
     if (!sampler && sampling.samplers.count(seq_id) == 0) {
         return true;
     }
@@ -1971,6 +1994,10 @@ int llama_context::decode(const llama_batch & batch_inp) {
     int64_t n_tokens_prev  = 0;
 
     do {
+        // Stop before process_ubatch applies any of this ubatch's memory updates.
+        if (abort_callback && abort_callback(abort_callback_data)) {
+            return 2;
+        }
         const auto & ubatch = mctx->get_ubatch();
 
         // count the outputs in this ubatch
@@ -2001,19 +2028,43 @@ int llama_context::decode(const llama_batch & batch_inp) {
             }
 
             for (uint32_t i = 0; i < ubatch.n_tokens; ++i) {
-                const auto & seq_id = ubatch.seq_id[i][0];
-
-                pos_min[seq_id] = std::min(pos_min[seq_id], ubatch.pos[i]);
+                for (int32_t j = 0; j < ubatch.n_seq_id[i]; ++j) {
+                    const auto seq_id = ubatch.seq_id[i][j];
+                    pos_min[seq_id] = std::min(pos_min[seq_id], ubatch.pos[i]);
+                }
             }
 
+            const bool is_recurrent = llm_arch_is_recurrent(model.arch) || llm_arch_is_hybrid(model.arch);
+            bool rollback_failed = false;
             for (int s = 0; s < LLAMA_MAX_SEQ; ++s) {
                 if (pos_min[s] == std::numeric_limits<llama_pos>::max()) {
                     continue;
                 }
 
+                // process_ubatch() applies memory metadata before allocating or running the graph.
+                // On recurrent/hybrid models with an existing prefix, a failed ubatch cannot safely
+                // use partial snapshot rollback (n_rs_seq > 0) because layers may not have shifted
+                // device snapshots in sync with cell.pos.
+                if (is_recurrent && pos_min[s] > 0) {
+                    LLAMA_LOG_ERROR("%s: cannot roll back recurrent seq_id = %d from pos = %d after failed ubatch; discarding invalid state\n",
+                                    __func__, s, pos_min[s]);
+                    memory->seq_rm(s, -1, -1);
+                    rollback_failed = true;
+                    continue;
+                }
+
                 LLAMA_LOG_WARN("%s: removing memory module entries for seq_id = %d, pos = [%d, +inf)\n", __func__, s, pos_min[s]);
 
-                memory->seq_rm(s, pos_min[s], -1);
+                if (!memory->seq_rm(s, pos_min[s], -1)) {
+                    LLAMA_LOG_ERROR("%s: cannot roll back seq_id = %d from pos = %d; discarding invalid state\n",
+                                    __func__, s, pos_min[s]);
+                    memory->seq_rm(s, -1, -1);
+                    rollback_failed = true;
+                }
+            }
+
+            if (rollback_failed) {
+                return -4;
             }
 
             switch (status) {
@@ -2232,7 +2283,7 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
     const auto n_embd     = hparams.n_embd;
     const auto n_embd_out = hparams.n_embd_out();
 
-    bool has_logits        = true;
+    bool has_logits        = !cparams.external_output_head;
     bool has_embd          = cparams.embeddings;
     bool has_embd_pre_norm = cparams.embeddings_pre_norm;
 
@@ -2587,6 +2638,8 @@ llm_graph_params llama_context::graph_params(
         /*.n_outputs   =*/ n_outputs,
         /*.cb          =*/ graph_get_cb(),
         /*.res         =*/ res,
+        // qwen4exp needs the model to reach its tensors from the graph
+        /*.model       =*/ &model,
     };
 }
 
@@ -3657,9 +3710,7 @@ llama_context_params llama_context_default_params() {
     return result;
 }
 
-llama_context * llama_init_from_model(
-                 llama_model * model,
-        llama_context_params   params) {
+static llama_context * init_from_model(llama_model * model, llama_context_params params, bool external_head) {
     if (!model) {
         LLAMA_LOG_ERROR("%s: model cannot be NULL\n", __func__);
         return nullptr;
@@ -3737,13 +3788,21 @@ llama_context * llama_init_from_model(
 
 
     try {
-        auto * ctx = new llama_context(*model, params);
+        auto * ctx = new llama_context(*model, params, external_head);
         return ctx;
     } catch (const std::exception & err) {
         LLAMA_LOG_ERROR("%s: failed to initialize the context: %s\n", __func__, err.what());
     }
 
     return nullptr;
+}
+
+llama_context * llama_init_from_model(llama_model * model, llama_context_params params) {
+    return init_from_model(model, params, false);
+}
+
+llama_context * llama_init_for_external_head(llama_model * model, llama_context_params params) {
+    return init_from_model(model, params, true);
 }
 
 // deprecated
@@ -4120,12 +4179,35 @@ llama_pos llama_memory_seq_pos_max(
     return mem->seq_pos_max(seq_id);
 }
 
+void llama_memory_set_mrope_shift(llama_memory_t mem, bool enable) {
+    if (!mem) {
+        return;
+    }
+
+    mem->set_mrope_shift(enable);
+}
+
 bool llama_memory_can_shift(llama_memory_t mem) {
     if (!mem) {
         return false;
     }
 
     return mem->get_can_shift();
+}
+
+bool llama_memory_update(llama_context * ctx) {
+    return ctx->memory_update(false);
+}
+
+void llama_memory_recr_tail_set_pos(
+        llama_memory_t mem,
+          llama_seq_id seq_id,
+             llama_pos pos) {
+    if (!mem) {
+        return;
+    }
+
+    mem->seq_recr_tail_set_pos(seq_id, pos);
 }
 
 // llama state API

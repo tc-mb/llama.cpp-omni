@@ -37,7 +37,7 @@ python tools/omni/convert/convert_apm.py ${OUTPUT_MODEL_DIR}/apm ${OUTPUT_MODEL_
 # Step 4: 转换 LLM
 echo ""
 echo "=== Step 4: 转换 LLM ==="
-python convert_hf_to_gguf.py ${OUTPUT_MODEL_DIR}/llm --outtype f16
+python scripts/convert_hf_to_gguf.py ${OUTPUT_MODEL_DIR}/llm --outtype f16
 mv ${OUTPUT_MODEL_DIR}/llm/*.gguf ${OUTPUT_GGUF_DIR}/ 2>/dev/null || true
 
 # 重命名 LLM 文件
@@ -55,7 +55,7 @@ fi
 # Step 6: 转换 TTS (use f32 for better precision)
 echo ""
 echo "=== Step 6: 转换 TTS ==="
-echo "y" | python convert_hf_to_gguf.py ${OUTPUT_MODEL_DIR}/tts --outtype f32
+echo "y" | python scripts/convert_hf_to_gguf.py ${OUTPUT_MODEL_DIR}/tts --outtype f32
 mv ${OUTPUT_MODEL_DIR}/tts/*.gguf ${OUTPUT_GGUF_DIR}/ 2>/dev/null || true
 
 # 重命名 TTS 文件

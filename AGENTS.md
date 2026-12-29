@@ -1,6 +1,6 @@
 # Instructions for llama.cpp-omni
 
-This file defines the current policy for llama.cpp-omni. The inherited llama.cpp policy is archived in [AGENTS.llama.cpp.md](AGENTS.llama.cpp.md).
+This file defines the current policy for llama.cpp-omni. The inherited llama.cpp policy is archived in [docs/archive/AGENTS.llama.cpp.md](docs/archive/AGENTS.llama.cpp.md).
 
 > [!IMPORTANT]
 > This project does **not** accept pull requests that are fully or predominantly AI-generated. AI tools may be utilized solely in an assistive capacity.

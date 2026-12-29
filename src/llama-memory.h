@@ -96,6 +96,9 @@ struct llama_memory_i {
     // getters
     virtual bool get_can_shift() const = 0;
 
+    virtual void set_mrope_shift(bool enable) { (void) enable; }
+    virtual bool get_mrope_shift() const { return false; }
+
     //
     // ops
     //
@@ -111,6 +114,12 @@ struct llama_memory_i {
 
     virtual llama_pos seq_pos_min(llama_seq_id seq_id) const = 0;
     virtual llama_pos seq_pos_max(llama_seq_id seq_id) const = 0;
+
+    // Move the recurrent-state tail position of a sequence.
+    virtual void seq_recr_tail_set_pos(llama_seq_id seq_id, llama_pos pos) {
+        GGML_UNUSED(seq_id);
+        GGML_UNUSED(pos);
+    }
 
     virtual std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const = 0;
 

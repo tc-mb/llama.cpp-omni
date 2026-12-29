@@ -118,6 +118,7 @@ void llama_model_saver::add_kv(const enum llm_kv key, const Container & value, c
 }
 // instantiate for external usage:
 template void llama_model_saver::add_kv<std::vector<uint32_t>>(const enum llm_kv, const std::vector<uint32_t> &, const bool);
+template void llama_model_saver::add_kv<std::vector<int32_t>> (const enum llm_kv, const std::vector<int32_t> &,  const bool);
 
 void llama_model_saver::add_kv(const enum llm_kv key, const std::vector<std::string> & value) {
     std::vector<const char *> tmp(value.size());
@@ -218,6 +219,25 @@ void llama_model_saver::add_kv_from_model() {
     // add_kv(LLM_KV_TENSOR_DATA_LAYOUT,                ???);
     add_kv(LLM_KV_EXPERT_COUNT,                      hparams.n_expert);
     add_kv(LLM_KV_EXPERT_USED_COUNT,                 hparams.n_expert_used);
+    if (hparams.n_expert_used > 0) {
+        auto has_table = [&](const std::array<int32_t, LLAMA_MAX_LAYERS> & table) {
+            for (uint32_t il = 0; il < hparams.n_layer; ++il) {
+                if (table[il] > 0) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        // Decode and prefill keep separate budgets; write whichever tables the model carries.
+        if (has_table(hparams.moe_expert_prun)) {
+            const std::vector<int32_t> prun(hparams.moe_expert_prun.begin(), hparams.moe_expert_prun.begin() + hparams.n_layer);
+            add_kv(LLM_KV_MOE_EXPERT_PRUN, prun, false);
+        }
+        if (has_table(hparams.moe_expert_prun_prefill)) {
+            const std::vector<int32_t> prun(hparams.moe_expert_prun_prefill.begin(), hparams.moe_expert_prun_prefill.begin() + hparams.n_layer);
+            add_kv(LLM_KV_MOE_EXPERT_PRUN_PREFILL, prun, false);
+        }
+    }
     add_kv(LLM_KV_EXPERT_SHARED_COUNT,               hparams.n_expert_shared);
     add_kv(LLM_KV_EXPERT_GROUP_COUNT,                hparams.n_expert_groups);
     add_kv(LLM_KV_EXPERT_GROUP_USED_COUNT,           hparams.n_group_used);

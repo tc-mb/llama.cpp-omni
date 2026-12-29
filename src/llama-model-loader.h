@@ -76,6 +76,10 @@ struct llama_model_loader {
     static const int TENSOR_DUPLICATED      = 1 << 1;
     static const int TENSOR_SKIP            = 1 << 2;
     static const int TENSOR_SKIP_IF_VIRTUAL = 1 << 3;
+    // qwen4exp: the PLE key/query norms load as [n_embd, hc] and are reshaped in the graph
+    static const int TENSOR_ALLOW_RESHAPE   = 1 << 4;
+    // qwen4exp: the 20 GB PLE table is gathered by row, so it must not be read whole
+    static const int TENSOR_READ_LAZY       = 1 << 5;
 
     int n_kv      = 0;
     int n_tensors = 0;
@@ -109,7 +113,8 @@ struct llama_model_loader {
 
     std::map<std::string, llama_tensor_weight, weight_name_comparer> weights_map;
 
-    /// create_packed_carrier(): carrier tensor -> the context it was created in.
+    /// create_packed_carrier(): carrier name -> tensor, and carrier tensor -> context.
+    std::map<std::string, struct ggml_tensor *> packed_carriers;
     std::map<const struct ggml_tensor *, struct ggml_context *> packed_carrier_ctx;
 
     /// 被 take_expert_region() 取走的专家区载体张量。
@@ -209,6 +214,10 @@ struct llama_model_loader {
 
     const struct ggml_tensor * check_tensor_dims(const std::string & name, const std::vector<int64_t> & ne, bool required) const;
 
+    // qwen4exp: like check_tensor_dims but only the element count must match, so a tensor
+    // stored flat can be reshaped by the graph
+    const struct ggml_tensor * check_tensor_dims_count(const std::string & name, const std::vector<int64_t> & ne, bool required) const;
+
     struct ggml_tensor * create_tensor(
         const llama_hparams & hparams, const buft_list_t * buft_list_cpu, const buft_list_t * buft_list_input, const buft_list_t * buft_list_output,
         const buft_list_t * buft_list_layer, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags);
@@ -258,14 +267,14 @@ struct llama_model_loader {
 
     /// LES layout without a slot bank: create the carrier tensor `name` (a file tensor) as an
     /// ordinary weight, so it is mapped and loaded with the rest of the file. Its buffer type is
-    /// the one a standard expert tensor of `expert_type` / `expert_ne` would get on this layer.
-    /// Idempotent: the carrier is shared by the gate / up / down views of its layer.
+    /// the highest-priority plain buffer type that supports MUL_MAT_ID for every expert family
+    /// sharing this carrier. Idempotent across contexts: returns the existing carrier by name.
     struct ggml_tensor * create_packed_carrier(
         const llama_hparams & hparams,
         const buft_list_t * buft_list_layer,
         const std::string & name,
-        enum ggml_type expert_type,
-        const std::initializer_list<int64_t> & expert_ne);
+        const class llama_moe_experts & layout,
+        int64_t n_ff_exp);
 
     /// A typed 3-D view of one expert family inside a packed carrier: `ne` = {cols, rows,
     /// n_expert}, rows contiguous, experts `expert_stride` bytes apart starting at

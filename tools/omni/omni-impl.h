@@ -124,13 +124,13 @@
 
 enum omni_model_type {
     MiniCPM_o,
-    MiniCPM_o_4_6,
+    MiniCPM_o_5,
     OMNI_MODEL_TYPE_UNKNOWN,
 };
 
 static std::map<omni_model_type, std::string> OMNI_MODEL_TYPE_NAMES = {
     { MiniCPM_o,     "MiniCPM-o" },
-    { MiniCPM_o_4_6, "MiniCPM-o-4_6" },
+    { MiniCPM_o_5,   "MiniCPM-o-5_5" },
 };
 
 static omni_model_type omni_model_type_from_string(const std::string & str) {
@@ -158,26 +158,15 @@ struct omni_logger_state {
     void * log_callback_user_data;
 };
 
-extern struct omni_logger_state g_logger_state;
+extern struct omni_logger_state vision_g_logger_state;
 
 static void omni_log_internal_v(enum ggml_log_level level, const char * format, va_list args) {
     if (format == NULL) {
         return;
     }
-    va_list args_copy;
-    va_copy(args_copy, args);
-    char buffer[128];
-    int len = vsnprintf(buffer, 128, format, args);
-    if (len < 128) {
-        g_logger_state.log_callback(level, buffer, g_logger_state.log_callback_user_data);
-    } else {
-        char * buffer2 = (char *) calloc(len + 1, sizeof(char));
-        vsnprintf(buffer2, len + 1, format, args_copy);
-        buffer2[len] = 0;
-        g_logger_state.log_callback(level, buffer2, g_logger_state.log_callback_user_data);
-        free(buffer2);
-    }
-    va_end(args_copy);
+    (void) level;
+    vfprintf(stderr, format, args);
+    fflush(stderr);
 }
 
 static void omni_log_internal(enum ggml_log_level level, const char * format, ...) {
@@ -189,7 +178,7 @@ static void omni_log_internal(enum ggml_log_level level, const char * format, ..
 
 #define LOG_TMPL(level, ...) \
     do { \
-        if ((level) >= g_logger_state.verbosity_thold) { \
+        if ((level) >= vision_g_logger_state.verbosity_thold) { \
             omni_log_internal((level), __VA_ARGS__); \
         } \
     } while (0)

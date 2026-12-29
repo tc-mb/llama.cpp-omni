@@ -2,10 +2,17 @@
 
 #include "ggml.h"
 #include "ggml-backend.h"
+#include "llama-hparams.h"
 
 #include <memory>
 
 struct llama_model;
+
+/// Effective per-layer top-k used in decode, shared by the graph router, the
+/// lookahead prefetch truncation and the decode filter. Order matches
+/// llm_graph_context::moe_n_expert_used: per-layer env table, global env
+/// override, then the model metadata table, capped by n_default.
+int32_t llama_moe_decode_k(const llama_hparams & hparams, int layer, int32_t n_default);
 
 class llama_moe_slot_runtime {
 public:
@@ -13,6 +20,7 @@ public:
     ~llama_moe_slot_runtime();
 
     bool uses_layer(int layer) const;
+    int  routing_prediction_width(int64_t rows) const;
     bool lookahead_prefetch_enabled() const;
     int  lookahead_prefetch_depth() const;
     /// 每层 decode 窗口宽度（slot 数）。0 = 未启用按层窗口。
@@ -44,6 +52,20 @@ public:
     ggml_tensor * build_slot_ids_tensor(
         ggml_context * ctx,
         ggml_tensor * expert_ids,
+        int layer);
+    /// LES2 filter mode: restrict a layer's true-router top-k to experts that
+    /// were predicted by the previous layer and are already resident in the
+    /// layer window (T ∩ P ∩ R), padding from T up to a floor of 2 experts.
+    ggml_tensor * build_decode_filter(
+        ggml_context * ctx,
+        ggml_tensor * selected_experts,
+        int layer);
+    /// Zero the weights of duplicate filler expert ids produced by
+    /// build_decode_filter (must run before the norm_w sum_rows).
+    ggml_tensor * build_mask_duplicate_weights(
+        ggml_context * ctx,
+        ggml_tensor * weights_2d,
+        ggml_tensor * filtered_ids,
         int layer);
     void process(int layer, const ggml_tensor * expert_ids, ggml_tensor * slot_ids,
                  const ggml_tensor * lookahead_pred = nullptr);
@@ -81,13 +103,16 @@ public:
     /// 末尾保留多少个位置用于「延后读取」。0 = 关闭 A2。
     int  matmul_split() const;
 
+    /// Prefill top-k split point (first batch size, 0 = off).
+    int  prefill_split_point(int n_used) const;
+
     /// 一轮完整生成结束后拆掉专家缓存的 Metal 包装，丢掉宿主物理页。
     /// 下次 process() / llama_decode 会自动再包。页内容作废，必须清 LRU。
     void park_expert_memory();
     void ensure_unparked();
 
     /// 在 prefill 之前、空闲期把静态预热表读进各层 decode 窗口（见 LLAMA_MOE_PREWARM）。
-    /// decode 段与 prefill 段物理分离，所以这笔读能活过 prefill，阶段切换只重挂映射。
+    /// Private decode slots and their expert mappings survive shared-bank prefill.
     /// 调用期间不得有 decode 在飞（App：mmproj 卸载后、prefill 前）。
     void prewarm_experts();
 
@@ -105,6 +130,19 @@ private:
         int nth,
         void * userdata);
     static void map_custom_lookahead(
+        ggml_tensor * dst,
+        const ggml_tensor * a,
+        const ggml_tensor * b,
+        int ith,
+        int nth,
+        void * userdata);
+    static void map_custom_filter(
+        ggml_tensor * dst,
+        const ggml_tensor * src,
+        int ith,
+        int nth,
+        void * userdata);
+    static void map_custom_mask_weights(
         ggml_tensor * dst,
         const ggml_tensor * a,
         const ggml_tensor * b,

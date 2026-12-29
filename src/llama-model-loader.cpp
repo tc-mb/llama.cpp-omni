@@ -4,6 +4,7 @@
 #include "ggml.h"
 #include "gguf.h"
 #include "llama-hparams.h"
+#include "llama-moe-experts.h"
 
 #include <algorithm>
 #include <array>
@@ -356,10 +357,12 @@ namespace GGUFMeta {
             case GGUF_TYPE_UINT32:
             case GGUF_TYPE_INT32:   GGML_ASSERT((std::is_same<T,     int32_t>::value) ||
                                                 (std::is_same<T,    uint32_t>::value)); break;
+            // qwen4exp PLE: the n-gram hash multipliers reach ~2.4e13 and are stored as uint64
+            case GGUF_TYPE_UINT64:  GGML_ASSERT((std::is_same<T,     uint64_t>::value)); break;
             case GGUF_TYPE_FLOAT32: GGML_ASSERT((std::is_same<T,       float>::value)); break;
             case GGUF_TYPE_STRING:  GGML_ASSERT((std::is_same<T, std::string>::value)); break;
             default:
-                throw std::runtime_error(format("%s is not a string/float32/uint32/int32 array", key.c_str()));
+                throw std::runtime_error(format("%s is not a string/float32/uint32/int32/uint64 array", key.c_str()));
         }
 
         if (arr_info.length > N_MAX) {
@@ -395,6 +398,12 @@ namespace GGUFMeta {
     template bool llama_model_loader::get_arr<std::vector<std::string>>(enum llm_kv kid, std::vector<std::string> & result, bool required);
     template bool llama_model_loader::get_arr<std::array<int32_t, 512>>(enum llm_kv kid, std::array<int32_t, 512> & result, bool required);
     template bool llama_model_loader::get_arr<std::vector<int32_t>>(enum llm_kv kid, std::vector<int32_t> & result, bool required);
+    template bool llama_model_loader::get_arr<std::vector<uint32_t>>(enum llm_kv kid, std::vector<uint32_t> & result, bool required);
+
+    // qwen4exp PLE: the hash multipliers need 64 bits, and the per-layer flags are bool
+    template bool llama_model_loader::get_arr<std::array<uint64_t, LLAMA_MAX_PLE_NGRAM>>(enum llm_kv kid, std::array<uint64_t, LLAMA_MAX_PLE_NGRAM> & result, bool required);
+    template bool llama_model_loader::get_arr<std::array<uint64_t, LLAMA_MAX_PLE_HEADS>>(enum llm_kv kid, std::array<uint64_t, LLAMA_MAX_PLE_HEADS> & result, bool required);
+    template bool llama_model_loader::get_arr<std::array<uint32_t, LLAMA_MAX_PLE_HEADS>>(enum llm_kv kid, std::array<uint32_t, LLAMA_MAX_PLE_HEADS> & result, bool required);
 
     template<typename T>
     bool llama_model_loader::get_key(const std::string & key, T & result, bool required) {
@@ -505,8 +514,8 @@ namespace GGUFMeta {
 
     // TODO: this is not very clever - figure out something better
     template bool llama_model_loader::get_key_or_arr<std::array<int, 4>>(enum llm_kv kid, std::array<int, 4> & result, uint32_t n, bool required);
-    template bool llama_model_loader::get_key_or_arr<std::array<uint32_t, 512>>(enum llm_kv kid, std::array<uint32_t, 512> & result, uint32_t n, bool required);
-    template bool llama_model_loader::get_key_or_arr<std::array<float, 512>>(enum llm_kv kid, std::array<float, 512> & result, uint32_t n, bool required);
+    template bool llama_model_loader::get_key_or_arr<std::array<uint32_t, LLAMA_MAX_LAYERS>>(enum llm_kv kid, std::array<uint32_t, LLAMA_MAX_LAYERS> & result, uint32_t n, bool required);
+    template bool llama_model_loader::get_key_or_arr<std::array<float, LLAMA_MAX_LAYERS>>(enum llm_kv kid, std::array<float, LLAMA_MAX_LAYERS> & result, uint32_t n, bool required);
 
 
 llama_model_loader::llama_model_loader(
@@ -860,6 +869,31 @@ struct ggml_tensor * llama_model_loader::require_tensor_meta(const std::string &
         throw std::runtime_error(format("%s: tensor '%s' not found", __func__, name.c_str()));
     }
     return tensor;
+}
+
+const struct ggml_tensor * llama_model_loader::check_tensor_dims_count(const std::string & name, const std::vector<int64_t> & ne, bool required) const {
+    const struct ggml_tensor * cur = get_tensor_meta(name.c_str());
+
+    if (cur == NULL) {
+        if (!required) {
+            return NULL;
+        }
+        throw std::runtime_error(format("%s: tensor '%s' not found", __func__, name.c_str()));
+    }
+
+    int64_t want = 1;
+    for (int64_t v : ne) {
+        want *= v;
+    }
+    if (ggml_nelements(cur) != want) {
+        throw std::runtime_error(
+                format("%s: tensor '%s' has wrong element count; expected %s, got %s",
+                    __func__, name.c_str(),
+                    llama_format_tensor_shape(ne).c_str(),
+                    llama_format_tensor_shape(cur).c_str()));
+    }
+
+    return cur;
 }
 
 const struct ggml_tensor * llama_model_loader::check_tensor_dims(const std::string & name, const std::vector<int64_t> & ne, bool required) const {
@@ -1287,7 +1321,11 @@ struct ggml_tensor * llama_model_loader::create_tensor(
     }
 
     LLAMA_LOG_DEBUG("%s: loading tensor %s\n", __func__, tn.str().c_str());
-    const struct ggml_tensor * cur = check_tensor_dims(tn.str(), ne, !(flags & TENSOR_NOT_REQUIRED));
+    // qwen4exp: the per-layer norm gammas load flat and are reshaped to [n_embd, hc] in the
+    // graph, so an element count that matches is enough; the exact shape is not enforced
+    const struct ggml_tensor * cur = (flags & TENSOR_ALLOW_RESHAPE)
+        ? check_tensor_dims_count(tn.str(), ne, !(flags & TENSOR_NOT_REQUIRED))
+        : check_tensor_dims(tn.str(), ne, !(flags & TENSOR_NOT_REQUIRED));
 
     if (cur == NULL) {
         return NULL;
@@ -1295,7 +1333,25 @@ struct ggml_tensor * llama_model_loader::create_tensor(
 
     const bool duplicated = flags & TENSOR_DUPLICATED;
 
-    struct ggml_tensor * tensor = ggml_dup_tensor(ctx, cur);
+    // qwen4exp: a tensor whose element count matches but whose shape does not is created
+    // with the shape the arch asked for; the stored bytes are unchanged, so the graph sees
+    // [n_embd, hc] instead of a flat [n_embd*hc]
+    struct ggml_tensor t_meta_r = *cur;
+    if (flags & TENSOR_ALLOW_RESHAPE) {
+        for (size_t dim = 0; dim < GGML_MAX_DIMS; dim++) {
+            t_meta_r.ne[dim] = dim < ne.size() ? ne.begin()[dim] : 1;
+            if (dim == 0) {
+                t_meta_r.nb[dim] = ggml_type_size(t_meta_r.type);
+            } else if (dim == 1) {
+                t_meta_r.nb[dim] = ggml_row_size(t_meta_r.type, t_meta_r.ne[dim-1]);
+            } else {
+                t_meta_r.nb[dim] = t_meta_r.ne[dim-1]*t_meta_r.nb[dim-1];
+            }
+        }
+        GGML_ASSERT(ggml_nbytes(&t_meta_r) == ggml_nbytes(cur));
+    }
+
+    struct ggml_tensor * tensor = ggml_dup_tensor(ctx, &t_meta_r);
     ggml_set_name(tensor, ggml_get_name(cur));
 
     if (duplicated) {
@@ -1492,7 +1548,11 @@ void llama_model_loader::done_getting_tensors(bool partial) const {
 
 ggml_tensor * llama_model_loader::create_packed_carrier(
         const llama_hparams & hparams, const buft_list_t * buft_list_layer, const std::string & name,
-        ggml_type expert_type, const std::initializer_list<int64_t> & expert_ne) {
+        const llama_moe_experts & layout, int64_t n_ff_exp) {
+    if (const auto it = packed_carriers.find(name); it != packed_carriers.end()) {
+        return it->second;
+    }
+
     ggml_tensor * meta = require_tensor_meta(name);
     if (meta->type != GGML_TYPE_I8) {
         throw std::runtime_error(format("expert carrier '%s' is %s, expected i8", name.c_str(), ggml_type_name(meta->type)));
@@ -1500,60 +1560,138 @@ ggml_tensor * llama_model_loader::create_packed_carrier(
     if (!buft_list_layer || buft_list_layer->empty()) {
         throw std::runtime_error(format("no buffer types for expert carrier '%s'", name.c_str()));
     }
+    const auto families = layout.entries_for_region(name);
+    GGML_ASSERT(!families.empty());
 
-    // Place it where a standard expert tensor would go: ask the same MUL_MAT_ID question with
-    // a proxy of the expert family's type and shape (the i8 carrier itself is not a valid
-    // mul_mat_id operand).
-    ggml_tensor proxy;
-    memset(&proxy, 0, sizeof(proxy));
-    proxy.type = expert_type;
-    for (int i = 0; i < GGML_MAX_DIMS; ++i) {
-        proxy.ne[i] = i < (int) expert_ne.size() ? expert_ne.begin()[i] : 1;
+    // Place the carrier where every expert view sharing it can run MUL_MAT_ID: build a
+    // proxy per family (the i8 carrier itself is not a valid mul_mat_id operand) and require
+    // the chosen plain buffer type to support all of them.
+    std::vector<ggml_tensor> proxies;
+    proxies.reserve(families.size());
+    for (const auto * family : families) {
+        const auto ne = family->shape(hparams.n_embd, n_ff_exp);
+        ggml_tensor proxy{};
+        proxy.type  = family->type;
+        proxy.ne[0] = ne[0];
+        proxy.ne[1] = ne[1];
+        proxy.ne[2] = family->expert_count;
+        proxy.ne[3] = 1;
+        proxy.nb[0] = ggml_type_size(proxy.type);
+        proxy.nb[1] = ggml_row_size(proxy.type, proxy.ne[0]);
+        proxy.nb[2] = meta->ne[0]; // expert stride in the i8 carrier, not the family's byte size
+        proxy.nb[3] = proxy.nb[2] * proxy.ne[2];
+        proxies.push_back(proxy);
     }
-    proxy.nb[0] = ggml_type_size(expert_type);
-    proxy.nb[1] = ggml_row_size(expert_type, proxy.ne[0]);
-    for (int i = 2; i < GGML_MAX_DIMS; ++i) {
-        proxy.nb[i] = proxy.nb[i - 1] * proxy.ne[i - 1];
+
+    // Only plain buffers preserve the raw bytes shared by all expert views.
+    auto is_plain_buft = [&](ggml_backend_buffer_type_t candidate, ggml_backend_dev_t dev) {
+        if (!candidate) {
+            return false;
+        }
+        if (candidate == ggml_backend_cpu_buffer_type()) {
+            return true;
+        }
+        return dev != nullptr &&
+               (candidate == ggml_backend_dev_buffer_type(dev) ||
+                (!use_mmap && candidate == ggml_backend_dev_host_buffer_type(dev)));
+    };
+
+    auto resolve_override = [&](const std::string & target_name) -> ggml_backend_buffer_type_t {
+        if (!tensor_buft_overrides || target_name.empty()) {
+            return nullptr;
+        }
+        for (const auto * overrides = tensor_buft_overrides; overrides->pattern != nullptr; ++overrides) {
+            std::regex pattern(overrides->pattern);
+            if (std::regex_search(target_name, pattern)) {
+                return overrides->buft;
+            }
+        }
+        return nullptr;
+    };
+
+    ggml_backend_buffer_type_t buft = nullptr;
+    if (tensor_buft_overrides) {
+        const ggml_backend_buffer_type_t carrier_override = resolve_override(name);
+        const auto family_override = resolve_override(families.front()->tensor_name);
+        for (size_t i = 1; i < families.size(); ++i) {
+            const auto cur = resolve_override(families[i]->tensor_name);
+            if (cur != family_override) {
+                throw std::runtime_error(format(
+                    "expert carrier '%s': %s overrides for '%s' and '%s'; select the same buffer for all families",
+                    name.c_str(), cur && family_override ? "conflicting" : "partial",
+                    families.front()->tensor_name.c_str(), families[i]->tensor_name.c_str()));
+            }
+        }
+        if (carrier_override && family_override && carrier_override != family_override) {
+            throw std::runtime_error(format(
+                "expert carrier '%s': carrier override (%s) conflicts with expert family override (%s)",
+                name.c_str(), ggml_backend_buft_name(carrier_override), ggml_backend_buft_name(family_override)));
+        }
+
+        auto requested = family_override ? family_override : carrier_override;
+        if (requested != nullptr) {
+            ggml_backend_dev_t dev = ggml_backend_buft_get_device(requested);
+            if (requested == ggml_backend_cpu_buffer_type()) {
+                if (!dev) {
+                    dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+                }
+            } else if (use_mmap && dev && requested == ggml_backend_dev_host_buffer_type(dev)) {
+                auto * cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+                if (!cpu_dev) {
+                    throw std::runtime_error("no CPU backend found");
+                }
+                requested = ggml_backend_dev_buffer_type(cpu_dev);
+                dev = cpu_dev;
+            }
+            if (!dev || !is_plain_buft(requested, dev)) {
+                throw std::runtime_error(format(
+                    "expert carrier '%s': overridden buffer type %s is not a plain buffer type "
+                    "(in-place LES requires a plain buffer type; use a slot bank otherwise)",
+                    name.c_str(), ggml_backend_buft_name(requested)));
+            }
+            for (size_t i = 0; i < proxies.size(); ++i) {
+                if (!weight_buft_supported(hparams, &proxies[i], GGML_OP_MUL_MAT_ID, requested, dev)) {
+                    throw std::runtime_error(format(
+                        "expert carrier '%s': overridden buffer type %s does not support MUL_MAT_ID for '%s' (%s)",
+                        name.c_str(), ggml_backend_buft_name(requested),
+                        families[i]->tensor_name.c_str(), ggml_type_name(families[i]->type)));
+                }
+            }
+            buft = requested;
+            LLAMA_LOG_DEBUG("expert carrier %s (%zu MiB) buffer type overridden to %s\n",
+                    name.c_str(), ggml_nbytes(meta) / 1024 / 1024, ggml_backend_buft_name(buft));
+        }
     }
-    ggml_backend_buffer_type_t buft = select_weight_buft(hparams, &proxy, GGML_OP_MUL_MAT_ID, buft_list_layer);
+
+    // Skip extra types (e.g. CPU_REPACK) before selection so the next backend can serve them.
     if (!buft) {
-        throw std::runtime_error(format("failed to find a buffer type for expert carrier '%s'", name.c_str()));
-    }
-    // same rule as create_tensor: no host buffer with mmap
-    auto * buft_dev = ggml_backend_buft_get_device(buft);
-    if (use_mmap && buft_dev && buft == ggml_backend_dev_host_buffer_type(buft_dev)) {
-        auto * cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-        if (!cpu_dev) {
-            throw std::runtime_error("no CPU backend found");
-        }
-        buft = ggml_backend_dev_buffer_type(cpu_dev);
-    }
-    // The experts are strided views into the carrier's raw bytes. An "extra" buffer type
-    // (e.g. CPU_REPACK) would rearrange those bytes on upload, and every view would read the
-    // wrong data, so only a plain buffer type of a device in this list is accepted.
-    bool plain_buft = buft == ggml_backend_cpu_buffer_type();
-    for (const auto & entry : *buft_list_layer) {
-        if (!entry.first) {
-            continue;
-        }
-        if (buft == ggml_backend_dev_buffer_type(entry.first) ||
-                buft == ggml_backend_dev_host_buffer_type(entry.first)) {
-            plain_buft = true;
-            break;
+        for (const auto & entry : *buft_list_layer) {
+            const auto dev = entry.first;
+            const auto candidate = entry.second;
+            if (!dev || !is_plain_buft(candidate, dev)) {
+                continue;
+            }
+            bool all_supported = true;
+            for (ggml_tensor & proxy : proxies) {
+                if (!weight_buft_supported(hparams, &proxy, GGML_OP_MUL_MAT_ID, candidate, dev)) {
+                    all_supported = false;
+                    break;
+                }
+            }
+            if (all_supported) {
+                buft = candidate;
+                break;
+            }
         }
     }
-    if (!plain_buft) {
-        throw std::runtime_error(format(
-            "expert carrier '%s': mapping an LES model in place is not supported with buffer type %s "
-            "(load it with a slot bank instead)", name.c_str(), ggml_backend_buft_name(buft)));
+    if (!buft) {
+        throw std::runtime_error(format("failed to find a common plain buffer type for expert carrier '%s'", name.c_str()));
     }
 
     ggml_context * ctx = ctx_for_buft(hparams, buft);
-    if (ggml_tensor * existing = ggml_get_tensor(ctx, name.c_str())) {
-        return existing;
-    }
     ggml_tensor * carrier = ggml_dup_tensor(ctx, meta);
     ggml_set_name(carrier, name.c_str());
+    packed_carriers[name] = carrier;
     packed_carrier_ctx[carrier] = ctx;
     n_created++;
     return carrier;

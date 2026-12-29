@@ -15,10 +15,172 @@
 
 #include <cassert>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <mutex>
 #include <numeric>
 #include <sstream>
 #include <unordered_set>
+
+#include <nlohmann/json.hpp>
+
+namespace {
+
+struct router_mask_userdata {
+    const std::vector<uint8_t> * banned = nullptr;
+};
+
+struct router_mask_config {
+    bool loaded = false;
+    bool mask_prefill = true;
+    bool mask_decode = true;
+    std::vector<std::vector<uint8_t>> banned; // [layer][expert]
+    std::vector<router_mask_userdata> userdata;
+};
+
+router_mask_config & router_mask_state() {
+    static router_mask_config cfg;
+    static std::once_flag once;
+    std::call_once(once, []() {
+        cfg.loaded = true;
+        const char * path = std::getenv("LLAMA_MOE_ROUTER_MASK_FILE");
+        if (!path || !*path) {
+            return;
+        }
+        if (const char * ph = std::getenv("LLAMA_MOE_ROUTER_MASK_PHASE"); ph && *ph) {
+            if (std::strcmp(ph, "prefill") == 0) {
+                cfg.mask_decode = false;
+            } else if (std::strcmp(ph, "decode") == 0) {
+                cfg.mask_prefill = false;
+            } else if (std::strcmp(ph, "both") != 0) {
+                fprintf(stderr, "[les] router-mask: unknown phase '%s', using both\n", ph);
+            }
+        }
+        std::string resolved = path;
+        try {
+            // On iOS the app sandbox path changes on reinstall, so a relative path (or a
+            // bare file name) is also looked up under $HOME/Documents and $HOME.
+            std::ifstream f(path);
+            if (!f) {
+                const char * home = std::getenv("HOME");
+                if (home && *home && path[0] != '/') {
+                    for (const char * sub : {"/Documents/", "/"}) {
+                        std::string cand = std::string(home) + sub + path;
+                        std::ifstream g(cand);
+                        if (g) {
+                            resolved = cand;
+                            f = std::move(g);
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!f) {
+                throw std::runtime_error(format("cannot open '%s'", path));
+            }
+            nlohmann::json j;
+            f >> j;
+            if (!j.is_object()) {
+                throw std::runtime_error("expected a JSON object {layer: [banned ids]}");
+            }
+            std::vector<std::pair<int, std::vector<int32_t>>> items;
+            for (const auto & kv : j.items()) {
+                const int layer = std::stoi(kv.key());
+                if (layer < 0) {
+                    throw std::runtime_error(format("bad layer %d", layer));
+                }
+                std::vector<int32_t> ids;
+                for (const auto & v : kv.value()) {
+                    ids.push_back(v.get<int32_t>());
+                }
+                items.emplace_back(layer, std::move(ids));
+            }
+            std::sort(items.begin(), items.end());
+            int32_t n_expert = -1;
+            for (const auto & item : items) {
+                const int layer = item.first;
+                if ((int) cfg.banned.size() <= layer) {
+                    cfg.banned.resize((size_t) layer + 1);
+                }
+                if (n_expert < 0) {
+                    n_expert = 0;
+                    for (int32_t id : item.second) n_expert = std::max(n_expert, id + 1);
+                }
+                cfg.banned[(size_t) layer].assign((size_t) n_expert, 0);
+                for (int32_t id : item.second) {
+                    if (id < 0 || id >= n_expert) {
+                        throw std::runtime_error(format("layer %d: bad expert id %d", layer, id));
+                    }
+                    cfg.banned[(size_t) layer][(size_t) id] = 1;
+                }
+            }
+            cfg.userdata.resize(cfg.banned.size());
+            for (size_t il = 0; il < cfg.banned.size(); ++il) {
+                cfg.userdata[il].banned = &cfg.banned[il];
+            }
+            size_t n_masked = 0, n_banned = 0;
+            for (const auto & m : cfg.banned) {
+                if (!m.empty()) {
+                    n_masked++;
+                    for (uint8_t v : m) n_banned += v ? 1 : 0;
+                }
+            }
+            const char * phase = cfg.mask_prefill && cfg.mask_decode ? "both"
+                               : cfg.mask_prefill ? "prefill" : "decode";
+            fprintf(stderr, "[les] router-mask: file=%s phase=%s layers=%zu/%zu banned_total=%zu\n",
+                    resolved.c_str(), phase, n_masked, cfg.banned.size(), n_banned);
+        } catch (const std::exception & e) {
+            fprintf(stderr, "[les] router-mask: failed to load '%s': %s\n", path, e.what());
+            cfg.banned.clear();
+            cfg.userdata.clear();
+        }
+    });
+    return cfg;
+}
+
+void map_custom_router_mask(
+        ggml_tensor * dst,
+        const ggml_tensor * src,
+        int ith,
+        int nth,
+        void * userdata) {
+    (void) nth;
+    if (ith != 0) {
+        return;
+    }
+    const auto * ud = static_cast<const router_mask_userdata *>(userdata);
+    const int64_t n_expert = src->ne[0];
+    if (!ud || !ud->banned || (int64_t) ud->banned->size() != n_expert) {
+        return;
+    }
+    const int64_t n_tokens = src->ne[1] * src->ne[2] * src->ne[3];
+    for (int64_t t = 0; t < n_tokens; ++t) {
+        const uint8_t * srow = (const uint8_t *) src->data + (size_t) t * src->nb[1];
+        uint8_t * drow = (uint8_t *) dst->data + (size_t) t * dst->nb[1];
+        for (int64_t e = 0; e < n_expert; ++e) {
+            const float v = *(const float *) (srow + (size_t) e * src->nb[0]);
+            *(float *) (drow + (size_t) e * dst->nb[0]) =
+                (*ud->banned)[(size_t) e] ? -INFINITY : v;
+        }
+    }
+}
+
+} // namespace
+
+ggml_tensor * llm_apply_router_expert_mask(ggml_context * ctx, ggml_tensor * logits, int layer, bool prefill) {
+    auto & cfg = router_mask_state();
+    if (prefill ? !cfg.mask_prefill : !cfg.mask_decode) {
+        return logits;
+    }
+    if (layer < 0 || (size_t) layer >= cfg.banned.size() || cfg.banned[(size_t) layer].empty()) {
+        return logits;
+    }
+    if (logits->ne[0] != (int64_t) cfg.banned[(size_t) layer].size()) {
+        return logits;
+    }
+    return ggml_map_custom1(ctx, logits, map_custom_router_mask, 1, &cfg.userdata[(size_t) layer]);
+}
 
 // dedup helpers
 
@@ -124,9 +286,9 @@ void llm_graph_input_embd_h::set_input(const llama_ubatch * ubatch) {
     //       for now, we assume that the hidden state is always provided as an embedding
     //       ref: https://github.com/ggml-org/llama.cpp/pull/23643
     if (ubatch->embd) {
-        GGML_ASSERT(n_embd == h->ne[0]);
+        GGML_ASSERT(n_embd_out == h->ne[0]);
 
-        ggml_backend_tensor_set(h, ubatch->embd, 0, n_tokens*n_embd*ggml_element_size(h));
+        ggml_backend_tensor_set(h, ubatch->embd, 0, n_tokens*n_embd_out*ggml_element_size(h));
     }
 }
 
@@ -146,8 +308,8 @@ void llm_graph_input_pos::set_input(const llama_ubatch * ubatch) {
 
         // Canvas M-RoPE (MiniCPM-V 4.7): an image arrives as an embedding-only batch whose
         // positions are [t, y, x, z]. With section order ZYXT the canvas time travels in slot z
-        // so that slot t stays a strictly increasing KV cache position, so permute the slots
-        // before they are handed to RoPE. Text entries keep the identity mapping.
+        // while slot t is a non-decreasing KV position. Permute the slots before they are
+        // handed to RoPE. Text entries keep the identity mapping.
         if (rope_section_order != LLAMA_ROPE_SECTION_ORDER_TYXZ && n_pos_per_embd == 4 && ubatch->token == nullptr) {
             // slot index per section, slots are t = 0, y = 1, x = 2, z = 3
             std::array<int64_t, 4> slot_of_section = { 0, 1, 2, 3 };
@@ -1435,6 +1597,92 @@ ggml_tensor * llm_graph_context::build_ffn(
     return cur;
 }
 
+static std::vector<std::pair<int16_t, int16_t>> parse_layer_table(const char * env_name) {
+    std::vector<std::pair<int16_t, int16_t>> out;
+    const char * s = std::getenv(env_name);
+    if (!s || !*s) {
+        return out;
+    }
+    const char * p = s;
+    while (*p) {
+        while (*p == ' ' || *p == ',') ++p;
+        if (!*p) break;
+        char * end = nullptr;
+        const long l = strtol(p, &end, 10);
+        if (end == p || *end != ':') break;
+        p = end + 1;
+        const long v = strtol(p, &end, 10);
+        if (end == p) break;
+        p = end;
+        if (l >= 0 && l < 4096 && v > 0 && v < 4096) out.emplace_back((int16_t) l, (int16_t) v);
+    }
+    return out;
+}
+
+int64_t llm_graph_context::moe_n_expert_used(int il, int64_t n_default) const {
+    if (cparams.warmup || n_default <= 0) {
+        return n_default;
+    }
+    // Runtime override takes precedence over the metadata table.
+    if (cparams.n_expert_used > 0) {
+        return n_default;
+    }
+    if (il < 0 || (uint32_t) il >= hparams.n_layer) {
+        return n_default;
+    }
+
+    // Decode and prefill have separate per-layer tables; missing entries fall
+    // back to n_default. Single-token steps (or moe_decode_phase) use decode.
+    const bool prefill = ubatch.n_tokens > 1 && !moe_decode_phase;
+
+    static const int32_t k_override = []() -> int32_t {
+        const char * s = std::getenv("LLAMA_MOE_PREFILL_TOPK");
+        if (!s || !*s) return 0;
+        const long v = strtol(s, nullptr, 10);
+        return v > 0 ? (int32_t) v : 0;
+    }();
+    if (prefill && k_override > 0) {
+        return std::min<int64_t>(k_override, n_default);
+    }
+
+    // Decode: shared with the lookahead prefetch truncation and the LES2
+    // decode filter (llama-moe-slot.cpp) so all three see the same k.
+    if (!prefill) {
+        return llama_moe_decode_k(hparams, il, (int32_t) n_default);
+    }
+
+    {
+        static const std::vector<std::pair<int16_t, int16_t>> pre_tab = parse_layer_table("LLAMA_MOE_PREFILL_TOPK_LAYERS");
+        static const std::vector<std::pair<int16_t, int16_t>> dec_tab = parse_layer_table("LLAMA_MOE_DECODE_TOPK_LAYERS");
+        const auto & tab = prefill ? pre_tab : dec_tab;
+        for (const auto & kv : tab) {
+            if (kv.first == il) {
+                return std::min<int64_t>(kv.second, n_default);
+            }
+        }
+    }
+
+    if (!prefill) {
+        static const int32_t kd_override = []() -> int32_t {
+            const char * s = std::getenv("LLAMA_MOE_DECODE_TOPK");
+            if (!s || !*s) return 0;
+            const long v = strtol(s, nullptr, 10);
+            return v > 0 ? (int32_t) v : 0;
+        }();
+        if (kd_override > 0) {
+            return std::min<int64_t>(kd_override, n_default);
+        }
+    }
+
+    const int32_t n = prefill ? hparams.moe_expert_prun_prefill[il]
+                              : hparams.moe_expert_prun[il];
+    if (n <= 0) {
+        return n_default;
+    }
+
+    return std::min<int64_t>(n, n_default);
+}
+
 ggml_tensor * llm_graph_context::build_moe_ffn(
          ggml_tensor * cur,
          ggml_tensor * gate_inp,
@@ -1453,7 +1701,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          ggml_tensor * gate_up_exps,
          ggml_tensor * up_exps_s,
          ggml_tensor * gate_exps_s,
-         ggml_tensor * down_exps_s) const {
+         ggml_tensor * down_exps_s,
+                bool   filter_decode) const {
     return build_moe_ffn(
         cur,
         gate_inp,  /* gate_inp_b  */ nullptr,
@@ -1473,7 +1722,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         /* gate_up_exps_b */ nullptr,
         up_exps_s,
         gate_exps_s,
-        down_exps_s
+        down_exps_s,
+        filter_decode
     );
 }
 
@@ -1489,7 +1739,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          ggml_tensor * down_exps_b,
          ggml_tensor * exp_probs_b,
              int64_t   n_expert,
-             int64_t   n_expert_used,
+             int64_t   n_expert_used_in,
      llm_ffn_op_type   type_op,
                 bool   norm_w,
                float   w_scale,
@@ -1500,7 +1750,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          ggml_tensor * gate_up_exps_b,
          ggml_tensor * up_exps_s,
          ggml_tensor * gate_exps_s,
-         ggml_tensor * down_exps_s) const {
+         ggml_tensor * down_exps_s,
+                bool   filter_decode) const {
+    const int64_t n_expert_used = moe_n_expert_used(il, n_expert_used_in);
     const int64_t n_embd   = cur->ne[0];
     const int64_t n_tokens = cur->ne[1];
     const bool weight_before_ffn = arch == LLM_ARCH_LLAMA4; // for llama4, we apply the sigmoid-ed weights before the FFN
@@ -1522,6 +1774,12 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         logits = ggml_add(ctx0, logits, gate_inp_b);
         cb(logits, "ffn_moe_logits_biased", il);
     }
+
+    // Experimental router mask: banned expert ids get -inf logits so top-k and softmax
+    // behave as if only the kept candidates existed (matches the pruned model's math).
+    // Phase matches moe_n_expert_used: decode is single-token (unless moe_decode_phase).
+    logits = llm_apply_router_expert_mask(ctx0, logits, il, ubatch.n_tokens > 1 && !moe_decode_phase);
+    cb(logits, "ffn_moe_logits_masked", il);
 
     ggml_tensor * probs = nullptr;
     switch (gating_op) {
@@ -1591,6 +1849,15 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     cb(selected_experts->src[0], "ffn_moe_argsort", il);
     cb(selected_experts, "ffn_moe_topk", il);
 
+    // LES2 filter mode: keep only true-router experts that were predicted by
+    // the previous layer and are already resident (T ∩ P ∩ R), with a floor of
+    // 2 distinct experts. Runs on the real top-k, before weights are gathered.
+    const bool use_filter = filter_decode && n_tokens == 1 && moe_slots && moe_slots->uses_layer(il);
+    if (use_filter) {
+        selected_experts = moe_slots->build_decode_filter(ctx0, selected_experts, il);
+        cb(selected_experts, "ffn_moe_topk_filtered", il);
+    }
+
     if (arch == LLM_ARCH_GROVEMOE && n_expert != hparams.n_expert) {
         // TODO: Use scalar div instead when/if implemented
         ggml_tensor * f_sel = ggml_cast(ctx0, selected_experts, GGML_TYPE_F32);
@@ -1609,6 +1876,15 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         weights = ggml_soft_max(ctx0, weights); // [n_expert_used, n_tokens]
         weights = ggml_reshape_3d(ctx0, weights, 1, n_expert_used, n_tokens);
         cb(weights, "ffn_moe_weights_softmax", il);
+    }
+
+    if (use_filter) {
+        // Duplicate filler ids share the first expert's weight; zero the
+        // repeats before the normalized sum so it is not counted twice.
+        ggml_tensor * w2 = ggml_reshape_2d(ctx0, weights, n_expert_used, n_tokens);
+        w2 = moe_slots->build_mask_duplicate_weights(ctx0, w2, selected_experts, il);
+        weights = ggml_reshape_3d(ctx0, w2, 1, n_expert_used, n_tokens);
+        cb(weights, "ffn_moe_weights_filtered", il);
     }
 
     if (norm_w) {
@@ -1661,13 +1937,27 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     //   - prefill 是带宽受限（93% 时间在读），重叠延迟没有意义，反而多一次 matmul
     //   - prefill 走 mul_mm_id，它的 map0 kernel 只对特定 ne20 预编译
     //     （实测 ne20=7/5 编译失败），decode 走 mul_mv_id 没这个限制
-    if (moe_decode_phase &&
-        moe_slots && moe_slots->uses_layer(il) && moe_slots->matmul_split() > 0 &&
+    // Decode splits off the missing-expert tail; prefill splits top-k in two
+    // so the CPU can read the second batch while the GPU computes the first.
+    const int split_at = [&]() -> int {
+        if (!moe_slots || !moe_slots->uses_layer(il)) {
+            return 0;
+        }
+        if (moe_decode_phase) {
+            if (use_filter) {
+                // A2 defers by rank; a duplicate filler ranked into the
+                // deferred tail would read an uninstalled slot. Off for filter.
+                return 0;
+            }
+            const int ms = moe_slots->matmul_split();
+            return (ms > 0 && (int) n_expert_used > ms) ? (int) n_expert_used - ms : 0;
+        }
+        return moe_slots->prefill_split_point((int) n_expert_used);
+    }();
+    if (split_at > 0 &&
         !weight_before_ffn && !gate_up_exps && gate_exps && up_exps && down_exps &&
         !up_exps_b && !gate_exps_b && !down_exps_b &&
-        !up_exps_s && !gate_exps_s && !down_exps_s &&
-        (int) n_expert_used > moe_slots->matmul_split()) {
-        const int split_at = (int) n_expert_used - moe_slots->matmul_split();
+        !up_exps_s && !gate_exps_s && !down_exps_s) {
         auto slice_ids = [&](ggml_tensor * t, int lo, int hi) {
             return ggml_view_2d(ctx0, t, hi - lo, n_tokens, t->nb[1], (size_t) lo * t->nb[0]);
         };
@@ -1688,20 +1978,29 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         ggml_tensor * d_b = build_lora_mm_id(down_exps, ggml_swiglu_split(ctx0, g_b, u_b), ids_b);
         cb(d_b, "ffn_moe_split_b", il);
 
-        ggml_tensor * cat = ggml_concat(ctx0, d_a, d_b, 1);   // [n_embd, n_expert_used, n_tokens]
-        ggml_tensor * wsum = ggml_mul(ctx0, cat, weights);
-        cb(wsum, "ffn_moe_weighted", il);
-        ggml_build_forward_expand(gf, wsum);
+        // Weight and accumulate both halves in original rank order (no concat).
+        ggml_tensor * wa = ggml_view_3d(ctx0, weights, 1, split_at, n_tokens,
+                                        weights->nb[1], weights->nb[2], 0);
+        ggml_tensor * wb = ggml_view_3d(ctx0, weights, 1, (int) n_expert_used - split_at, n_tokens,
+                                        weights->nb[1], weights->nb[2],
+                                        (size_t) split_at * weights->nb[1]);
+        ggml_tensor * wsum_a = ggml_mul(ctx0, d_a, wa);
+        ggml_tensor * wsum_b = ggml_mul(ctx0, d_b, wb);
+        cb(wsum_a, "ffn_moe_weighted_a", il);
+        cb(wsum_b, "ffn_moe_weighted_b", il);
 
-        ggml_tensor * out = nullptr;
-        for (uint32_t i = 0; i < (uint32_t) n_expert_used; ++i) {
-            ggml_tensor * ei = ggml_view_2d(ctx0, wsum, n_embd, n_tokens, wsum->nb[2], (size_t) i * wsum->nb[1]);
-            ggml_build_forward_expand(gf, ei);
-            out = out ? ggml_add(ctx0, out, ei) : ei;
-        }
-        if (n_expert_used == 1) {
-            out = ggml_cont(ctx0, out);
-        }
+        auto sum_rank = [&](ggml_tensor * t, int n, ggml_tensor * acc) {
+            for (int i = 0; i < n; ++i) {
+                ggml_tensor * ei = ggml_view_2d(ctx0, t, n_embd, n_tokens, t->nb[2],
+                                                (size_t) i * t->nb[1]);
+                ggml_build_forward_expand(gf, ei);
+                acc = acc ? ggml_add(ctx0, acc, ei) : ei;
+            }
+            return acc;
+        };
+        ggml_tensor * out = sum_rank(wsum_a, split_at, nullptr);
+        out = sum_rank(wsum_b, (int) n_expert_used - split_at, out);
+        out = ggml_cont(ctx0, out);
         cb(out, "ffn_moe_out", il);
         return out;
     }
@@ -1879,26 +2178,26 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
     assert(n_expert_used > 0);
 
+    const int64_t n_expert_agg = std::min<int64_t>(hparams.n_expert_used, n_expert_used);
+    GGML_ASSERT(n_expert_agg > 0);
+
     // order the views before the adds
-    for (uint32_t i = 0; i < hparams.n_expert_used; ++i) {
+    for (uint32_t i = 0; i < (uint32_t) n_expert_agg; ++i) {
         cur_experts[i] = ggml_view_2d(ctx0, experts, n_embd, n_tokens, experts->nb[2], i*experts->nb[1]);
 
         ggml_build_forward_expand(gf, cur_experts[i]);
     }
 
     // aggregate experts
-    // note: here we explicitly use hparams.n_expert_used instead of n_expert_used
-    //       to avoid potentially a large number of add nodes during warmup
-    //       ref: https://github.com/ggml-org/llama.cpp/pull/14753
     ggml_tensor * moe_out = cur_experts[0];
 
-    for (uint32_t i = 1; i < hparams.n_expert_used; ++i) {
+    for (uint32_t i = 1; i < (uint32_t) n_expert_agg; ++i) {
         moe_out = ggml_add(ctx0, moe_out, cur_experts[i]);
 
         ggml_build_forward_expand(gf, moe_out);
     }
 
-    if (hparams.n_expert_used == 1) {
+    if (n_expert_agg == 1) {
         // avoid returning a non-contiguous tensor
         moe_out = ggml_cont(ctx0, moe_out);
     }
@@ -1909,6 +2208,31 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 }
 
 // input embeddings with optional lora
+ggml_tensor * llm_graph_context::build_rope(ggml_tensor * cur, ggml_tensor * pos, int il) const {
+    GGML_UNUSED(il);
+
+    // the same ggml_rope_multi argument list qwen35moe writes inline; sections come from the
+    // file so an interleaved-mrope model (qwen4exp) keeps its per-axis rotation split
+    int sections[GGML_MROPE_SECTIONS] = {};
+    std::copy(hparams.rope_sections.begin(),
+              hparams.rope_sections.begin() + std::min<size_t>(hparams.rope_sections.size(), GGML_MROPE_SECTIONS),
+              sections);
+
+    return ggml_rope_multi(ctx0, cur, pos, nullptr,
+            (int) n_rot, sections, (int) rope_type, (int) n_ctx_orig, freq_base, freq_scale,
+            ext_factor, attn_factor, beta_fast, beta_slow);
+}
+
+ggml_tensor * llm_graph_context::build_rope_indexer(ggml_tensor * cur, ggml_tensor * pos, int il) const {
+    GGML_UNUSED(il);
+
+    // the indexer keys are pooled before rotation, so the pooled key carries a single
+    // position. Use plain rope (no mrope sections) for it.
+    return ggml_rope_ext(ctx0, cur, pos, nullptr,
+            (int) n_rot, (int) rope_type, (int) n_ctx_orig, freq_base, freq_scale,
+            ext_factor, attn_factor, beta_fast, beta_slow);
+}
+
 ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd) const {
     const int64_t n_embd_inp = hparams.n_embd_inp();
     const int64_t n_embd     = hparams.n_embd;
@@ -2961,6 +3285,9 @@ ggml_tensor * llm_graph_context::build_rwkv_token_shift_store(
 
 llm_graph_input_mem_hybrid * llm_graph_context::build_inp_mem_hybrid() const {
     const auto * mctx_cur = static_cast<const llama_memory_hybrid_context *>(mctx);
+    if (mctx_cur->get_recr() == nullptr) {
+        LLAMA_LOG_ERROR("%s: recurrent context is null (arch %d)\n", __func__, (int) arch);
+    }
 
     auto inp_rs   = build_rs_inp_impl     (ctx0, ubatch, mctx_cur->get_recr());
     auto inp_attn = build_attn_inp_kv_impl(ctx0, ubatch, hparams, cparams, mctx_cur->get_attn());
@@ -3223,6 +3550,69 @@ void llm_graph_context::build_sampling() const {
         }
     }
     */
+}
+
+ggml_tensor * ggml_dsv4_hc_pre_gated(ggml_context * ctx0, ggml_tensor * x, ggml_tensor * gate, float scale) {
+    // mean over the hc streams of (x * sigmoid(gate)), done with plain ops
+    const int64_t n_embd = x->ne[0];
+    const int64_t hc     = x->ne[1];
+    const int64_t nt     = x->ne[2];
+
+    ggml_tensor * gated = ggml_mul(ctx0, x, ggml_sigmoid(ctx0, gate));
+    gated = ggml_reshape_3d(ctx0, gated, n_embd, hc, nt);
+
+    ggml_tensor * mixed = ggml_view_2d(ctx0, gated, n_embd, nt,
+            ggml_row_size(gated->type, n_embd) * hc, 0);
+    mixed = ggml_cont(ctx0, mixed);
+    for (int64_t c = 1; c < hc; ++c) {
+        ggml_tensor * s = ggml_view_2d(ctx0, gated, n_embd, nt,
+                ggml_row_size(gated->type, n_embd) * hc,
+                ggml_row_size(gated->type, n_embd) * c);
+        mixed = ggml_add(ctx0, mixed, s);
+    }
+    return ggml_scale(ctx0, mixed, scale);
+}
+
+ggml_tensor * ggml_dsv4_hc_post(ggml_context * ctx0, ggml_tensor * block_out, ggml_tensor * residual,
+        ggml_tensor * w, ggml_tensor * unused) {
+    GGML_UNUSED(unused);
+
+    // identity comb: every stream adds the same block output, scaled by its own weight
+    const int64_t n_embd = residual->ne[0];
+    const int64_t hc     = residual->ne[1];
+    const int64_t nt     = residual->ne[2];
+
+    ggml_tensor * b = ggml_reshape_3d(ctx0, block_out, n_embd, 1, nt);
+    ggml_tensor * s = ggml_mul(ctx0, b, ggml_reshape_3d(ctx0, w, 1, hc, nt));
+    return ggml_add(ctx0, residual, s);
+}
+
+// qwen4exp QSA: the fused top-k-mask op.
+//
+// This one is an optional fusion: the graph only builds it when cparams.fused_top_k_mask is
+// set, which no backend currently does, so the unfused path (ggml_top_k + ggml_set_rows) runs.
+// Providing the symbol lets the arch file link. ggml_lightning_indexer is a real ggml op.
+ggml_tensor * ggml_top_k_mask(ggml_context * ctx, ggml_tensor * mask, ggml_tensor * top_k,
+        ggml_tensor * score, ggml_tensor * blocks, ggml_tensor * extra) {
+    GGML_UNUSED(ctx); GGML_UNUSED(mask); GGML_UNUSED(top_k); GGML_UNUSED(score);
+    GGML_UNUSED(blocks); GGML_UNUSED(extra);
+    GGML_ABORT("ggml_top_k_mask is a backend fusion that is not implemented; leave cparams.fused_top_k_mask unset");
+}
+
+ggml_tensor * llama_mul_mat_hadamard(ggml_context * ctx0, ggml_tensor * x, const ggml_tensor & rot) {
+    // x is [head_dim, n_head, n_tokens]; rot is [head_dim, head_dim].
+    // Flatten the leading axes so one matmul covers every head, then reshape back.
+    const int64_t head_dim = x->ne[0];
+    const int64_t n_rows   = ggml_nelements(x) / head_dim;
+
+    GGML_ASSERT(rot.ne[0] == head_dim && rot.ne[1] == head_dim && "hadamard: head dim mismatch");
+
+    ggml_tensor * x_2d = ggml_reshape_2d(ctx0, x, head_dim, n_rows);
+
+    // rot is symmetric, so no transpose is needed; ggml_mul_mat contracts rot->ne[0]
+    ggml_tensor * res = ggml_mul_mat(ctx0, &const_cast<ggml_tensor &>(rot), x_2d);
+
+    return ggml_reshape_4d(ctx0, res, x->ne[0], x->ne[1], x->ne[2], x->ne[3]);
 }
 
 int32_t llama_relative_position_bucket(llama_pos x, llama_pos y, uint64_t n_buckets, bool bidirectional) {

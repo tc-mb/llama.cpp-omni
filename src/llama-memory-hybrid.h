@@ -58,6 +58,9 @@ public:
 
     bool get_can_shift() const override;
 
+    void set_mrope_shift(bool enable) override;
+    bool get_mrope_shift() const override;
+
     void clear(bool data) override;
 
     bool seq_rm  (llama_seq_id seq_id,                              llama_pos p0, llama_pos p1) override;
@@ -68,6 +71,8 @@ public:
 
     llama_pos seq_pos_min(llama_seq_id seq_id) const override;
     llama_pos seq_pos_max(llama_seq_id seq_id) const override;
+
+    void seq_recr_tail_set_pos(llama_seq_id seq_id, llama_pos pos) override;
 
     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const override;
 
@@ -82,6 +87,9 @@ public:
 
     llama_kv_cache * get_mem_attn() const;
     llama_memory_recurrent * get_mem_recr() const;
+
+protected:
+    bool seq_rm_blocked_by_repeated_pos(llama_seq_id seq_id, llama_pos p0, llama_pos p1) const;
 
 private:
     const llama_hparams & hparams;

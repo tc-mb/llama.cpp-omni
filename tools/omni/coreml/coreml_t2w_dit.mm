@@ -24,6 +24,7 @@ typedef struct t2w_dit_ctx {
     MLModel * __strong         model;
     t2w_dit_dims_t             dims;
     bool                       prof_enabled;
+    bool                       has_row_select;
     int64_t                    n_calls;
     double                     ms_total;
     double                     ms_predict;
@@ -141,6 +142,7 @@ t2w_dit_handle_t t2w_dit_load(const char * model_path) {
             return nullptr;
         }
         ctx->model = model;
+        ctx->has_row_select = model.modelDescription.inputDescriptionsByName[@"row_select"] != nil;
         fill_default_dims(&ctx->dims);
 
         // 用 CoreML 模型自定义 metadata 校验/覆盖 dims。
@@ -451,6 +453,127 @@ int t2w_dit_predict(t2w_dit_handle_t h,
             fprintf(stderr,
                     "[prof] t2w_dit call=%lld total=%.2fms (wrap=%.2f predict=%.2f post=%.2f)\n",
                     (long long) ctx->n_calls, ms_total, ms_wrap, ms_predict, ms_post);
+        }
+        return 0;
+    }
+}
+
+// ----------------------------------------------------------------------------
+// ----------------------------------------------------------------------------
+
+int t2w_dit_predict_layered(t2w_dit_handle_t h,
+                            const float * x,
+                            const float * mu,
+                            const float * t,
+                            const float * spks,
+                            const float * cond,
+                            const float * attn_mask,
+                            const float * row_select,
+                            const float * const * att_in,
+                            float * const * att_out,
+                            const float * const * cnn_in,
+                            float * const * cnn_out,
+                            float * feat_out,
+                            int32_t n_layers, int32_t att_prefix) {
+    if (!h || !x || !mu || !t || !spks || !cond || !attn_mask || !feat_out) {
+        return -1;
+    }
+    @autoreleasepool {
+        t2w_dit_ctx_t * ctx = (t2w_dit_ctx_t *) h;
+        const t2w_dit_dims_t * d = &ctx->dims;
+        if (n_layers != d->depth) {
+            NSLog(@"[t2w_dit] layered: n_layers %d != depth %d", n_layers, d->depth);
+            return -1;
+        }
+        const int B = d->batch, T = d->chunk_size, C = d->mel_channels;
+        const int H = d->num_heads, MC = d->max_cache_len, D2 = 2 * d->head_dim;
+
+        NSError * err = nil;
+        NSMutableDictionary<NSString *, MLFeatureValue *> * dict = [NSMutableDictionary dictionary];
+
+        auto put = [&](NSString * name, const float * data, NSArray<NSNumber *> * shape) {
+            if (err) return;
+            MLMultiArray * a = make_array_fp32(data, shape, &err);
+            if (!err) dict[name] = [MLFeatureValue featureValueWithMultiArray:a];
+        };
+
+        put(@"x",  x,  @[ @(B), @(T), @(C) ]);
+        put(@"mu", mu, @[ @(B), @(T), @(C) ]);
+        put(@"t",  t,  @[ @(B) ]);
+        put(@"spks", spks, @[ @(B), @(1), @(C) ]);
+        put(@"cond", cond, @[ @(B), @(T), @(C) ]);
+        put(@"attn_mask", attn_mask, @[ @(n_layers * B), @(T), @(T + MC) ]);
+        if (ctx->has_row_select) {
+            if (!row_select) {
+                NSLog(@"[t2w_dit] layered: model wants row_select but none supplied");
+                return -1;
+            }
+            put(@"row_select", row_select, @[ @(B), @(T), @(2) ]);
+        }
+        for (int i = 0; i < n_layers && !err; ++i) {
+            put([NSString stringWithFormat:@"att_cache_in_%d", i], att_in[i], @[ @(B), @(H), @(MC), @(D2) ]);
+            put([NSString stringWithFormat:@"cnn_cache_in_%d", i], cnn_in[i], @[ @(B), @(1024), @(2) ]);
+        }
+        if (err) {
+            NSLog(@"[t2w_dit] layered: input wrap failed: %@", err.localizedDescription);
+            return -2;
+        }
+
+        MLDictionaryFeatureProvider * provider = [[MLDictionaryFeatureProvider alloc]
+            initWithDictionary:dict error:&err];
+        if (err || !provider) {
+            NSLog(@"[t2w_dit] layered: provider failed: %@", err.localizedDescription);
+            return -2;
+        }
+        id<MLFeatureProvider> result = [ctx->model predictionFromFeatures:provider error:&err];
+        if (err || !result) {
+            NSLog(@"[t2w_dit] layered: predict failed: %@", err.localizedDescription);
+            return -3;
+        }
+
+        MLMultiArray * o_feat = [result featureValueForName:@"feat"].multiArrayValue;
+        if (!o_feat) {
+            NSLog(@"[t2w_dit] layered: missing feat");
+            return -4;
+        }
+        copy_array_to_fp32(o_feat, feat_out);
+        for (int i = 0; i < n_layers; ++i) {
+            MLMultiArray * oa = [result featureValueForName:
+                [NSString stringWithFormat:@"att_cache_out_%d", i]].multiArrayValue;
+            MLMultiArray * oc = [result featureValueForName:
+                [NSString stringWithFormat:@"cnn_cache_out_%d", i]].multiArrayValue;
+            if (!oa || !oc) {
+                NSLog(@"[t2w_dit] layered: missing cache out %d (att=%p cnn=%p)", i, oa, oc);
+                return -4;
+            }
+            if (att_prefix > 0) {
+                // For O5 only the new keys/values are consumed. The rest is input history.
+                if (att_prefix > MC || ![oa.shape isEqualToArray:@[@(B), @(H), @(MC), @(D2)]] ||
+                    (oa.dataType != MLMultiArrayDataTypeFloat32 && oa.dataType != MLMultiArrayDataTypeFloat16)) {
+                    NSLog(@"[t2w_dit] unexpected cache output shape %@ or dtype %ld", oa.shape, (long) oa.dataType);
+                    return -5;
+                }
+                const auto strides = oa.strides;
+                const size_t sb = [strides[0] unsignedLongLongValue], sh = [strides[1] unsignedLongLongValue];
+                const size_t st = [strides[2] unsignedLongLongValue], sd = [strides[3] unsignedLongLongValue];
+                const void * src = oa.dataPointer;
+                const bool half = oa.dataType == MLMultiArrayDataTypeFloat16;
+                for (int b = 0; b < B; ++b) for (int head = 0; head < H; ++head) {
+                    const size_t off = b * sb + head * sh;
+                    float * dst = att_out[i] + (b * H + head) * att_prefix * D2;
+                    if (!half && st == (size_t) D2 && sd == 1) {
+                        memcpy(dst, (const float *) src + off, att_prefix * D2 * sizeof(float));
+                        continue;
+                    }
+                    for (int j = 0; j < att_prefix; ++j) for (int k = 0; k < D2; ++k) {
+                        const size_t ix = off + j * st + k * sd;
+                        dst[j * D2 + k] = half ? (float) ((const __fp16 *) src)[ix] : ((const float *) src)[ix];
+                    }
+                }
+            } else {
+                copy_array_to_fp32(oa, att_out[i]);
+            }
+            copy_array_to_fp32(oc, cnn_out[i]);
         }
         return 0;
     }

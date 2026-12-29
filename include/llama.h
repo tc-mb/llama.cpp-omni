@@ -324,6 +324,22 @@ extern "C" {
         // bank on a model that declares no layout is rejected at load time.
         int32_t moe_slot_bank;
 
+        // Resident expert slots **per layer** that survive between steps and between units.
+        // The slot bank is a working set that is cleared whenever the prefill layout aliases
+        // layers onto the same bytes; this window gives every layer its own storage, so an
+        // expert read for one unit is still there for the next one. Zero = off.
+        //
+        // Costs `moe_decode_window * MoE layers * expert size` bytes of RAM. Duplex
+        // workloads re-select ~70% of the previous unit's experts, so a small window
+        // (8-12 on this model) already removes ~40% of the prefill read traffic.
+        int32_t moe_decode_window;
+
+        // How many of the experts a prefill just used are copied back into each layer's
+        // resident window (0 = off, and the value is clamped to `moe_decode_window`).
+        // The copy source is the freshly filled prefill slot, so this trades a fixed
+        // amount of memcpy per frame for not re-reading the same experts next frame.
+        int32_t moe_prefill_resident;
+
         // Use the trained expert predictor in the model file to decide what to prefetch,
         // instead of asking each block's own router. Needs --moe-slot-bank, and the file
         // must carry the predictor. Only affects prefetch, never the output.
@@ -381,7 +397,7 @@ extern "C" {
 
         // Abort callback
         // if it returns true, execution of llama_decode() will be aborted
-        // currently works only with CPU execution
+        // recurrent, hybrid and ZYXT models poll before each ubatch; otherwise backend-dependent
         ggml_abort_callback abort_callback;
         void *              abort_callback_data;
 
@@ -576,6 +592,8 @@ extern "C" {
 
     LLAMA_API const struct llama_vocab * llama_model_get_vocab(const struct llama_model * model);
     LLAMA_API enum llama_rope_type       llama_model_rope_type(const struct llama_model * model);
+    // Effective M-RoPE section order after metadata overrides.
+    LLAMA_API bool llama_model_rope_is_zyxt(const struct llama_model * model);
 
     LLAMA_API int32_t llama_model_n_ctx_train(const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_embd     (const struct llama_model * model);
@@ -595,6 +613,9 @@ extern "C" {
     LLAMA_API int32_t llama_model_n_head     (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_head_kv  (const struct llama_model * model);
     LLAMA_API int32_t llama_model_n_swa      (const struct llama_model * model);
+
+    // Number of position entries per embedding/token (1 for RoPE, 4 for M-RoPE).
+    LLAMA_API uint32_t llama_n_pos_per_embd(const struct llama_model * model);
 
     // Get the model's RoPE frequency scaling factor
     LLAMA_API float llama_model_rope_freq_scale_train(const struct llama_model * model);
@@ -819,6 +840,18 @@ extern "C" {
     // Check if the memory supports shifting
     LLAMA_API bool llama_memory_can_shift(llama_memory_t mem);
 
+    // Apply any pending memory updates (e.g. a queued K-shift) before reading the state.
+    LLAMA_API bool llama_memory_update(struct llama_context * ctx);
+
+    // Move the recurrent-state tail position of a sequence.
+    LLAMA_API void llama_memory_recr_tail_set_pos(
+            llama_memory_t mem,
+              llama_seq_id seq_id,
+                 llama_pos pos);
+
+    // Allow uniform position shifts for multi-section RoPE (M-RoPE) memories.
+    LLAMA_API void llama_memory_set_mrope_shift(llama_memory_t mem, bool enable);
+
     //
     // State / sessions
     //
@@ -993,14 +1026,17 @@ extern "C" {
     // Requires the context to have a memory.
     // For encode-decoder contexts, processes the batch using the decoder.
     // Positive return values does not mean a fatal error, but rather a warning.
-    // Upon fatal-error or abort, the ubatches that managed to be been processed will remain in the memory state of the context
-    //   To handle this correctly, query the memory state using llama_memory_seq_pos_min() and llama_memory_seq_pos_max()
-    // Upon other return values, the memory state is restored to the state before this call
+    // On abort or fatal error, query llama_memory_seq_pos_min() and llama_memory_seq_pos_max()
+    // before resuming. Completed ubatches are retained unless rollback failed (-4).
+    // On 1 or -1 the memory state is unchanged.
     //    0 - success
     //    1 - could not find a KV slot for the batch (try reducing the size of the batch or increase the context)
     //    2 - aborted     (processed ubatches will remain in the context's memory)
     //   -1 - invalid input batch
-    // < -1 - fatal error (processed ubatches will remain in the context's memory)
+    //   -2 - allocation or batch preparation failed
+    //   -3 - computation failed
+    //   -4 - rollback failed: affected sequences were cleared; restore a checkpoint or replay
+    // All values below -1 are fatal errors.
     LLAMA_API int32_t llama_decode(
             struct llama_context * ctx,
               struct llama_batch   batch);
@@ -1432,7 +1468,7 @@ extern "C" {
                                float   tau,
                                float   eta);
 
-    /// @details Initializes a GBNF grammar, see grammars/README.md for details.
+    /// @details Initializes a GBNF grammar, see docs/grammars/README.md for details.
     /// @param vocab The vocabulary that this grammar will be used with.
     /// @param grammar_str The production rules for the grammar, encoded as a string. Returns an empty grammar if empty. Returns NULL if parsing of grammar_str fails.
     /// @param grammar_root The name of the start symbol for the grammar.

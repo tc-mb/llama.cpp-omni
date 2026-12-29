@@ -86,6 +86,22 @@ acl_tensor_ptr ggml_cann_create_tensor(const ggml_tensor * tensor,
     std::reverse(acl_ne, acl_ne + final_dims);
     std::reverse(acl_stride, acl_stride + final_dims);
 
+#ifdef ASCEND_950PR
+    if (format == ACL_FORMAT_FRACTAL_NZ && final_dims >= 2 && tensor->type == GGML_TYPE_F16) {
+        int64_t nz_storage[GGML_MAX_DIMS * 2 + 2];
+        for (int i = 0; i < final_dims - 2; ++i) {
+            nz_storage[i] = acl_ne[i];
+        }
+        nz_storage[final_dims - 2] = (acl_ne[final_dims - 2] + 15) / 16;
+        nz_storage[final_dims - 1] = (acl_ne[final_dims - 1] + 15) / 16;
+        nz_storage[final_dims]     = 16;
+        nz_storage[final_dims + 1] = 16;
+        aclTensor * raw = aclCreateTensor(acl_ne, final_dims, ggml_cann_type_mapping(tensor->type), acl_stride,
+                                          elem_offset, format, nz_storage, final_dims + 2, tensor->data);
+        return acl_tensor_ptr(raw);
+    }
+#endif
+
     aclTensor * raw = aclCreateTensor(acl_ne, final_dims, ggml_cann_type_mapping(tensor->type), acl_stride, elem_offset,
                                       format, &acl_storage_len, 1, tensor->data);
 

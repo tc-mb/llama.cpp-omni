@@ -1,4 +1,5 @@
 #include "llama-mmap.h"
+#include "llama-ext.h"
 
 #include "llama-impl.h"
 
@@ -627,6 +628,15 @@ struct llama_mmap::impl {
     void * addr;
     size_t size;
 };
+
+std::shared_ptr<const uint8_t> llama_map_file_readonly(const char * path, size_t & size) {
+    size = 0;
+    if (!llama_mmap::SUPPORTED) { return {}; }
+    llama_file file(path, "rb");
+    auto mapping = std::make_shared<llama_mmap>(&file, 0);
+    size = mapping->size();
+    return {mapping, static_cast<const uint8_t *>(mapping->addr())};
+}
 
 llama_mmap::llama_mmap(struct llama_file * file, size_t prefetch, bool numa) : pimpl(std::make_unique<impl>(file, prefetch, numa)) {}
 llama_mmap::~llama_mmap() = default;

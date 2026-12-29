@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <cinttypes>
 #include <fstream>
@@ -270,6 +271,7 @@ struct les_family_slot {
     ggml_type type       = GGML_TYPE_COUNT;
     size_t    offset     = 0;   // inside one expert
     size_t    per_expert = 0;   // bytes of one expert in this family
+    int64_t   ne[2]      = { 0, 0 }; // per-expert matrix dimensions [ne0, ne1]
 };
 
 } // namespace
@@ -1153,7 +1155,7 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                 throw std::runtime_error(format(
                         "--les-experts: duplicate tensor '%s'", tensor->name));
             }
-            families[les_family] = { out_type, 0, per_expert };
+            families[les_family] = { out_type, 0, per_expert, { tensor->ne[0], tensor->ne[1] } };
         }
 
         metadata[i].requires_imatrix = tensor_requires_imatrix(tensor->name, metadata[i].target_type, ftype);
@@ -1196,6 +1198,15 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
 
     int cur_split = -1;
     std::ofstream fout;
+    // Staging file for the interleaved expert regions. `gguf_add_tensor` fixes each tensor's offset
+    // from the order it is called in, and every carrier is registered after the resident tensors,
+    // so the bytes have to land there too. Holding the regions in a temp file keeps peak memory at
+    // one region instead of the whole expert area.
+    std::ofstream les_expert_stage;
+    if (params->les_experts && !params->dry_run) {
+        les_expert_stage.open(fname_out + ".experts.tmp", std::ios::binary | std::ios::trunc);
+        les_expert_stage.exceptions(std::ofstream::failbit);
+    }
     auto close_ofstream = [&]() {
         // Write metadata and close file handler
         if (fout.is_open()) {
@@ -1253,7 +1264,10 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
             }
         }
 
-        std::string layout = "{\"layout\":\"expert_major_packed\",\"layers\":[";
+        std::string layout = format(
+                "{\"layout\":\"expert_major_packed\",\"alignment\":%zu,"
+                "\"defaults\":{\"n_expert_used\":%lld},\"layers\":[",
+                align, (long long) n_expert_used);
         bool first_layer = true;
 
         for (auto & plan_it : les_plan) {
@@ -1325,8 +1339,10 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                 first_family = false;
                 families_json += format(
                         "{\"tensor_family\":\"%s\",\"type\":\"%s\","
+                        "\"ne\":[%lld,%lld],"
                         "\"offset_in_expert\":%zu,\"bytes_per_expert\":%zu}",
                         name, ggml_type_name(fam->second.type),
+                        (long long) fam->second.ne[0], (long long) fam->second.ne[1],
                         fam->second.offset, fam->second.per_expert);
             }
 
@@ -1340,6 +1356,11 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
         layout += "]}";
 
         gguf_set_val_u32(ctx_outs[0].get(), "les.moe.version", 1);
+        gguf_set_val_str(ctx_outs[0].get(), "les.moe.pipeline", "LES1.0");
+        {
+            static const char * requires[] = { "moe.expert_major_packed_v1" };
+            gguf_set_arr_str(ctx_outs[0].get(), "les.moe.requires", requires, 1);
+        }
         gguf_set_val_str(ctx_outs[0].get(), "les.moe.layout", layout.c_str());
 
         LLAMA_LOG_INFO("%s: LES: %zu expert regions, %zu bytes of layout metadata\\n",
@@ -1528,8 +1549,12 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                 }
                 if (++region.filled == region.expected) {
                     const size_t region_size = region.data.size();
-                    fout.write((const char *) region.data.data(), region_size);
-                    zeros(fout, GGML_PAD(region_size, align) - region_size);
+                    // The published layout keeps every resident tensor first and all expert regions
+                    // after them: `resident_end = min(carrier offset)` is what bounds the mmap
+                    // prefetch, so interleaving them would map the expert bytes as well. Regions
+                    // are staged here and appended once the resident pass is done.
+                    les_expert_stage.write((const char *) region.data.data(), (std::streamsize) region_size);
+                    zeros(les_expert_stage, GGML_PAD(region_size, align) - region_size);
                     total_size_new += region_size;
                     std::vector<uint8_t>().swap(region.data);
                 }
@@ -1542,6 +1567,26 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
     } // main loop
 
     if (!params->dry_run) {
+        // Append the staged expert regions now that every resident tensor is on disk. Layer order
+        // (ascending) matches the carrier registration order, so the offsets recorded in the layout
+        // describe exactly these bytes.
+        if (les_expert_stage.is_open()) {
+            les_expert_stage.flush();
+            les_expert_stage.close();
+            std::ifstream stage_in(fname_out + ".experts.tmp", std::ios::binary);
+            std::vector<char> copy_buf(16u << 20);
+            for (;;) {
+                stage_in.read(copy_buf.data(), (std::streamsize) copy_buf.size());
+                const auto got = stage_in.gcount();
+                if (got <= 0) {
+                    break;
+                }
+                fout.write(copy_buf.data(), got);
+            }
+            stage_in.close();
+            std::remove((fname_out + ".experts.tmp").c_str());
+            LLAMA_LOG_INFO("%s: appended staged expert regions\n", __func__);
+        }
         close_ofstream();
     }
 

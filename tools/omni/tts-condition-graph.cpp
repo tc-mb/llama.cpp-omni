@@ -77,7 +77,7 @@ bool tts_condition_graph_init(struct omni_context * ctx_omni) {
         fail("projector graph is not initialized");
         return false;
     }
-    if (!ctx_omni->emb_text_weight || ctx_omni->emb_text_vocab_size <= 0 || ctx_omni->emb_text_hidden_size <= 0) {
+    if (!ctx_omni->emb_text_weight) {
         fail("emb_text weights are not loaded");
         return false;
     }
@@ -87,9 +87,10 @@ bool tts_condition_graph_init(struct omni_context * ctx_omni) {
         return false;
     }
 
+    const auto & table = *ctx_omni->emb_text_weight;
     model.llm_hidden_dim  = ctx_omni->projector.hparams.in_dim;
-    model.tts_hidden_dim  = ctx_omni->emb_text_hidden_size;
-    model.text_vocab_size = ctx_omni->emb_text_vocab_size;
+    model.tts_hidden_dim  = table.ne[0];
+    model.text_vocab_size = table.ne[1];
     model.backend         = ctx_omni->projector.backend;
 
     const size_t ctx_size = ggml_tensor_overhead() * 1;
@@ -107,7 +108,7 @@ bool tts_condition_graph_init(struct omni_context * ctx_omni) {
 
     model.emb_text_weight = ggml_new_tensor_2d(
         model.ctx_w,
-        GGML_TYPE_F32,
+        table.type,
         model.tts_hidden_dim,
         model.text_vocab_size);
     ggml_set_name(model.emb_text_weight, "tts_condition_emb_text_weight");
@@ -121,9 +122,7 @@ bool tts_condition_graph_init(struct omni_context * ctx_omni) {
         return false;
     }
 
-    const size_t emb_text_bytes =
-        (size_t) model.text_vocab_size * (size_t) model.tts_hidden_dim * sizeof(float);
-    ggml_backend_tensor_set(model.emb_text_weight, ctx_omni->emb_text_weight, 0, emb_text_bytes);
+    ggml_backend_tensor_set(model.emb_text_weight, table.data, 0, ggml_nbytes(&table));
 
     model.galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(model.backend));
     if (!model.galloc) {

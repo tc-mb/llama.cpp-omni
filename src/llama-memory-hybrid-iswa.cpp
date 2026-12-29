@@ -144,6 +144,23 @@ void llama_memory_hybrid_iswa::clear(bool data) {
 }
 
 bool llama_memory_hybrid_iswa::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
+    // Recurrent snapshots count tokens, not canvas positions. Removing a
+    // repeated position would discard multiple KV rows but roll back only one
+    // recurrent step. Let the caller restore a checkpoint instead.
+    auto has_repeated_pos = [&](const llama_kv_cache * kv) {
+        if (!kv || (uint32_t) seq_id >= kv->get_n_seq_max()) {
+            return false;
+        }
+        const auto & cells = kv->get_cells(seq_id);
+        const llama_pos last = cells.seq_pos_max(seq_id);
+        return p0 <= last && (p1 < 0 || p1 > last) && cells.seq_has_repeated_pos_from(seq_id, p0);
+    };
+    if (mem_recr->n_rs_seq && hparams.rope_section_order == LLAMA_ROPE_SECTION_ORDER_ZYXT &&
+        seq_id >= 0 && p0 > 0 &&
+        (has_repeated_pos(mem_attn->get_base()) || has_repeated_pos(mem_attn->get_swa()))) {
+        return false;
+    }
+
     // Try removing from the recurrent cache first since it may fail. If it does
     // fail, the cache will not have been mutated.
     if (!mem_recr->seq_rm(seq_id, p0, p1)) {
@@ -180,6 +197,10 @@ llama_pos llama_memory_hybrid_iswa::seq_pos_min(llama_seq_id seq_id) const {
 llama_pos llama_memory_hybrid_iswa::seq_pos_max(llama_seq_id seq_id) const {
     // the max of the total cache is the min of the two caches' max values
     return std::min(mem_attn->seq_pos_max(seq_id), mem_recr->seq_pos_max(seq_id));
+}
+
+void llama_memory_hybrid_iswa::seq_recr_tail_set_pos(llama_seq_id seq_id, llama_pos pos) {
+    mem_recr->seq_recr_tail_set_pos(seq_id, pos);
 }
 
 std::map<ggml_backend_buffer_type_t, size_t> llama_memory_hybrid_iswa::memory_breakdown() const {

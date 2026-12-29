@@ -2,6 +2,23 @@
 
 find_package(Threads REQUIRED)
 
+# O5 FC protocol/session library (omni_fc_protocol.h / omni_fc.h), linked by test-fc-protocol.
+add_library(omni_fc_protocol STATIC
+            omni_fc_protocol.cpp
+            omni_fc_protocol.h
+            omni_fc.cpp
+            omni_fc.h
+            )
+target_include_directories(omni_fc_protocol PUBLIC .)
+# Header-only nlohmann/json included in the repo.
+target_include_directories(omni_fc_protocol PRIVATE ${PROJECT_SOURCE_DIR}/vendor)
+target_compile_features   (omni_fc_protocol PUBLIC cxx_std_17)
+# Static library members must be PIC to link into the shared omni library.
+set_target_properties     (omni_fc_protocol PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if (NOT MSVC)
+    target_compile_options(omni_fc_protocol PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
+
 # ---- TensorRT (shared by the HiFi-GAN vocoder and the vision encoder) ----
 option(ENABLE_TRT_VOCODER "Enable TensorRT-accelerated HiFi-GAN vocoder" OFF)
 option(ENABLE_TRT_VISION  "Use TensorRT for the vision encoder" OFF)
@@ -75,6 +92,8 @@ endif()
 add_library(omni
             omni.cpp
             omni.h
+            omni-ios.cpp
+            omni-ios.h
             tts-condition-graph.cpp
             tts-condition-graph.h
             audition.cpp
@@ -87,6 +106,8 @@ add_library(omni
             token2wav/token2wav.cpp
             token2wav/token2wav.h
             token2wav/token2wav-profile.h
+            token2wav/causal-vocoder.cpp
+            token2wav/causal-vocoder.h
             )
 
 # Add CoreML related files when enabled
@@ -121,8 +142,11 @@ if(ENABLE_TRT_VISION)
     # Help executables linking omni find libnvinfer at link time via rpath-link
     target_link_options(omni INTERFACE "SHELL:LINKER:-rpath-link,${TRT_LIB_DIR}")
 endif()
-target_link_libraries     (omni PUBLIC ggml llama llama-common)
+target_link_libraries     (omni PUBLIC ggml llama llama-common omni_fc_protocol)
 target_link_libraries     (omni PRIVATE Threads::Threads)
+if(ENABLE_COREML)
+    target_link_libraries(omni PRIVATE mtmd)
+endif()
 
 # TRT vocoder
 if(ENABLE_TRT_VOCODER)
@@ -134,6 +158,7 @@ endif()
 target_include_directories(omni PUBLIC  .)
 target_include_directories(omni PRIVATE ../..)
 target_include_directories(omni PRIVATE ../../vendor)
+target_include_directories(omni PRIVATE ../mtmd)
 target_compile_features   (omni PRIVATE cxx_std_17)
 
 # Link CoreML and Accelerate frameworks when CoreML is enabled
@@ -162,6 +187,8 @@ endif()
 
 set(OMNI_PUBLIC_HEADERS
     ${CMAKE_CURRENT_SOURCE_DIR}/omni.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/omni_fc_protocol.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/omni_fc.h
     )
 
 set_target_properties(omni
@@ -169,6 +196,7 @@ set_target_properties(omni
     PUBLIC_HEADER "${OMNI_PUBLIC_HEADERS}")
 
 install(TARGETS omni LIBRARY PUBLIC_HEADER)
+install(FILES token2wav/t2w-config.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/token2wav)
 
 if (NOT MSVC)
     # for stb_image.h and miniaudio.h
@@ -259,6 +287,30 @@ set_target_properties  (${TARGET_DUPLEX_TEST} PROPERTIES OUTPUT_NAME llama-omni-
 target_link_libraries  (${TARGET_DUPLEX_TEST} PRIVATE llama-common omni Threads::Threads)
 target_compile_features(${TARGET_DUPLEX_TEST} PRIVATE cxx_std_17)
 
+# iOS bridge smoke test: feed 1-second PCM pushes from a wav file.
+set(TARGET_IOS_BRIDGE llama-omni-test-ios-bridge)
+add_executable         (${TARGET_IOS_BRIDGE} test/test-ios-bridge.cpp)
+set_target_properties  (${TARGET_IOS_BRIDGE} PROPERTIES OUTPUT_NAME llama-omni-test-ios-bridge)
+target_link_libraries  (${TARGET_IOS_BRIDGE} PRIVATE llama-common omni Threads::Threads)
+target_compile_features(${TARGET_IOS_BRIDGE} PRIVATE cxx_std_17)
+
+# Vision A/B: ggml tower vs CoreML/ANE encoder on identical pixels.
+if(ENABLE_COREML)
+    set(TARGET_VISION_AB llama-omni-test-vision-ab)
+    add_executable         (${TARGET_VISION_AB} test/test-vision-ab.cpp)
+    set_target_properties  (${TARGET_VISION_AB} PROPERTIES OUTPUT_NAME llama-omni-test-vision-ab)
+    target_link_libraries  (${TARGET_VISION_AB} PRIVATE omni mtmd Threads::Threads)
+    target_include_directories(${TARGET_VISION_AB} PRIVATE ../mtmd)
+    target_compile_features(${TARGET_VISION_AB} PRIVATE cxx_std_17)
+endif()
+
+if (LLAMA_BUILD_TESTS)
+    add_executable(test-vision-window test/test_vision_window.cpp)
+    target_link_libraries(test-vision-window PRIVATE ggml)
+    target_compile_features(test-vision-window PRIVATE cxx_std_17)
+    add_test(NAME vision-window-attention COMMAND test-vision-window)
+endif()
+
 # 双工可行性 profiling（低侵入：仅复用 omni API + audio_output_cb 钩子）
 set(TARGET_DUPLEX_PERF llama-omni-perf-duplex)
 add_executable         (${TARGET_DUPLEX_PERF} perf/perf-duplex.cpp)
@@ -270,6 +322,64 @@ target_compile_features(${TARGET_DUPLEX_PERF} PRIVATE cxx_std_17)
 add_executable(token2wav-example token2wav/token2wav-example.cpp)
 target_link_libraries(token2wav-example PRIVATE llama-common omni Threads::Threads)
 target_compile_features(token2wav-example PRIVATE cxx_std_17)
+
+# O5 token2wav precision/session tests
+add_executable(test-t2w-o5 test/test_t2w_o5.cpp)
+target_link_libraries(test-t2w-o5 PRIVATE omni ggml)
+target_compile_features(test-t2w-o5 PRIVATE cxx_std_17)
+
+add_executable(test-t2w-o5-session test/test_t2w_o5_session.cpp)
+target_link_libraries(test-t2w-o5-session PRIVATE omni ggml Threads::Threads)
+target_compile_features(test-t2w-o5-session PRIVATE cxx_std_17)
+
+if (LLAMA_BUILD_TESTS)
+    add_executable(test-audition-cache test/test_audition_cache.cpp)
+    target_link_libraries(test-audition-cache PRIVATE omni ggml)
+    target_compile_features(test-audition-cache PRIVATE cxx_std_17)
+
+    add_executable(test-o5-sampling test/test_o5_sampling.cpp)
+    target_compile_features(test-o5-sampling PRIVATE cxx_std_17)
+    add_test(NAME o5-duplex-sampling COMMAND test-o5-sampling)
+
+    add_executable(test-tts-head test/test_tts_head.cpp)
+    target_link_libraries(test-tts-head PRIVATE omni llama)
+    target_compile_features(test-tts-head PRIVATE cxx_std_17)
+    add_test(NAME tts-head-logits COMMAND test-tts-head)
+endif()
+
+# Keep this check independent of model fixtures so upstream sync detects a lost omni extension.
+if (LLAMA_BUILD_TESTS AND GGML_CUDA AND GGML_CUDA_GRAPHS)
+    add_test(NAME t2w-cuda-graph-control COMMAND test-t2w-o5 --cuda-graph-control CUDA0)
+    set_tests_properties(t2w-cuda-graph-control PROPERTIES SKIP_RETURN_CODE 77 LABELS "main;t2w")
+endif()
+
+set(OMNI_O5_TEST_DATA "" CACHE PATH "Directory containing generated O5 T2W fixtures and models")
+if (LLAMA_BUILD_TESTS AND OMNI_O5_TEST_DATA)
+    add_test(NAME t2w-config-cpu COMMAND test-t2w-o5 --config
+        ${OMNI_O5_TEST_DATA}/models ${OMNI_O5_TEST_DATA}/flow-fixture.gguf ${OMNI_O5_TEST_DATA}/prompt_cache.gguf cpu)
+    add_test(NAME t2w-o5-vocoder-cpu COMMAND test-t2w-o5
+        ${OMNI_O5_TEST_DATA}/models/causal_hift.gguf ${OMNI_O5_TEST_DATA}/vocoder-fixture.gguf cpu 0)
+    add_test(NAME t2w-o5-flow-cpu COMMAND test-t2w-o5 --flow
+        ${OMNI_O5_TEST_DATA}/models ${OMNI_O5_TEST_DATA}/flow-fixture.gguf ${OMNI_O5_TEST_DATA}/prompt_cache.gguf cpu 0)
+    if (GGML_CUDA)
+        add_test(NAME t2w-config-cuda COMMAND test-t2w-o5 --config
+            ${OMNI_O5_TEST_DATA}/models ${OMNI_O5_TEST_DATA}/flow-fixture.gguf ${OMNI_O5_TEST_DATA}/prompt_cache.gguf gpu:0)
+        add_test(NAME t2w-o5-phase-long-cuda COMMAND test-t2w-o5 --phase-long
+            ${OMNI_O5_TEST_DATA}/models/causal_hift.gguf gpu:0)
+        set_tests_properties(t2w-o5-phase-long-cuda PROPERTIES TIMEOUT 180)
+        foreach(graphs IN ITEMS 0 1)
+            add_test(NAME t2w-o5-vocoder-cuda-${graphs} COMMAND test-t2w-o5
+                ${OMNI_O5_TEST_DATA}/models/causal_hift.gguf ${OMNI_O5_TEST_DATA}/vocoder-fixture.gguf gpu:0 ${graphs})
+            add_test(NAME t2w-o5-flow-cuda-${graphs} COMMAND test-t2w-o5 --flow
+                ${OMNI_O5_TEST_DATA}/models ${OMNI_O5_TEST_DATA}/flow-fixture.gguf ${OMNI_O5_TEST_DATA}/prompt_cache.gguf gpu:0 ${graphs})
+            add_test(NAME t2w-o5-session-cuda-${graphs} COMMAND test-t2w-o5-session
+                ${OMNI_O5_TEST_DATA}/models ${OMNI_O5_TEST_DATA}/prompt_cache.gguf gpu:0 ${graphs}
+                ${OMNI_O5_TEST_DATA}/session-${graphs})
+            add_test(NAME t2w-o5-e2e-cuda-${graphs} COMMAND test-t2w-o5 --e2e
+                ${OMNI_O5_TEST_DATA}/models ${OMNI_O5_TEST_DATA}/e2e gpu:0 ${graphs})
+        endforeach()
+    endif()
+endif()
 
 # VoxCPM2 CLI demo
 set(TARGET_VOXCPM2_CLI voxcpm2-cli)
@@ -338,3 +448,8 @@ if(ENABLE_TRT_VISION)
     target_link_directories(${TARGET_TRT_COMPARE} PRIVATE ${TRT_LIB_DIR})
     target_compile_features(${TARGET_TRT_COMPARE} PRIVATE cxx_std_17)
 endif()
+
+# O5 FC unit tests.
+# `test-fc-protocol --emit` compares with test/fc_protocol_reference.py.
+add_executable(test-fc-protocol test/test_fc_protocol.cpp)
+target_link_libraries(test-fc-protocol PRIVATE omni_fc_protocol)

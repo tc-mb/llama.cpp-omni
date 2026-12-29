@@ -63,8 +63,14 @@ static void show_usage(const char * prog_name) {
         "  --ref-audio <path>  Reference audio for voice cloning (default: tools/omni/assets/default_ref_audio/default_ref_audio.wav)\n"
         "  -c, --ctx-size <n>  Context size (default: 4096)\n"
         "  -ngl <n>            Number of GPU layers (default: 99)\n"
+        "  -ub <n>             Micro-batch size (default: 0 = n_batch; duplex caps at one frame)\n"
+        "  --moe-slot-bank <n> Resident MoE expert slots per layer (0 = disable streaming)\n"
+        "  --moe-decode-window <n> Resident expert slots per layer kept across frames\n"
+        "  --moe-prefill-resident <n> Copy up to N experts per layer from each prefill into\n"
+        "                      that layer's window (needs --moe-decode-window)\n"
         "  --no-tts            Disable TTS output\n"
         "  --omni              Enable omni mode (audio + vision, media_type=2)\n"
+        "  --o5                Force the MiniCPM-o-5_5 pipeline (auto-detected by default)\n"
         "  --vision-backend <mode>  Vision compute backend: 'metal' (default), 'coreml' (ANE) or 'trt' (TensorRT)\n"
         "  --vision-coreml <path>   Path to CoreML model (.mlmodelc), required when backend=coreml\n"
         "  --vision-trt <path>      Path to TensorRT vision engine (.plan). Use 'auto' or leave empty with\n"
@@ -157,10 +163,10 @@ static OmniModelPaths resolve_model_paths(const std::string & llm_path) {
     paths.base_dir = get_parent_dir(llm_path);
     
     // 自动推断其他模型路径
-    paths.vision = paths.base_dir + "/vision/MiniCPM-o-4_5-vision-F16.gguf";
-    paths.audio = paths.base_dir + "/audio/MiniCPM-o-4_5-audio-F16.gguf";
-    paths.tts = paths.base_dir + "/tts/MiniCPM-o-4_5-tts-F16.gguf";
-    paths.projector = paths.base_dir + "/tts/MiniCPM-o-4_5-projector-F16.gguf";
+    paths.vision = omni_resolve_model_file(paths.base_dir + "/vision", "MiniCPM-o-4_5-vision-F16.gguf", /*want_projector=*/false);
+    paths.audio = omni_resolve_model_file(paths.base_dir + "/audio", "MiniCPM-o-4_5-audio-F16.gguf", /*want_projector=*/false);
+    paths.tts = omni_resolve_model_file(paths.base_dir + "/tts", "MiniCPM-o-4_5-tts-F16.gguf", /*want_projector=*/false);
+    paths.projector = omni_resolve_model_file(paths.base_dir + "/tts", "MiniCPM-o-4_5-projector-F16.gguf", /*want_projector=*/true);
     paths.vision_coreml = paths.base_dir + "/vision/coreml_minicpmo45_vit_all_f16.mlmodelc";
     
     return paths;
@@ -235,10 +241,15 @@ int main(int argc, char ** argv) {
     std::string bench_vision_image;
     int n_ctx = 4096;
     int n_gpu_layers = 99;  // GPU 层数，默认 99
+    int n_ubatch = 0;       // 0 = use n_batch; duplex mode narrows this to one frame
+    int moe_slot_bank = 0;  // >0 enables LES expert slot bank
+    int moe_decode_window = 0;     // >0 cross-frame per-layer expert slots
+    int moe_prefill_resident = 0;  // >0 max experts promoted per prefill
     int media_type = 1;     // 1=audio only, 2=omni (audio+vision)
     bool use_tts = true;
     bool run_test = false;
     bool vision_batch_encode = false;  // 多 slice 批量编码优化（默认关闭）
+    bool o5_mode = false;
     std::string test_audio_prefix;
     int test_count = 0;
     
@@ -274,11 +285,26 @@ int main(int argc, char ** argv) {
         else if (arg == "-ngl" && i + 1 < argc) {
             n_gpu_layers = std::atoi(argv[++i]);
         }
+        else if (arg == "-ub" && i + 1 < argc) {
+            n_ubatch = std::atoi(argv[++i]);
+        }
+        else if (arg == "--moe-slot-bank" && i + 1 < argc) {
+            moe_slot_bank = std::atoi(argv[++i]);
+        }
+        else if (arg == "--moe-decode-window" && i + 1 < argc) {
+            moe_decode_window = std::atoi(argv[++i]);
+        }
+        else if (arg == "--moe-prefill-resident" && i + 1 < argc) {
+            moe_prefill_resident = std::atoi(argv[++i]);
+        }
         else if (arg == "--no-tts") {
             use_tts = false;
         }
         else if (arg == "--omni") {
             media_type = 2;
+        }
+        else if (arg == "--o5") {
+            o5_mode = true;
         }
         else if (arg == "--vision-backend" && i + 1 < argc) {
             vision_backend = argv[++i];
@@ -331,7 +357,8 @@ int main(int argc, char ** argv) {
         vision_context_params vparams;
         vparams.use_gpu = true;
         vparams.verbosity = GGML_LOG_LEVEL_INFO;
-        vparams.coreml_model_path = nullptr;
+        vparams.coreml_model_path = vision_coreml_model_path.empty() ? nullptr
+                                                                     : vision_coreml_model_path.c_str();
         struct vision_ctx * ctx_v = vision_init(paths.vision.c_str(), vparams);
         if (!ctx_v) {
             fprintf(stderr, "Error: failed to init vision model\n");
@@ -428,6 +455,11 @@ int main(int argc, char ** argv) {
     params.vpm_batch_encode = vision_batch_encode;
     params.n_ctx = n_ctx;
     params.n_gpu_layers = n_gpu_layers;
+    // LES loads experts from the packed main.gguf; there is no separate experts directory
+    if (moe_slot_bank > 0) params.moe_slot_bank = moe_slot_bank;
+    if (moe_decode_window > 0) params.moe_decode_window = moe_decode_window;
+    if (moe_prefill_resident > 0) params.moe_prefill_resident = moe_prefill_resident;
+    if (n_ubatch > 0)      params.n_ubatch    = n_ubatch;
     
     // Projector 路径需要通过 tts_bin_dir 传递
     // omni.cpp 中 projector 路径计算: gguf_root_dir + "/projector.gguf"
@@ -460,7 +492,10 @@ int main(int argc, char ** argv) {
     }
     
     // 🔧 Token2Wav 使用 GPU（Metal），已用 ggml_add+ggml_repeat 替代不支持的 ggml_add1
-    auto ctx_omni = omni_init(&params, media_type, use_tts, tts_bin_dir, -1, "gpu:0");
+    auto ctx_omni = omni_init(&params, media_type, use_tts, tts_bin_dir, -1, "gpu:0",
+                              /*duplex_mode*/ false, /*existing_model*/ nullptr, /*existing_ctx*/ nullptr,
+                              "./tools/omni/output",
+                              /*version_request*/ o5_mode ? omni::OmniVersion::O5 : omni::OmniVersion::Auto);
     if (ctx_omni == nullptr) {
         fprintf(stderr, "Error: Failed to initialize omni context\n");
         return 1;

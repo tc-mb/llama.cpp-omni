@@ -1871,7 +1871,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_sampling());
     add_opt(common_arg(
         {"--grammar"}, "GRAMMAR",
-        "BNF-like grammar to constrain generations (see samples in grammars/ dir)",
+        "BNF-like grammar to constrain generations (see samples in docs/grammars/ dir)",
         [](common_params & params, const std::string & value) {
             params.sampling.grammar = {COMMON_GRAMMAR_TYPE_USER, value};
         }
@@ -2276,6 +2276,28 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.moe_slot_bank = value;
         }
     ).set_env("LLAMA_ARG_MOE_SLOT_BANK"));
+    add_opt(common_arg(
+        {"--moe-decode-window"}, "N",
+        "resident expert slots per layer, reused across steps and units "
+        "(default: off; costs N x MoE layers x expert size of RAM)",
+        [](common_params & params, int value) {
+            if (value < 0) {
+                throw std::invalid_argument("moe-decode-window must be >= 0");
+            }
+            params.moe_decode_window = value;
+        }
+    ).set_env("LLAMA_ARG_MOE_DECODE_WINDOW"));
+    add_opt(common_arg(
+        {"--moe-prefill-resident"}, "N",
+        "copy up to N experts per layer from a prefill into that layer's resident window, "
+        "so the next step does not read them again (needs --moe-decode-window; 0 = off)",
+        [](common_params & params, int value) {
+            if (value < 0) {
+                throw std::invalid_argument("moe-prefill-resident must be >= 0");
+            }
+            params.moe_prefill_resident = value;
+        }
+    ).set_env("LLAMA_ARG_MOE_PREFILL_RESIDENT"));
     add_opt(common_arg(
         {"--moe-predictor"},
         "use the trained expert predictor in the model file for lookahead prefetch, instead of "
@@ -4247,6 +4269,17 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             //params.speculative.ngram_map_k4v.min_hits = 2;
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+
+    add_opt(common_arg(
+        {"--tts-ctx-size"}, "N",
+        string_format("MiniCPM-o 5.5: TTS context size, separate from -c (default: %d, 0 = the TTS model's trained context)", params.tts_n_ctx),
+        [](common_params & params, int value) {
+            if (value < 0) {
+                throw std::invalid_argument("invalid --tts-ctx-size: must be >= 0");
+            }
+            params.tts_n_ctx = value;
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_TTS_CTX_SIZE"));
 
     return ctx_arg;
 }

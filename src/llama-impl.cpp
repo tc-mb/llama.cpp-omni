@@ -1,6 +1,12 @@
 #include "llama-impl.h"
 
 #include "gguf.h"
+#include "ggml.h"
+
+#if defined(__linux__) || defined(__APPLE__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 #include "llama.h"
 
 #include <cinttypes>
@@ -168,4 +174,36 @@ std::string gguf_kv_to_str(const struct gguf_context * ctx_gguf, int i) {
         default:
             return gguf_data_to_str(type, gguf_get_val_data(ctx_gguf, i), 0);
     }
+}
+
+
+void llama_prefetch_rows(const ggml_tensor * tensor, const int32_t * rows, size_t n_rows) {
+#if defined(__linux__) || defined(__APPLE__)
+    if (tensor == nullptr || tensor->data == nullptr || tensor->buffer == nullptr ||
+        !ggml_backend_buffer_is_host(tensor->buffer) || n_rows == 0) {
+        return;
+    }
+    if (!ggml_is_matrix(tensor)) {
+        return;
+    }
+
+    const size_t row_bytes = ggml_row_size(tensor->type, tensor->ne[0]);
+    const char * base = static_cast<const char *>(tensor->data);
+
+    // madvise(WILLNEED) is advisory: it starts readahead and returns at once, which is what
+    // the gather wants. Rows are rounded down to the page so the hint actually applies.
+    const long page_size = sysconf(_SC_PAGESIZE);
+
+    for (size_t i = 0; i < n_rows; ++i) {
+        if (rows[i] < 0 || (int64_t) rows[i] >= tensor->ne[1]) {
+            continue;
+        }
+        const char * p = base + (size_t) rows[i] * tensor->nb[1];
+        const uintptr_t addr = (uintptr_t) p & ~(uintptr_t) (page_size - 1);
+        const size_t len = (size_t) ((uintptr_t) p - addr) + row_bytes;
+        madvise((void *) addr, len, MADV_WILLNEED);
+    }
+#else
+    GGML_UNUSED(tensor); GGML_UNUSED(rows); GGML_UNUSED(n_rows);
+#endif
 }

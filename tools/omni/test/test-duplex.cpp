@@ -39,6 +39,7 @@
 #endif
 
 static volatile bool g_is_interrupted = false;
+static bool g_pcm_push = false;
 
 #if defined(__unix__) || (defined(__APPLE__) && defined(__MACH__)) || defined(_WIN32)
 static void sigint_handler(int signo) {
@@ -51,7 +52,7 @@ static void sigint_handler(int signo) {
 }
 #endif
 
-// ==================== 模型路径解析（复用 cli 逻辑） ====================
+
 
 struct TestModelPaths {
     std::string llm;
@@ -59,7 +60,7 @@ struct TestModelPaths {
     std::string audio;
     std::string tts;
     std::string projector;
-    std::string vision_coreml;  // CoreML/ANE mlmodelc 路径，可选
+    std::string vision_coreml;
     std::string base_dir;
 };
 
@@ -167,15 +168,19 @@ static TestModelPaths resolve_model_paths(const std::string & llm_path) {
     return paths;
 }
 
-// ==================== 双工测试核心 ====================
+
+
+static int g_slice_nums = -1;
 
 static void duplex_test_case(struct omni_context * ctx_omni,
                              const std::string & data_path_prefix,
                              int cnt,
-                             int stream_interval_ms) {
-    printf("\n=== Duplex test: %d chunks, interval=%dms ===\n", cnt, stream_interval_ms);
+                             int stream_interval_ms,
+                             bool pcm_push = false) {
+    printf("\n=== Duplex test: %d chunks, interval=%dms%s ===\n", cnt, stream_interval_ms,
+           pcm_push ? ", PCM push" : "");
 
-    // 准备 N 个 chunk 的 (audio, image) 文件路径
+
     std::vector<OmniDuplexFrame> frames(cnt);
     for (int il = 0; il < cnt; ++il) {
         char idx[16]; snprintf(idx, sizeof(idx), "%04d", il);
@@ -183,9 +188,19 @@ static void duplex_test_case(struct omni_context * ctx_omni,
         std::string img = data_path_prefix + idx + ".jpg";
         if (file_exists(img)) frames[il].img_fname = img;
         frames[il].user_seq = il + 1;
+        frames[il].max_slice_nums = g_slice_nums;
         if (!file_exists(frames[il].aud_fname)) {
             fprintf(stderr, "[错误] 音频不存在: %s\n", frames[il].aud_fname.c_str());
             return;
+        }
+        if (pcm_push) {
+            std::vector<float> pcm;
+            if (!omni_decode_audio_file_to_pcm(frames[il].aud_fname.c_str(), pcm) || pcm.empty()) {
+                fprintf(stderr, "PCM decode failed: %s\n", frames[il].aud_fname.c_str());
+                return;
+            }
+            frames[il].pcm = std::make_shared<std::vector<float>>(std::move(pcm));
+            frames[il].aud_fname.clear();
         }
     }
 
@@ -196,8 +211,8 @@ static void duplex_test_case(struct omni_context * ctx_omni,
 
     auto total_t0 = std::chrono::high_resolution_clock::now();
 
-    // push 节奏 = stream_interval_ms。push 本身非阻塞（除非内部队列满），
-    // 因此即便 LLM 处理慢于 push 间隔，pipeline 仍能把后续帧排队等候。
+
+
     std::thread producer([&]() {
         auto t_start = std::chrono::high_resolution_clock::now();
         for (int il = 0; il < cnt && !g_is_interrupted; ++il) {
@@ -249,6 +264,9 @@ static void duplex_test_case(struct omni_context * ctx_omni,
     int drain_completed = duplex_drain_llm_to_end_of_turn(ctx_omni, "./", 8,
                                                           speak, listen, sum_decode);
     omni_duplex_session_end(ctx_omni);
+    if (completed == cnt && cnt > 0 && ctx_omni->version == omni::OmniVersion::O5) {
+        GGML_ASSERT(llama_get_logits_ith(ctx_omni->ctx_llama, -1) != nullptr);
+    }
 
     double total_s = std::chrono::duration<double>(
         std::chrono::high_resolution_clock::now() - total_t0).count();
@@ -273,7 +291,7 @@ static void duplex_test_case(struct omni_context * ctx_omni,
     printf("    speak %d | listen %d\n", speak, listen);
 }
 
-// ==================== 帮助信息 ====================
+
 
 static void show_usage(const char * prog_name) {
     printf(
@@ -295,6 +313,14 @@ static void show_usage(const char * prog_name) {
         "  --vision-coreml <p>   CoreML/ANE 模型路径 (.mlmodelc)；--vision-backend=coreml 时\n"
         "                        若未指定则默认 <llm 同级目录>/vision/coreml_minicpmo45_vit_all_f16.mlmodelc\n"
         "  --test <prefix> <n> 指定测试数据前缀和 chunk 数量\n"
+        "  --temp/--top-k/--top-p/--repeat-penalty/--repeat-last-n  duplex text sampling (temp<=0: greedy)\n"
+        "  --force-listen <n>      force <|listen|> for the first n units\n"
+        "  --max-speak-tokens <n>  per-unit token budget (Python max_new_speak_tokens_per_chunk)\n"
+        "  --window-mode <m>     unit sliding window: off / basic / context / kv_surgery\n"
+        "  --ctx-units <n>       max units for context/kv_surgery (default 40; Python ref 24)\n"
+        "  --ctx-prev <n>        max previous tokens in context mode (default 500)\n"
+        "  --text-sink <n>       kv_surgery previous sink (default 512)\n"
+        "  --text-window <n>     kv_surgery previous recent window (default 512)\n"
         "  --stream-interval <ms>  push frame 的最小间隔 (默认 0=背靠背压测；\n"
         "                          设为 1000 模拟真实 MiniCPM-o 流式输入)\n"
         "  -o <dir>            输出目录 (默认: ./tools/omni/output)\n"
@@ -319,13 +345,22 @@ int main(int argc, char ** argv) {
     std::string ref_audio_path = "tools/omni/assets/default_ref_audio/default_ref_audio.wav";
     std::string output_dir = "./tools/omni/output";
     std::string vision_backend = "metal";  // 'metal' or 'coreml'
-    std::string vision_coreml_model_path;  // 可选；若为空且 backend=coreml 则用默认推断路径
+    std::string vision_coreml_model_path;
     int n_ctx = 4096;
     int n_gpu_layers = 99;
     int media_type = 1;     // 1=audio only, 2=omni (audio+vision)
     bool use_tts = true;
     bool run_test = false;
-    int  stream_interval_ms = 0;  // 0 = 背靠背（压测）；真实流式建议 1000
+    int  stream_interval_ms = 0;
+    // duplex text sampling, defaults of the Python reference session
+    float temp = 0.7f, top_p = 0.8f, repeat_penalty = 1.05f;
+    int   top_k = 20, repeat_last_n = 512;
+    int   force_listen = -1, max_speak_tokens = -1;
+    std::string window_mode = "off";  // unit sliding window: off / basic / context / kv_surgery
+    int   window_high = -1, window_low = -1;
+    int   ctx_units = -1, ctx_prev = -1;  // max units / max previous tokens
+    int   text_sink = -1, text_window = -1;  // previous sink / recent window
+    int   moe_slot_bank = 0;      // 0 = model default; >0 overrides common_params
     std::string test_prefix;
     int test_count = 0;
     std::string token2wav_device = "gpu";
@@ -358,7 +393,7 @@ int main(int argc, char ** argv) {
         }
         else if (arg == "--vision-coreml" && i + 1 < argc) {
             vision_coreml_model_path = argv[++i];
-            // 显式指定路径时自动开 coreml 后端
+
             vision_backend = "coreml";
         }
         else if (arg == "-o" && i + 1 < argc) { output_dir = argv[++i]; }
@@ -370,6 +405,22 @@ int main(int argc, char ** argv) {
         else if (arg == "--stream-interval" && i + 1 < argc) {
             stream_interval_ms = std::atoi(argv[++i]);
         }
+        else if (arg == "--temp" && i + 1 < argc) { temp = (float) std::atof(argv[++i]); }
+        else if (arg == "--top-k" && i + 1 < argc) { top_k = std::atoi(argv[++i]); }
+        else if (arg == "--top-p" && i + 1 < argc) { top_p = (float) std::atof(argv[++i]); }
+        else if (arg == "--repeat-penalty" && i + 1 < argc) { repeat_penalty = (float) std::atof(argv[++i]); }
+        else if (arg == "--repeat-last-n" && i + 1 < argc) { repeat_last_n = std::atoi(argv[++i]); }
+        else if (arg == "--max-slice-nums" && i + 1 < argc) { g_slice_nums = std::atoi(argv[++i]); }
+        else if (arg == "--force-listen" && i + 1 < argc) { force_listen = std::atoi(argv[++i]); }
+        else if (arg == "--max-speak-tokens" && i + 1 < argc) { max_speak_tokens = std::atoi(argv[++i]); }
+        else if (arg == "--window-mode" && i + 1 < argc) { window_mode = argv[++i]; }
+        else if (arg == "--window-high" && i + 1 < argc) { window_high = std::atoi(argv[++i]); }
+        else if (arg == "--window-low" && i + 1 < argc) { window_low = std::atoi(argv[++i]); }
+        else if (arg == "--ctx-units" && i + 1 < argc) { ctx_units = std::atoi(argv[++i]); }
+        else if (arg == "--ctx-prev" && i + 1 < argc) { ctx_prev = std::atoi(argv[++i]); }
+        else if (arg == "--text-sink" && i + 1 < argc) { text_sink = std::atoi(argv[++i]); }
+        else if (arg == "--text-window" && i + 1 < argc) { text_window = std::atoi(argv[++i]); }
+        else if (arg == "--moe-slot-bank" && i + 1 < argc) { moe_slot_bank = std::atoi(argv[++i]); }
         else {
             fprintf(stderr, "Unknown argument: %s\n", arg.c_str());
             show_usage(argv[0]);
@@ -391,13 +442,13 @@ int main(int argc, char ** argv) {
     sigaction(SIGINT, &sigint_action, NULL);
 #endif
 
-    // 解析模型路径
+
     TestModelPaths paths = resolve_model_paths(llm_path);
     if (!vision_path_override.empty()) paths.vision = vision_path_override;
     if (!audio_path_override.empty()) paths.audio = audio_path_override;
     if (!tts_path_override.empty()) paths.tts = tts_path_override;
     if (!projector_path_override.empty()) paths.projector = projector_path_override;
-    // CoreML 路径：用户显式指定 > resolve_model_paths 默认推断
+
     if (!vision_coreml_model_path.empty()) paths.vision_coreml = vision_coreml_model_path;
 
     printf("=== Duplex Test ===\n");
@@ -418,7 +469,7 @@ int main(int argc, char ** argv) {
         use_tts = false;
     }
 
-    // 设置参数
+
     common_params params;
     params.model.path = paths.llm;
     params.vpm_model = paths.vision;
@@ -426,6 +477,9 @@ int main(int argc, char ** argv) {
     params.tts_model = paths.tts;
     params.n_ctx = n_ctx;
     params.n_gpu_layers = n_gpu_layers;
+    if (moe_slot_bank > 0) {
+        params.moe_slot_bank = moe_slot_bank;
+    }
     if (vision_backend == "coreml") {
         params.vision_coreml_model_path = paths.vision_coreml;
     }
@@ -442,14 +496,26 @@ int main(int argc, char ** argv) {
         }
     }
 
-    // 🔧 [bit-exact A/B] 固定 LLM / TTS 采样种子，配合 token2wav 中已有的 mt19937(42)
-    // 让两次独立进程产生完全相同的输出（A/B 对比可用 md5 验证）
+
+
     {
         const char * seed_env = std::getenv("OMNI_SAMPLER_SEED");
         uint32_t     seed     = seed_env ? (uint32_t) std::strtoul(seed_env, nullptr, 10) : 42u;
         params.sampling.seed  = seed;
         printf("  Sampler seed: %u (env OMNI_SAMPLER_SEED to override)\n", seed);
     }
+
+    params.sampling.temp           = temp;
+    params.sampling.top_k          = top_k;
+    params.sampling.top_p          = top_p;
+    params.sampling.penalty_repeat = repeat_penalty;
+    params.sampling.penalty_last_n = repeat_last_n;
+    if (window_mode == "context") {
+        params.kv_unified = true;
+        params.n_parallel = 2;  // -> llama cparams.n_seq_max
+    }
+    printf("  Sampling: temp=%.2f top_k=%d top_p=%.2f repeat_penalty=%.2f repeat_last_n=%d\n",
+           temp, top_k, top_p, repeat_penalty, repeat_last_n);
 
     std::string tts_bin_dir = get_parent_dir(paths.tts);
 
@@ -466,14 +532,24 @@ int main(int argc, char ** argv) {
     }
     ctx_omni->async = true;
     ctx_omni->ref_audio_path = ref_audio_path;
+    ctx_omni->sliding_window_config.mode = window_mode;
+    if (window_high > 0) ctx_omni->sliding_window_config.high_water_tokens = window_high;
+    if (window_low  > 0) ctx_omni->sliding_window_config.low_water_tokens  = window_low;
+    if (ctx_units   > 0) ctx_omni->sliding_window_config.context_max_units = ctx_units;
+    if (ctx_prev    > 0) ctx_omni->sliding_window_config.context_previous_max_tokens = ctx_prev;
+    if (text_sink   >= 0) ctx_omni->sliding_window_config.text_sink = text_sink;
+    if (text_window >= 0) ctx_omni->sliding_window_config.text_sliding_window = text_window;
+    if (force_listen >= 0)     ctx_omni->force_listen_count = force_listen;
+    if (max_speak_tokens >= 2) ctx_omni->max_new_speak_tokens_per_chunk = max_speak_tokens;
 
     const std::string default_prefix = "tools/omni/assets/test_case/audio_test_case/audio_test_case_";
     duplex_test_case(ctx_omni,
                      run_test ? test_prefix : default_prefix,
                      run_test ? test_count  : 2,
-                     stream_interval_ms);
+                     stream_interval_ms,
+                     g_pcm_push);
 
-    // 等所有 speak 帧的 audio 文件落盘后再销毁；omni_free 会处理后续所有线程 join。
+
     omni_duplex_drain_tts_audio(ctx_omni);
     llama_perf_context_print(ctx_omni->ctx_llama);
     omni_free(ctx_omni);

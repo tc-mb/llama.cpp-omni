@@ -9,6 +9,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -99,7 +100,6 @@ int main() {
     // 默认路径，根据5个gguf和两个输出位置改动；可用环境变量覆盖，便于做纯 T2W profile。
     //   OMNI_T2W_MODEL_DIR  : token2wav-gguf 目录（内含 encoder/flow_*/hifigan2/prompt_cache）
     //   OMNI_T2W_DEVICE     : "cpu" / "gpu" / "gpu:<idx>"（token2mel 设备）
-    //   OMNI_VOC_DEVICE : 可选，覆盖 vocoder 设备；macOS 默认走 CPU，避免 Metal vocoder 慢路径
     //   OMNI_T2W_OUT_WAV    : 合并输出 WAV 路径
     //   OMNI_T2W_OUT_CHUNK_DIR : 每个 callback chunk 的输出目录（空串 = 不落盘）
     auto env_or = [](const char * name, const std::string & def) {
@@ -108,24 +108,38 @@ int main() {
     };
 
     std::string model_dir      = env_or("OMNI_T2W_MODEL_DIR", "./tools/omni/convert/gguf/token2wav-gguf");
+    const auto version_name = env_or("OMNI_T2W_VERSION", "o45");
+    if (version_name != "o45" && version_name != "o5") {
+        std::fprintf(stderr, "invalid OMNI_T2W_VERSION: %s\n", version_name.c_str());
+        return 2;
+    }
+    auto config = omni::flow::T2WConfig::deployment_defaults(
+        version_name == "o5" ? omni::flow::T2WVersion::O5 : omni::flow::T2WVersion::O45);
     std::string encoder_gguf       = model_dir + "/encoder.gguf";
     std::string flow_matching_gguf = model_dir + "/flow_matching.gguf";
     std::string flow_extra_gguf    = model_dir + "/flow_extra.gguf";
-    std::string vocoder_gguf       = model_dir + "/hifigan2.gguf";
+    std::string vocoder_gguf       = model_dir + (config.version == omni::flow::T2WVersion::O5 ? "/causal_hift.gguf" : "/hifigan2.gguf");
     std::string prompt_cache_gguf  = model_dir + "/prompt_cache.gguf";
 
     std::string out_wav            = env_or("OMNI_T2W_OUT_WAV", "/tmp/token2wav_example_stream.wav");
     std::string out_chunk_wav_dir  = env_or("OMNI_T2W_OUT_CHUNK_DIR", "/tmp/token2wav_example_chunks");
 
     std::string device_token2mel   = env_or("OMNI_T2W_DEVICE", "gpu");
-#if defined(__APPLE__)
-    std::string device_vocoder     = env_or("OMNI_VOC_DEVICE", "cpu");
-#else
     std::string device_vocoder     = env_or("OMNI_VOC_DEVICE", device_token2mel);
-#endif
 
-    int       n_timesteps = std::atoi(env_or("OMNI_T2W_N_TIMESTEPS", "5").c_str());
-    float     temperature = 1.0f;
+    const auto step_override = env_or("OMNI_T2W_N_TIMESTEPS", "");
+    if (!step_override.empty()) {
+        try {
+            size_t end = 0;
+            config.n_timesteps = std::stoi(step_override, &end);
+            if (end != step_override.size() || config.n_timesteps <= 0) {
+                throw std::invalid_argument("step count must be positive");
+            }
+        } catch (const std::exception &) {
+            std::fprintf(stderr, "invalid OMNI_T2W_N_TIMESTEPS: %s\n", step_override.c_str());
+            return 2;
+        }
+    }
     const int sr          = omni::flow::Token2Wav::kSampleRate;
 
     {
@@ -168,8 +182,7 @@ int main() {
     // CoreML backend: pass the path to init_from_prompt_cache_gguf. Leave empty for GPU-only.
     std::string coreml_model;
     if (!sess.init_from_prompt_cache_gguf(encoder_gguf, flow_matching_gguf, flow_extra_gguf, prompt_cache_gguf,
-                                          vocoder_gguf, device_token2mel, device_vocoder, n_timesteps, temperature,
-                                          coreml_model)) {
+                                          vocoder_gguf, device_token2mel, device_vocoder, config, coreml_model)) {
         std::fprintf(stderr, "init_from_prompt_cache_gguf failed\n");
         return 3;
     }
@@ -256,5 +269,3 @@ int main() {
     omni::flow::profile::print_summary(stderr);
     return 0;
 }
-
-

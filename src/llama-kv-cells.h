@@ -15,6 +15,10 @@ struct llama_kv_cell_ext {
     llama_pos x = 0;
     llama_pos y = 0;
 
+    // the token id stored in this cell, needed by PLE n-gram lookups (qwen4exp).
+    // 0 is a valid token, so callers treat a free cell's contents as "no predecessor".
+    llama_token tok = 0;
+
     // return true if the current 2D spatial position is greater than other
     bool is_2d_gt(llama_pos ox, llama_pos oy) const {
         return (y > oy) || (y == oy && x > ox);
@@ -359,7 +363,34 @@ public:
         return seq_pos[seq_id].rbegin()->first;
     }
 
-    // note: call only if the cell is not empty
+    bool seq_has_repeated_pos_from(llama_seq_id seq_id, llama_pos p0) const {
+        const auto & counts = seq_pos[seq_id];
+        for (auto it = counts.lower_bound(p0); it != counts.end(); ++it) {
+            if (it->second > 1) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // positions held by one sequence, paired with the cell index, ordered by position.
+    //
+    // The storage here keeps pos -> count per sequence, so the (position, cell) view is
+    // rebuilt on demand. Callers bind it to a const reference, which extends the temporary,
+    // and they call this once per sequence when laying out the sparse-attention pools,
+    // not per token.
+    std::set<std::pair<llama_pos, uint32_t>> seq_pos_get(llama_seq_id seq_id) const {
+        GGML_ASSERT(seq_id >= 0 && seq_id < LLAMA_MAX_SEQ);
+
+        std::set<std::pair<llama_pos, uint32_t>> out;
+        for (uint32_t i = 0; i < pos.size(); ++i) {
+            if (seq_has(i, seq_id)) {
+                out.emplace(pos_get(i), i);
+            }
+        }
+        return out;
+    }
+
     llama_pos pos_get(uint32_t i) const {
         assert(i < pos.size());
         assert(pos[i] != -1);
@@ -405,6 +436,19 @@ public:
     void ext_set(uint32_t i, llama_kv_cell_ext p) {
         assert(i < ext.size());
         ext[i] = p;
+    }
+
+    // Replace absolute position without scheduling a K-shift (canvas reemit
+    // already rewrote the key at the new T/H/W).
+    // note: call only if the cell is not empty
+    void pos_replace(uint32_t i, llama_pos p) {
+        assert(i < pos.size());
+        assert(pos[i] != -1);
+        assert(p >= 0);
+
+        seq_pos_rm(i);
+        pos[i] = p;
+        seq_pos_add(i);
     }
 
     // pos[i] = pos[i] + d

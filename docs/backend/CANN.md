@@ -166,6 +166,8 @@ lspci -n | grep -Eo '19e5:d[0-9a-f]{3}' | cut -d: -f2
 > **310P note**
 > - `Q8_0`: data transform / buffer path is implemented, and `GET_ROWS` is supported, but quantized `MUL_MAT` / `MUL_MAT_ID` are not supported.
 > - `Q4_0`: data transform / buffer path is implemented, but quantized `MUL_MAT` / `MUL_MAT_ID` are not supported.
+> - Q3_K, Q4_K and Q6_K use a separate, [opt-in path](#optional-k-quant-kernels) on 310P.
+> - The same option can widen contiguous 2-D BF16 weights for F32 `MUL_MAT`. It does not enable native BF16 arithmetic.
 
 ## Docker
 
@@ -266,6 +268,99 @@ cmake -B build -DGGML_CANN=on -DCMAKE_BUILD_TYPE=release
 cmake --build build --config release
 ```
 
+#### Optional K-quant kernels
+
+`GGML_CANN_KQUANTS` builds an Ascend C K-quant kernel suite with `bisheng` for
+A2/A3 (`dav-2201`), 950PR (`dav-3510`) or 310P (`dav-2002`). Eager mode
+(`-DUSE_ACL_GRAPH=OFF`) is required on A2/A3/310P; Ascend 950PR supports both
+`-DUSE_ACL_GRAPH=OFF` and `-DUSE_ACL_GRAPH=ON`.
+Use the exact SoC reported by `aclrtGetSocName()`, not a generic name from
+`npu-smi` such as `Ascend910` or `Ascend950PR`. For A2, substitute your
+910B variant (e.g. `-DSOC_TYPE=Ascend910B3`) for the A3 example below. The A2
+build has been checked with CANN 9.2.2; on-device inference is not yet verified.
+
+```sh
+cmake -S . -B build-a3 -DGGML_CANN=ON -DSOC_TYPE=Ascend910_9382 \
+    -DGGML_CANN_KQUANTS=ON -DUSE_ACL_GRAPH=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build-a3 --target test-backend-ops llama-completion
+build-a3/bin/test-backend-ops test -b CANN0 -o GET_ROWS -p 'n=2048,m=17,r=7|n=100352,m=3,r=2' -j 1
+build-a3/bin/test-backend-ops test -b CANN0 -o MUL_MAT_ID -p 'n_mats=256,.*m_v=24|padded_expert_blocks' -j 1
+build-a3/bin/test-backend-ops test -b CANN0 -o MUL_MAT_F32_GATE -j 1
+```
+
+The launch grid is capped by the device's vector core count on A2/A3/950PR and by
+its AI Core count on 310P. On A2 and 950PR this option
+also disables downcasting for F32 × F32 matmul to preserve MoE routing precision.
+The kernel keeps Q3_K/Q4_K/Q6_K weights in GGUF layout. It unpacks 2048 values per
+tile and uses up to 64 MiB of temporary F32 weights per matrix operation, in addition
+to ACLNN workspace. It supports dense 2-D `MUL_MAT`, routed `MUL_MAT_ID` with packed
+rows and a possibly padded expert stride, and `GET_ROWS` with vector indices and a
+row width divisible by 2048. An expert must fit in the temporary buffer and each
+matrix must contain whole tiles. Unsupported layouts still require CPU fallback.
+The input embedding normally stays on the host. For a supported embedding, use
+`-ot '^token_embd[.]weight$=CANN0'` to place it on the selected device too.
+Check actual device placement and nonzero test counts; an unsupported test may be skipped.
+
+**950PR (tested on Ascend950PR_9579 with CANN 9.2.2).** Use
+`-DSOC_TYPE=Ascend950PR_9579` (or your exact `Ascend950PR_95xx` variant) and a
+separate `build-950pr` directory. Both `-DUSE_ACL_GRAPH=ON` and
+`-DUSE_ACL_GRAPH=OFF` (default) are supported with `-DGGML_CANN_KQUANTS=ON` on 950PR.
+The three commands above should run 6, 5 and 2 tests respectively on CANN0.
+This target does not enable K-quants on 950DT.
+
+On 950PR, K-quant support includes register-based SIMD unpacking for `Q3_K`,
+`Q4_K` and `Q6_K`, fused single-token K-quant GEMV
+([`GGML_CANN_KQUANT_GEMV`](#ggml_cann_kquant_gemv), enabled by default with zero
+weight-cache HBM overhead), and optional grouped MoE prefill
+([`GGML_CANN_KQUANT_FEW_ROW`](#ggml_cann_kquant_few_row)).
+
+The 950PR build also enables:
+
+- **Fused Flash Attention** via `aclnnFusedInferAttentionScoreV5` (F16 KV,
+  `-fa on` / `-fa auto`, with no mask or a mask shared across heads). Non-950PR builds use
+  `aclnnFusedInferAttentionScoreV2`, which Ascend 950 rejects.
+- **Fused Gated Delta Net** via `aclnnRecurrentGatedDeltaRule` /
+  `aclnnChunkGatedDeltaRule` ([`GGML_CANN_FUSED_GDN`](#ggml_cann_fused_gdn),
+  enabled by default).
+- **1-D pooling** (`GGML_OP_POOL_1D`, `AVG` and `MAX`), **I32 `GGML_OP_CPY`**,
+  **4D+ `FRACTAL_NZ` storage shapes** for `GGML_CANN_WEIGHT_NZ=on` (2-D F16
+  weights), and F32 `FLOOR` / F32 `SCALE` with nonzero bias when `scale == 1`.
+
+Recommended runtime configuration for MiniCPM-o 5 (`Q4_K_M`) on `Ascend950PR_9579`:
+keep `GGML_CANN_KQUANT_CACHE_MIB=0` (default, so dense single-token decode uses
+fused K-quant GEMV rather than cached F32 `MatMulV3`), keep
+`GGML_CANN_KQUANT_GEMV=on` and `GGML_CANN_FUSED_GDN=on` (defaults), and set
+`GGML_CANN_KQUANT_FEW_ROW=on` with `-fa 1 -b 128 -ub 128`.
+
+Known 950PR limitations:
+
+- `BF16` routed `MUL_MAT_ID` currently falls back to CPU (use `Q4_K_M` or
+  `Q8_0` for NPU-offloaded MoE).
+- CANN 9.2.2's fused `GatedDeltaRule` kernels execute in `BF16` (see
+  [`GGML_CANN_FUSED_GDN`](#ggml_cann_fused_gdn)).
+
+**310P (experimental, tested on 310P3 with CANN 9.2.2).** Substitute
+`-DSOC_TYPE=Ascend310P3` and `build-310p` in the example above. The Cube path
+cannot keep F32 inputs in F32. This build uses vector multiplication and reduction
+for the K-quant products and contiguous F32 projections with 2-D weights, including
+MoE gates. The same vector path handles contiguous F32 products with matching
+batch dimensions in decomposed Gated Delta Net (up to 64 MiB of left operands).
+Contiguous BF16 projection weights are expanded exactly to F32 in
+tiles of up to 64 MiB. Allow another 64 MiB for products, plus the reduction
+output and ACLNN workspace. This build also computes
+`SSM_CONV` in F32 and supports contiguous F32 partial interleaved RoPE. These
+paths prioritize precision, not throughput. This does not enable Flash Attention
+or fused Gated Delta Net on 310P. Use `-fa off` for the unfused attention graph.
+
+```sh
+build-310p/bin/test-backend-ops test -b CANN0 -j 1 -o MUL_MAT_F32_GATE
+build-310p/bin/test-backend-ops test -b CANN0 -j 1 -o MUL_MAT,MUL_MAT_ID -p 'singleton_gate_stride|padded_expert_blocks|projection_reduce_tail|gdn_batch_tail'
+```
+
+Keep the executables and backend libraries from the same build together. Loading a
+second `libggml-cann` from another build can invalidate the registered Ascend C
+kernel (`107044`), even if the CLI exits successfully.
+
 ### III. Run the inference
 
 1. **Retrieve and prepare model**
@@ -274,7 +369,7 @@ cmake --build build --config release
 
     **Notes**:
 
-      - CANN backend only supports FP16/Q4_0/Q8_0 models currently.
+      - K-quant support requires the optional kernels above; the default build retains its existing quantization paths.
 
 2. **Launch inference**
 
@@ -301,6 +396,29 @@ cmake --build build --config release
     ```sh
     ./build/bin/llama-cli -m path_to_model -p "Building a website can be done in 10 simple steps:" -n 400 -e -ngl 33 -sm layer
     ```
+
+#### MiniCPM-V 4.7 on a single Ascend device
+
+Build [MiniCPM-V 4.7](../multimodal/minicpmv4.7.md) with the [optional K-quant kernels](#optional-k-quant-kernels).
+For an Ascend 310P3, use `-DSOC_TYPE=Ascend310P3` and replace `build-a3` with
+`build-310p` below. The 16× `mmproj-model-f16.gguf` includes BF16 projection
+weights. On 310P, check `reserve_compute_meta: graph splits = 1` as well as
+`CLIP using CANN0 backend`: selecting the device alone does not rule out CPU fallback.
+
+For the 35B-A3B Q4_K_M model, select the same logical device for the decoder and vision encoder:
+
+```sh
+cmake --build build-a3 --target llama-mtmd-cli
+MTMD_BACKEND_DEVICE=CANN0 GGML_CANN_WEIGHT_NZ=off GGML_CANN_OPERATOR_FUSION=off \
+    build-a3/bin/llama-mtmd-cli -m "$MODEL" --mmproj "$MMPROJ" \
+    -dev CANN0 -ngl 99 -ot '^token_embd[.]weight$=CANN0' --no-repack -fit off -fa off \
+    -c 4096 -b 128 -ub 32 -t 4 --jinja --temp 0 --image "$IMAGE" -p 'What is in the image?' -lv 4
+```
+
+Check for `CLIP using CANN0 backend` in addition to decoder layer offload. To isolate
+the vision backend, repeat with `--no-mmproj-offload`. If `test-mtmd-canvas` is available, build it separately
+for a CPU preprocessing check and run `build-a3/bin/test-mtmd-canvas "$MODEL" "$MMPROJ" 16`
+(use `4` with the 4× projector).
 
 ### **GitHub contribution**:
 Please add the **[CANN]** prefix/tag in issues/PRs titles to help the CANN-team check/address them without delay.
@@ -334,6 +452,112 @@ Controls automatic cleanup of the memory pool. This option is only effective whe
 ### GGML_CANN_WEIGHT_NZ
 
 Converting the matmul weight format from ND to NZ to improve performance. Enabled by default.
+
+### GGML_CANN_KQUANT_CACHE_MIB
+
+Optional F32 weight cache for `GGML_CANN_KQUANTS=ON` in eager mode. Set this
+before starting the process, e.g. `GGML_CANN_KQUANT_CACHE_MIB=4096` for up to
+4 GiB per logical device. The limit is shared by all models and contexts on
+that device in the process. The default is `0` (disabled). Invalid or overflowing
+unsigned decimal MiB values disable the cache with a warning.
+
+Only contiguous, non-view, read-only 2-D K-quant weights used by `MUL_MAT`
+are eligible. The first use unpacks the whole matrix in the usual chunks;
+later uses share it across contexts. This trades extra memory and first-use
+latency for less repeated unpacking. The original GGUF weights remain resident.
+`GET_ROWS` and routed `MUL_MAT_ID` do not use this cache.
+
+Size the limit to leave room for KV, workspace and other models. Each allocation
+also checks for at least 2 GiB of remaining free HBM at that instant. If a matrix
+does not fit or device allocation runs out of memory, it uses the original
+chunked unpack path on the device. There is no eviction.
+
+Use synchronous uploads for weights. Asynchronous writes or graph outputs
+disqualify their buffer. A write through GGML after a fill drains readers,
+releases the entire buffer's cache and disables it until the buffer is recreated.
+Do not mutate cached weights through raw device pointers. The first reader on
+another stream may wait for the fill; ordinary hits do not synchronize the device.
+
+With tests enabled, build `test-cann-kquant-cache`
+and run `ctest --test-dir <build> -R '^test-cann-kquant-cache-' --output-on-failure`
+on an idle device. The test uses two backends on device 0 and synthetic weights.
+
+### GGML_CANN_KQUANT_GEMV
+
+**Enabled by default on Ascend 950PR (`on`).** Set `GGML_CANN_KQUANT_GEMV=off`
+before creating a backend to fall back to unpacked F32 `Mm` / `BatchMatMul` for
+single-token K-quant projections. Requires `GGML_CANN_KQUANTS=ON` on
+`Ascend950PR_95xx`.
+
+Fuses `Q3_K`, `Q4_K` and `Q6_K` dequantization with F32 dot-product
+accumulation directly in vector registers for:
+
+- **Single-token dense `MUL_MAT`** (`x->ne[1] == 1`, `K % 256 == 0`, `K <= 8192`)
+  when no `GGML_CANN_KQUANT_CACHE_MIB` F32 weight cache is active on that buffer.
+  Prefer leaving `GGML_CANN_KQUANT_CACHE_MIB=0` on 950PR so decode reads packed
+  quantized weights instead of 4× larger cached F32 matrices.
+- **Single-token routed `MUL_MAT_ID`** (`ids->ne[1] == 1`) for **any `top_k`**
+  (including variable/pruned `top_k < 8`), supporting both broadcast (gate/up)
+  and per-slot (down) activations while emitting `NaN` for out-of-range expert
+  IDs without reading weights.
+
+### GGML_CANN_FUSED_GDN
+
+**Enabled by default on Ascend 950PR (`on`).** Controls fused
+`GGML_OP_GATED_DELTA_NET` execution via `aclnnRecurrentGatedDeltaRule` (`T = 1`)
+and `aclnnChunkGatedDeltaRule` (`T > 1`) on `Ascend950PR`.
+
+CANN 9.2.2's `GatedDeltaRule` kernels only accept `BF16` inputs/state (`F32` is
+rejected by the operator), so inputs and recurrent state are cast to `BF16`
+internally and outputs are cast back to `F32`. In a 128-token MiniCPM-o 5
+greedy decode test, the generated tokens matched the decomposed `F32` path.
+Synthetic `test-backend-ops -b CANN0 -o GATED_DELTA_NET`
+cases exhibit BF16 NMSE (~`1e-5`) above the test suite's strict F32 `1e-7`
+threshold. Set `GGML_CANN_FUSED_GDN=off` for the decomposed F32 path. This
+disables the fused operator, so backend tests skip it rather than validate it.
+
+### GGML_CANN_KQUANT_FEW_ROW
+
+Experimental, **off by default**. Set `GGML_CANN_KQUANT_FEW_ROW=on` before
+creating a backend to accelerate grouped routed `MUL_MAT_ID` prefill on
+`Ascend950PR_9579`. Requires `GGML_CANN_KQUANTS=ON` (works in both eager and
+ACL Graph modes on 950PR). The kernels keep the original GGUF layout and F32
+activations and work independently of the F32 weight cache.
+
+Each eligible operation selects 8 of 256 experts and uses either a broadcast
+2048 → 512 projection or a per-slot 512 → 2048 projection. The I32 routing
+table must be 32-byte aligned with a row stride of 8 or 256 elements. `Q3_K`,
+`Q4_K` and `Q6_K` all use register-based SIMD unpacking.
+
+- **1 token:** handled by fused GEMV when `GGML_CANN_KQUANT_GEMV=on`; when
+  `GGML_CANN_KQUANT_GEMV=off`, unpacks the selected experts directly while
+  keeping the original matmul shapes (no grouping or routing scratch needed).
+- **8–128 tokens:** group up to eight rows per expert and use batched matmul.
+  At 128 tokens the backend reserves at most 352 groups for 1,024 selections.
+  Empty groups skip unpacking, but matmul still computes padded rows, so
+  workloads with little expert reuse may be slower.
+- **Other token counts, Top-K values or supported layouts:** keep the original
+  per-token path (or fused GEMV for `T = 1`). Eligibility is checked per
+  operation, including when the model varies Top-K by layer or phase. Changing
+  the matmul shape can affect rounding, notably for Top-6 and Top-7.
+
+Use `-b 128 -ub 128` to allow a full 128-token microbatch. When comparing
+outputs with the option off and on, keep the microbatch size fixed: changing
+it can change floating-point results even with the option off.
+
+The first grouped operation on each backend allocates about 27.52 MiB of
+scratch outside the weight cache budget, in addition to the normal temporary
+weights and ACLNN workspace. If this allocation would leave less than 2 GiB
+of free HBM or fails for lack of resources, the backend disables both fast
+paths until recreated.
+
+With tests enabled, compare both paths on an idle
+device 0 with at least 3 GiB free. Check that the test runs rather than skips:
+
+```sh
+cmake --build build-950pr --target test-cann-kquant-few-row
+ctest --test-dir build-950pr -R '^test-cann-kquant-few-row$' --output-on-failure
+```
 
 ### GGML_CANN_ACL_GRAPH
 

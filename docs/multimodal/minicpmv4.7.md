@@ -27,14 +27,14 @@ cmake --build build --config Release
 
 ### Usage of MiniCPM-V 4.7
 
-MiniCPM-V 4.7 is converted directly through `convert_hf_to_gguf.py`. The same script is invoked twice on the original Hugging Face directory: once to produce the language-model GGUF and once with `--mmproj` to produce the multimodal projector GGUF.
+MiniCPM-V 4.7 is converted directly through `scripts/convert_hf_to_gguf.py`. The same script is invoked twice on the original Hugging Face directory: once to produce the language-model GGUF and once with `--mmproj` to produce the multimodal projector GGUF.
 
 ```bash
 # language model
-python ./convert_hf_to_gguf.py ../MiniCPM-V-4.7 --outfile ../MiniCPM-V-4.7/ggml-model-f16.gguf --no-mtp
+python ./scripts/convert_hf_to_gguf.py ../MiniCPM-V-4.7 --outfile ../MiniCPM-V-4.7/ggml-model-f16.gguf --no-mtp
 
 # multimodal projector (vision tower + window-attention vit_merger + DownsampleMLP merger)
-python ./convert_hf_to_gguf.py ../MiniCPM-V-4.7 --mmproj --outfile ../MiniCPM-V-4.7/mmproj-model-f16.gguf
+python ./scripts/convert_hf_to_gguf.py ../MiniCPM-V-4.7 --mmproj --outfile ../MiniCPM-V-4.7/mmproj-model-f16.gguf
 
 # optional: quantize to Q4_K_M
 ./build/bin/llama-quantize ../MiniCPM-V-4.7/ggml-model-f16.gguf ../MiniCPM-V-4.7/ggml-model-Q4_K_M.gguf Q4_K_M
@@ -53,3 +53,16 @@ Inference on Linux or Mac
 ```
 
 The chat template enables thinking by default. Pass `--chat-template-kwargs '{"enable_thinking": false}'` to `llama-server` to turn it off.
+
+### Decoding with libmtmd
+
+`llama-mtmd-cli` (`mtmd_helper_eval_chunks()`) and `server-context` (`mtmd_helper_eval_chunk_single()`) decode chunks produced by `mtmd_tokenize_for_decode()`.
+This keeps the overview, detail crops, delimiters and row breaks on one canvas per image.
+Keep the text model alive during encoding: the delimiters use its token embeddings.
+Use `mtmd_tokenize()` instead if you need raw projected tiles with separate text delimiters.
+
+Count tokens for KV capacity, but use the returned `new_n_past` for the next decode.
+For example, a 448×448 overview with the 16× projector occupies 66 rows including
+the delimiters, but advances the position by only 9. With the 4× projector the same
+image occupies 258 rows and advances by 17. If the prompt ends in an image, pass
+`logits_last = true` to obtain logits from its closing delimiter.

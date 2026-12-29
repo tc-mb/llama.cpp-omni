@@ -1226,6 +1226,8 @@ struct ggml_cuda_graph {
     std::vector<cudaGraphNode_t> nodes;
     bool disable_due_to_gpu_arch = false;
     bool warmup_complete = false;
+    // OMNI EXTENSION (variant keys only): launches since the last capture.
+    uint32_t n_stable_launches = 0;
     uint64_t uid = 0;
     int64_t last_used_time = 0;
     struct node_properties {
@@ -1403,6 +1405,12 @@ struct ggml_backend_cuda_context {
     cublasHandle_t cublas_handles[GGML_CUDA_MAX_DEVICES] = {nullptr};
 
     int curr_stream_no = 0;
+    // Per-call bypass for eager final steps.
+    bool disable_graphs = false;
+    // OMNI EXTENSION: O5 causal HiFT backends opt in (ggml_backend_cuda_set_conv_transpose_1d_ranged).
+    bool conv_transpose_1d_ranged = false;
+    uint64_t graph_captures = 0;
+    uint64_t graph_replays = 0;
 
 #ifdef USE_CUDA_GRAPH
     // Map from first_node_ptr to cuda_graph - allows multiple graphs per context
@@ -1410,6 +1418,12 @@ struct ggml_backend_cuda_context {
     std::unordered_map<const void *, std::unique_ptr<ggml_cuda_graph>> cuda_graphs;
 
     int64_t last_graph_eviction_sweep = 0;
+
+    // OMNI EXTENSION: with variant keys (ggml_backend_cuda_set_graph_variant_keys),
+    // the key is a hash of the graph structure; remember it per graph uid so a
+    // reused ggml graph is not hashed again.
+    uint64_t    variant_key_uid = 0;
+    const void * variant_key     = nullptr;
 
     ggml_cuda_graph * cuda_graph(const void * first_node_ptr) {
         const int64_t time_now = ggml_time_us();
@@ -1437,6 +1451,9 @@ struct ggml_backend_cuda_context {
     // Check if any CUDA graph is enabled for this context (used by kernels that need to know
     // if graphs are in use without having access to the specific graph key)
     bool any_cuda_graph_enabled() const {
+        if (disable_graphs) {
+            return false;
+        }
         for (const auto & [key, graph] : cuda_graphs) {
             if (graph && graph->is_enabled()) {
                 return true;
@@ -1583,4 +1600,3 @@ static __inline__ void ggml_cuda_kernel_launch(Kernel kernel, const ggml_cuda_ke
     kernel<<<launch_params.block_nums, launch_params.block_dims, launch_params.shmem, launch_params.stream>>>(std::forward<Args>(args)... );
     CUDA_CHECK(cudaGetLastError());
 }
-

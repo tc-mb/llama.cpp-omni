@@ -52,7 +52,7 @@ echo ""
 echo "============================================"
 echo "Step 4: 转换 LLM (convert_hf_to_gguf.py)"
 echo "============================================"
-${PYTHON} convert_hf_to_gguf.py tools/omni/convert/model/llm
+${PYTHON} scripts/convert_hf_to_gguf.py tools/omni/convert/model/llm
 mv tools/omni/convert/model/llm/*.gguf "${OUTPUT_DIR}/" 2>/dev/null || true
 
 # 重命名 LLM GGUF 文件
@@ -78,7 +78,7 @@ echo ""
 echo "============================================"
 echo "Step 6: 转换 TTS (convert_hf_to_gguf.py) - F16"
 echo "============================================"
-echo "y" | ${PYTHON} convert_hf_to_gguf.py tools/omni/convert/model/tts --outtype f16
+echo "y" | ${PYTHON} scripts/convert_hf_to_gguf.py tools/omni/convert/model/tts --outtype f16
 mv tools/omni/convert/model/tts/*.gguf "${OUTPUT_DIR}/" 2>/dev/null || true
 
 # 重命名 TTS GGUF 文件

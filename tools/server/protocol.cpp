@@ -47,6 +47,15 @@ json ProtocolMetrics::to_json() const {
     if (vision_tokens > 0) {
         m["vision_tokens"] = vision_tokens;
     }
+    if (effective_max_slice_nums > 0) {
+        m["effective_max_slice_nums"] = effective_max_slice_nums;
+    }
+    if (p_speak >= 0.0) {
+        m["p_speak"] = p_speak;
+    }
+    if (!ls_decision.empty()) {
+        m["ls_decision"] = ls_decision;
+    }
     return m;
 }
 
@@ -160,6 +169,15 @@ json make_response_done(const std::string & session_id,
     return ev;
 }
 
+void add_unit_ref(json & ev, const std::string & input_id, int unit_index) {
+    if (!input_id.empty()) {
+        ev["input_id"] = input_id;
+    }
+    if (unit_index >= 0) {
+        ev["unit_index"] = unit_index;
+    }
+}
+
 json make_session_closed(const std::string & session_id,
                           const std::string & reason,
                           const std::string & diagnostic_message) {
@@ -173,6 +191,16 @@ json make_session_closed(const std::string & session_id,
         json diag;
         diag["message"] = diagnostic_message;
         ev["diagnostic"] = diag;
+    }
+    return ev;
+}
+
+json make_session_closed_with_diagnostic(const std::string & session_id,
+                                         const std::string & reason,
+                                         const json & diagnostic) {
+    json ev = make_session_closed(session_id, reason);
+    if (!diagnostic.is_null() && !diagnostic.empty()) {
+        ev["diagnostic"] = diagnostic;
     }
     return ev;
 }
@@ -232,6 +260,35 @@ static std::string strip_data_url_prefix(const std::string & value) {
     return value;
 }
 
+// FC system / tts_prompt_audio: {"source":"base64","format":"wav","data":"..."}
+static std::string extract_fc_audio_b64(const json & value) {
+    if (value.is_object()) {
+        return json_str_any(value, {"data", "audio_base64", "base64"});
+    }
+    if (value.is_string()) {
+        return strip_data_url_prefix(value.get<std::string>());
+    }
+    return "";
+}
+
+static void parse_int_list(const json & value, std::vector<int> & out) {
+    out.clear();
+    if (value.is_number_integer()) {
+        out.push_back(value.get<int>());
+        return;
+    }
+    if (!value.is_array()) {
+        return;
+    }
+    for (const auto & item : value) {
+        if (item.is_number_integer()) {
+            out.push_back(item.get<int>());
+        } else if (item.is_null()) {
+            out.push_back(-1);  // SDK None == unlimited
+        }
+    }
+}
+
 // Accept audio/image as either a bare base64 string or an object carrying it
 // under one of several common key names; always return clean base64.
 static std::string extract_audio_b64(const json & value) {
@@ -281,22 +338,136 @@ ParsedSessionInit parse_session_init(const json & msg) {
     // use_tts — session-level TTS toggle (same name as server init /omni_init)
     out.use_tts = json_bool(p, "use_tts", true);
 
-    // voice (reference audio)
+    // voice (reference audio): accept both nested voice and top-level aliases
     if (p.contains("voice") && p.at("voice").is_object()) {
         const json & v = p.at("voice");
         out.ref_audio_b64 = json_str_any(v, {"ref_audio", "ref_audio_base64"});
         out.tts_ref_audio_b64 = json_str_any(v, {"tts_ref_audio", "tts_ref_audio_base64"});
-        if (out.tts_ref_audio_b64.empty() && !out.ref_audio_b64.empty()) {
-            out.tts_ref_audio_b64 = out.ref_audio_b64;
-        }
+    }
+    if (out.ref_audio_b64.empty()) {
+        out.ref_audio_b64 = json_str(p, "ref_audio_base64");
+    }
+    if (out.tts_ref_audio_b64.empty()) {
+        out.tts_ref_audio_b64 = json_str(p, "tts_ref_audio_base64");
+    }
+    if (out.tts_ref_audio_b64.empty() && !out.ref_audio_b64.empty()) {
+        out.tts_ref_audio_b64 = out.ref_audio_b64;
     }
 
-    // system_prompt
-    out.system_prompt = json_str(p, "system_prompt");
+    // system_prompt / instructions (system_prompt wins when explicitly set)
+    out.has_system_prompt = p.contains("system_prompt") && p.at("system_prompt").is_string();
+    if (out.has_system_prompt) {
+        out.system_prompt = p.at("system_prompt").get<std::string>();
+    }
+    out.has_instructions = p.contains("instructions") && p.at("instructions").is_string();
+    if (out.has_instructions) {
+        out.instructions = p.at("instructions").get<std::string>();
+    }
 
     // config (opaque pass-through)
     if (p.contains("config") && p.at("config").is_object()) {
         out.config = p.at("config");
+    }
+    if (p.contains("max_slice_nums") && p.at("max_slice_nums").is_number_integer()) {
+        out.max_slice_nums = p.at("max_slice_nums").get<int>();
+    }
+
+    // ---- O5 FC ----
+    // protocol_version is intentionally ignored: this backend does not branch
+    // on the API revision.
+    out.fc_duplex = json_bool(p, "fc_duplex", false);
+    out.input_mode = json_str(p, "input_mode");
+    if (p.contains("system") && p.at("system").is_object()) {
+        out.system = p.at("system");
+    }
+    if (p.contains("tts_prompt_audio")) {
+        out.tts_prompt_audio_b64 = extract_fc_audio_b64(p.at("tts_prompt_audio"));
+    }
+    out.generate_audio = json_bool(p, "generate_audio", out.use_tts);
+
+    if (out.fc_duplex) {
+        // v3 prepare fields are rejected by the SDK runtime; fail loudly instead
+        // of silently degrading the session.
+        static const char * const kLegacyKeys[] = {
+            "system_prompt", "instructions", "tools", "ref_audio_path",
+            "ref_audio_base64", "prompt_wav_path", "tts_ref", "tts_ref_audio",
+            "tts_ref_audio_path",
+        };
+        for (const char * key : kLegacyKeys) {
+            if (p.contains(key)) {
+                out.error = std::string("FC session.init rejects legacy field: ") + key
+                          + "; use system / system.tools / tts_prompt_audio / generate_audio";
+                return out;
+            }
+        }
+    }
+
+    // FC model-side knobs: config first, then top-level.
+    auto pick = [&](const char * key) -> const json * {
+        if (out.config.is_object() && out.config.contains(key)) {
+            return &out.config.at(key);
+        }
+        if (p.contains(key)) {
+            return &p.at(key);
+        }
+        return nullptr;
+    };
+
+    if (const json * value = pick("max_spoken_tokens")) {
+        if (value->is_number_integer()) {
+            out.max_spoken_tokens = value->get<int>();
+        }
+    }
+    if (const json * value = pick("decode_mode")) {
+        if (value->is_string()) {
+            const std::string mode = value->get<std::string>();
+            if (mode == "greedy" || mode == "argmax") {
+                out.fc_greedy = true;
+            } else if (mode == "sampling" || mode == "sample") {
+                out.fc_greedy = false;
+            } else {
+                out.error = "invalid decode_mode: " + mode;
+                return out;
+            }
+        }
+    }
+    if (const json * value = pick("decoding_policy")) {
+        if (value->is_string()) {
+            const std::string policy = value->get<std::string>();
+            if (policy == "constrained_decoding") {
+                out.fc_constrained = true;
+            } else if (policy == "raise_protocol_error") {
+                out.fc_constrained = false;
+            } else {
+                out.error = "invalid decoding_policy: " + policy;
+                return out;
+            }
+        }
+    }
+
+    // unit_policy / scalar budget shorthands.
+    auto read_budgets = [&](const char * key, std::vector<int> & target) {
+        if (out.config.is_object() && out.config.contains("unit_policy") &&
+            out.config.at("unit_policy").is_object() &&
+            out.config.at("unit_policy").contains(key)) {
+            parse_int_list(out.config.at("unit_policy").at(key), target);
+            if (!target.empty()) return;
+        }
+        if (const json * value = pick(key)) {
+            parse_int_list(*value, target);
+        }
+    };
+    read_budgets("non_spoken_budgets_while_listening", out.non_spoken_budgets_listening);
+    read_budgets("non_spoken_budgets_while_speaking", out.non_spoken_budgets_speaking);
+    if (out.non_spoken_budgets_listening.empty()) {
+        if (const json * value = pick("non_spoken_budget_while_listening")) {
+            parse_int_list(*value, out.non_spoken_budgets_listening);
+        }
+    }
+    if (out.non_spoken_budgets_speaking.empty()) {
+        if (const json * value = pick("non_spoken_budget_while_speaking")) {
+            parse_int_list(*value, out.non_spoken_budgets_speaking);
+        }
     }
 
     out.ok = true;
@@ -317,6 +488,9 @@ ParsedInput parse_input_append(const json & msg) {
     }
 
     const json & in = msg.at("input");
+
+    out.input_id = json_str(in, "input_id");
+    out.sample_rate = json_int(in, "sample_rate", 16000);
 
     // Full-duplex audio aliases: audio, audio.data/base64, audio_base64, audio_data.
     out.audio_b64 = json_str_any(in, {"audio_base64", "audio_data"});

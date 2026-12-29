@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  Required since iOS 17 for every app on the store.
+
+	  The list below is what this app actually calls, taken from a grep of the sources rather than
+	  from a template. Nothing is collected and nothing is tracked, so `NSPrivacyCollectedDataTypes`
+	  is absent: the app has no analytics, no crash reporter and no account, and the only network
+	  traffic is the model download the reader asked for.
+	-->
+	<key>NSPrivacyTracking</key>
+	<false/>
+	<key>NSPrivacyTrackingDomains</key>
+	<array/>
+	<key>NSPrivacyCollectedDataTypes</key>
+	<array/>
+	<key>NSPrivacyAccessedAPITypes</key>
+	<array>
+		<!--
+		  UserDefaults: stored preferences and the saved conversations (Persistence.swift).
+		  CA92.1 — access to preferences written only by this app.
+		-->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>CA92.1</string>
+			</array>
+		</dict>
+		<!--
+		  File timestamps: `attributesOfItem` is used to read file *sizes* (model verification,
+		  download resume, expert-layout probing), but the call returns the whole attribute
+		  dictionary, so the category applies.
+		  C617.1 — access to timestamps of files inside the app's own container.
+		-->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
+			</array>
+		</dict>
+		<!--
+		  Disk space: `volumeAvailableCapacityForImportantUsage` decides how many expert slots the
+		  decode window can hold (LlamaEngine.decodeWindowSlots).
+		  E174.1 — checking free space before writing.
+		-->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryDiskSpace</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>E174.1</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

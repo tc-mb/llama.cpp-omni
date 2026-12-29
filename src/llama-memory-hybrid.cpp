@@ -138,7 +138,24 @@ void llama_memory_hybrid::clear(bool data) {
     mem_recr->clear(data);
 }
 
+bool llama_memory_hybrid::seq_rm_blocked_by_repeated_pos(llama_seq_id seq_id, llama_pos p0, llama_pos p1) const {
+    // Recurrent snapshots count tokens, not canvas positions. Removing a
+    // repeated position would discard multiple KV rows but roll back only one
+    // recurrent step. Let the caller restore a checkpoint instead.
+    if (!mem_recr->n_rs_seq || hparams.rope_section_order != LLAMA_ROPE_SECTION_ORDER_ZYXT ||
+        seq_id < 0 || (uint32_t) seq_id >= mem_attn->get_n_seq_max() || p0 <= 0) {
+        return false;
+    }
+    const auto & cells = mem_attn->get_cells(seq_id);
+    const llama_pos last = cells.seq_pos_max(seq_id);
+    return p0 <= last && (p1 < 0 || p1 > last) && cells.seq_has_repeated_pos_from(seq_id, p0);
+}
+
 bool llama_memory_hybrid::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
+    if (seq_rm_blocked_by_repeated_pos(seq_id, p0, p1)) {
+        return false;
+    }
+
     // Try removing from the recurrent cache first since it may fail. If it does
     // fail, the cache will not have been mutated.
     if (!mem_recr->seq_rm(seq_id, p0, p1)) {
@@ -155,6 +172,14 @@ void llama_memory_hybrid::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_ds
 void llama_memory_hybrid::seq_keep(llama_seq_id seq_id) {
     mem_attn->seq_keep(seq_id);
     mem_recr->seq_keep(seq_id);
+}
+
+void llama_memory_hybrid::set_mrope_shift(bool enable) {
+    mem_attn->set_mrope_shift(enable);
+}
+
+bool llama_memory_hybrid::get_mrope_shift() const {
+    return mem_attn->get_mrope_shift();
 }
 
 void llama_memory_hybrid::seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, llama_pos shift) {
@@ -175,6 +200,10 @@ llama_pos llama_memory_hybrid::seq_pos_min(llama_seq_id seq_id) const {
 llama_pos llama_memory_hybrid::seq_pos_max(llama_seq_id seq_id) const {
     // the max of the total cache is the min of the two caches' max values
     return std::min(mem_attn->seq_pos_max(seq_id), mem_recr->seq_pos_max(seq_id));
+}
+
+void llama_memory_hybrid::seq_recr_tail_set_pos(llama_seq_id seq_id, llama_pos pos) {
+    mem_recr->seq_recr_tail_set_pos(seq_id, pos);
 }
 
 std::map<ggml_backend_buffer_type_t, size_t> llama_memory_hybrid::memory_breakdown() const {
@@ -273,5 +302,8 @@ const llama_kv_cache_context * llama_memory_hybrid_context::get_attn() const {
 }
 
 const llama_memory_recurrent_context * llama_memory_hybrid_context::get_recr() const {
+    if (!ctx_recr) {
+        LLAMA_LOG_ERROR("%s: no recurrent context, status = %d\n", __func__, (int) status);
+    }
     return static_cast<const llama_memory_recurrent_context *>(ctx_recr.get());
 }

@@ -20,6 +20,33 @@ q8_0/tq1_0/tq2_0，产不出量化档。
 所以对**已经量化好**的 gguf（例如官方发布的 `mix_q3gud_im`），本脚本是把它转成
 LES 布局的唯一手段 —— 重新跑一遍量化会改变字节，那不是重排。
 
+不要使用 llama-quantize --les-experts
+------------------------------------
+`llama-quantize --les-experts` 能产出带 LES 元数据的文件，但产出的文件不可用：
+模型能加载、slot 缓存正常命中，推理输出却是重复的填充字符（实测 `@@@…`）。
+用同一源文件、同一量化档位、同样的 `--tensor-type` 参数，去掉 `--les-experts`
+直接量化得到的普通 gguf 输出正确，说明量化本身没有问题，问题在 LES 写出路径。
+
+此外该路径产出的元数据不完整：缺少 `les.moe.requires` 与 `les.moe.pipeline`，
+`general.file_type` 也停留在源文件的值，不反映实际量化结果。
+
+正确流程是先量化、再重排：
+
+  llama-quantize --allow-requantize --leave-output-tensor \
+      --tensor-type per_layer_token_embd=<type> \
+      --tensor-type ffn_gate_exps=<type> \
+      --tensor-type ffn_up_exps=<type> \
+      --tensor-type ffn_down_exps=<type> \
+      <src.gguf> <plain.gguf> <Q3_K|Q4_K|...>
+  convert_les_gguf.py pack --model <plain.gguf> --out <les.gguf>
+  convert_les_gguf.py verify --model <plain.gguf> --packed <les.gguf>
+
+三个 expert family 的类型必须显式固定。Q3_K_M 这类混合档位会按张量重要度给出
+不同结果：实测 ffn_down_exps 在 40 层里有 2 层落到 q5_K、38 层落到 q4_K。LES
+的载体是「一层一个 I8 region、一个 family 一段固定步长」，同 family 跨层类型
+不一致会让同一 family 分成多个组，破坏载体与 layout 的一一对应。固定为单一类型
+后每层一致，`pack` 才能通过 `verify`。
+
 用法
 ----
   convert_les_gguf.py pack   --model <in.gguf> --out <out.gguf>
@@ -40,7 +67,7 @@ LLAMA_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(LLAMA_ROOT / "gguf-py"))
 
 import numpy as np  # noqa: E402
-from gguf import GGMLQuantizationType, GGUFReader, GGUFWriter  # noqa: E402
+from gguf import GGML_QUANT_SIZES, GGMLQuantizationType, GGUFReader, GGUFWriter  # noqa: E402
 
 # 一个专家内的三段。合并形态（gate_up）单独算一族。
 GATE_UP_FAMILY = "ffn_gate_up_exps"
@@ -64,6 +91,14 @@ CARRIER_NAME = "blk.{layer}.moe_exps_packed.weight"
 
 # 本工具产出的文件需要引擎实现的能力。
 REQUIRES = ["moe.expert_major_packed_v1"]
+
+# LCO 发布规范：只标"谁产出了这个文件"，不碰模型的 authorship 字段。
+PIPELINE_LABEL = "LES1.0"
+
+# 上游量化工具会把标定数据路径之类的调试信息写进 KV，推理时没有读者，且可能泄露内网结构。
+SCRUB_PREFIXES = (
+    "quantize.",  # quantize.imatrix.{dataset,file,chunks_count,entries_count}
+)
 
 
 class PackError(SystemExit):
@@ -273,7 +308,7 @@ def build_layout(experts: dict[int, list], n_expert: int, n_expert_used: int) ->
                     "offset_in_expert": offset,
                     "bytes_per_expert": per_expert,
                     "type": tensor.tensor_type.name,
-                    "ne": shape[:2],
+                    "ne": [int(v) for v in tensor.shape[:2]],
                 } for family, tensor, offset, per_expert in families],
             }],
         })
@@ -311,11 +346,12 @@ def check_layout(layout: dict, tensors: dict | None) -> None:
             if count <= 0 or begin + count > n_expert:
                 raise PackError(
                     f"layer {layer['layer']}: group [{begin},+{count}) exceeds n_expert={n_expert}")
-            if stride % TENSOR_ALIGN:
+            if stride <= 0 or stride % TENSOR_ALIGN:
                 raise PackError(
-                    f"layer {layer['layer']}: expert_stride {stride} is not a multiple of {TENSOR_ALIGN}")
+                    f"layer {layer['layer']}: expert_stride {stride} is invalid or not a multiple of {TENSOR_ALIGN}")
 
             names, total = set(), 0
+            intervals: list[tuple[int, int]] = []
             for tensor in group["tensors"]:
                 family = tensor["tensor_family"]
                 if family in names:
@@ -323,6 +359,9 @@ def check_layout(layout: dict, tensors: dict | None) -> None:
                 names.add(family)
                 offset = int(tensor["offset_in_expert"])
                 per_expert = int(tensor["bytes_per_expert"])
+                if offset < 0 or per_expert <= 0:
+                    raise PackError(
+                        f"layer {layer['layer']}: '{family}' has invalid offset/size ({offset}, {per_expert})")
                 if offset % TENSOR_ALIGN or per_expert % TENSOR_ALIGN:
                     raise PackError(
                         f"layer {layer['layer']}: '{family}' is not {TENSOR_ALIGN}-byte aligned")
@@ -330,12 +369,64 @@ def check_layout(layout: dict, tensors: dict | None) -> None:
                     raise PackError(
                         f"layer {layer['layer']}: '{family}' runs past expert_stride "
                         f"({offset}+{per_expert} > {stride})")
+                if "ne" in tensor:
+                    ne = tensor["ne"]
+                    if (not isinstance(ne, list)
+                            or len(ne) != 2
+                            or any(not isinstance(v, int) or isinstance(v, bool) or v <= 0 for v in ne)):
+                        raise PackError(
+                            f"layer {layer['layer']}: '{family}' has invalid ne={ne!r}")
+                    tname = str(tensor.get("type", "")).upper()
+                    try:
+                        qtype = GGMLQuantizationType[tname]
+                    except KeyError as exc:
+                        raise PackError(
+                            f"layer {layer['layer']}: '{family}' has unknown type '{tensor.get('type')}'"
+                        ) from exc
+                    if qtype not in GGML_QUANT_SIZES:
+                        raise PackError(
+                            f"layer {layer['layer']}: '{family}' type '{tname}' has unknown quant size")
+                    block_size, type_size = GGML_QUANT_SIZES[qtype]
+                    if block_size <= 0 or type_size <= 0:
+                        raise PackError(
+                            f"layer {layer['layer']}: '{family}' type '{tname}' is deprecated or unsupported")
+
+                    def _shape_matches(r0: int, r1: int) -> bool:
+                        return r0 % block_size == 0 and (r0 // block_size) * type_size * r1 == per_expert
+
+                    valid_direct = _shape_matches(ne[0], ne[1])
+                    # Legacy convert_les_gguf.py emitted ffn_gate_exps [n_embd, n_ff] as "ne" for ffn_down_exps.
+                    valid_legacy_transposed = (
+                        not valid_direct and family == "ffn_down_exps" and _shape_matches(ne[1], ne[0])
+                    )
+                    if not valid_direct and not valid_legacy_transposed:
+                        if ne[0] % block_size != 0:
+                            raise PackError(
+                                f"layer {layer['layer']}: '{family}' ne[0]={ne[0]} is not a multiple of "
+                                f"block_size={block_size} for {tname}")
+                        expected_bytes = (ne[0] // block_size) * type_size * ne[1]
+                        raise PackError(
+                            f"layer {layer['layer']}: '{family}' ne={ne} is {expected_bytes} bytes, "
+                            f"expected bytes_per_expert={per_expert}")
+                intervals.append((offset, per_expert))
                 total += per_expert
-            if total != stride:
+            intervals.sort()
+            cursor = 0
+            for offset, per_expert in intervals:
+                if offset != cursor:
+                    raise PackError(
+                        f"layer {layer['layer']}: tensor families overlap or leave a gap at offset {offset} "
+                        f"(expected {cursor})")
+                cursor += per_expert
+            if cursor != stride or total != stride:
                 raise PackError(
                     f"layer {layer['layer']}: tensors sum to {total} but expert_stride is {stride}")
 
             name = group["tensor_name"]
+            if not name:
+                raise PackError(f"layer {layer['layer']}: group has empty tensor_name")
+            if name in carriers:
+                raise PackError(f"layer {layer['layer']}: duplicate carrier tensor '{name}'")
             carriers.add(name)
             if tensors is not None:
                 info = tensors.get(name)
@@ -444,10 +535,20 @@ def pack(args: argparse.Namespace) -> int:
     from gguf import GGUFValueType
 
     n_kv = 0
+    scrubbed = []
+    upstream_repo_url = None
     for name, field in source.fields.items():
         if name == "general.architecture" or name.startswith("GGUF."):
             continue
         if name == "general.alignment" or name.startswith("les.moe."):
+            continue
+        # 调试期留下的量化标定路径，整族剥掉
+        if any(name.startswith(p) for p in SCRUB_PREFIXES):
+            scrubbed.append(name)
+            continue
+        # 上游的 repo_url 指向"转换后的 GGUF 仓库"，先存下来，改写成 general.source.repo_url
+        if name == "general.repo_url":
+            upstream_repo_url = str(field.contents())
             continue
         vtype = field.types[0]
         subtype = field.types[-1] if vtype == GGUFValueType.ARRAY else None
@@ -463,9 +564,39 @@ def pack(args: argparse.Namespace) -> int:
         writer.add_key_value(name, field.contents(), vtype, sub_type=subtype)
         n_kv += 1
 
+    if scrubbed:
+        print(f"scrubbed {len(scrubbed)} KV: {', '.join(scrubbed)}")
+
+    # 上游转换者的出处保留在 source.repo_url，repo_url 让给 LCO 自己的仓库
+    if upstream_repo_url is not None:
+        writer.add_string("general.source.repo_url", upstream_repo_url)
+        n_kv += 1
+    if args.repo_url:
+        writer.add_string("general.repo_url", args.repo_url)
+        n_kv += 1
+    if args.quantized_by:
+        writer.add_string("general.quantized_by", args.quantized_by)
+        n_kv += 1
+
     writer.add_uint32("les.moe.version", LAYOUT_VERSION)
     writer.add_array("les.moe.requires", REQUIRES)
+    writer.add_string("les.moe.pipeline", PIPELINE_LABEL)
     writer.add_string("les.moe.layout", json.dumps(layout, separators=(",", ":")))
+
+    # Optional per-layer decode-time top-k.
+    if getattr(args, "expert_prun", None):
+        values = [int(v) for v in str(args.expert_prun).replace(" ", "").split(",") if v != ""]
+        if len(values) == 1:
+            values = values * len(layout["layers"])
+        if len(values) > len(layout["layers"]):
+            raise PackError(f"--expert-prun has {len(values)} values, model has {len(layout['layers'])} layers")
+        values += [0] * (len(layout["layers"]) - len(values))
+        default_used = int(layout["defaults"]["n_expert_used"])
+        for il, value in enumerate(values):
+            if value < 0 or value > default_used:
+                raise PackError(f"--expert-prun layer {il}: {value} outside [0, {default_used}]")
+        writer.add_array(f"{arch}.moe_expert_prun", values)
+        print(f"moe_expert_prun: {values[:6]}{' ...' if len(values) > 6 else ''} (n_expert_used={default_used})")
 
     # 常驻张量在前：加载期的预读上界 = 第一个专家区的偏移。
     for tensor in resident:
@@ -696,6 +827,10 @@ def main() -> int:
     p_pack.add_argument("--out", required=True, help="output gguf")
     p_pack.add_argument("--force", action="store_true", help="overwrite the output")
     p_pack.add_argument(
+        "--expert-prun", default=None,
+        help="decode-time MoE top-k: one value broadcast to all layers, or a comma list per layer "
+             "(LES 2.0 expert pruning; written as {arch}.moe_expert_prun)")
+    p_pack.add_argument(
         "--predictor", default=None,
         help="trained expert predictor gguf to pack into the same file (stays resident)")
     p_pack.add_argument(
@@ -703,6 +838,13 @@ def main() -> int:
         help="bake the assistant turn's thinking mode into the chat template (default: off; "
              "llama.cpp defaults reasoning to on, which breaks this model). 'keep' copies the "
              "source template unchanged, for models that honour enable_thinking themselves")
+    p_pack.add_argument(
+        "--quantized-by", default=None,
+        help="write general.quantized_by (LCO releases use 'LComni'); omit to keep the source unset")
+    p_pack.add_argument(
+        "--repo-url", default=None,
+        help="write general.repo_url for the LCO repo; the source's own repo_url moves to "
+             "general.source.repo_url")
     p_pack.set_defaults(func=pack)
 
     p_attach = commands.add_parser(

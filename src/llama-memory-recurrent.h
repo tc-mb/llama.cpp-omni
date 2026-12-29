@@ -52,6 +52,8 @@ public:
     llama_pos seq_pos_min(llama_seq_id seq_id) const override;
     llama_pos seq_pos_max(llama_seq_id seq_id) const override;
 
+    void seq_recr_tail_set_pos(llama_seq_id seq_id, llama_pos pos) override;
+
     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const override;
 
     bool prepare(const std::vector<llama_ubatch> & ubatches);
@@ -112,6 +114,10 @@ public:
     std::vector<ggml_tensor *> r_l;
     std::vector<ggml_tensor *> s_l;
 
+    // qwen4exp PLE: one conv-history tensor per PLE layer, kept apart from the
+    // delta-net state because a layer runs both modules
+    std::vector<ggml_tensor *> p_l;
+
 private:
     //const llama_model & model;
     const llama_hparams & hparams;
@@ -170,6 +176,9 @@ public:
 
     ggml_tensor * get_r_l(int32_t il) const;
     ggml_tensor * get_s_l(int32_t il) const;
+
+    // qwen4exp PLE: the conv history of the PLE module on layer il
+    ggml_tensor * get_p_l(int32_t il) const;
 
     int32_t s_copy(int i) const;
 

@@ -197,6 +197,23 @@ uint32_t llama_hparams::n_embd_s() const {
     return ssm_d_state * ssm_d_inner;
 }
 
+bool llama_hparams::is_ple(uint32_t il) const {
+    if (il < is_ple_impl.size()) {
+        return is_ple_impl[il];
+    }
+    return false;
+}
+
+uint32_t llama_hparams::ple_conv_state() const {
+    if (ple_n_heads == 0 || ple_conv_kernel == 0) {
+        return 0;
+    }
+
+    // dilation equals the n-gram size, matching the reference module; the history is
+    // (kernel - 1) n-gram slots of the hc-wide residual
+    return (ple_conv_kernel - 1) * ple_ngram_size * dsv4_hc_mult * n_embd;
+}
+
 bool llama_hparams::is_recurrent(uint32_t il) const {
     if (il < n_layer) {
         return recurrent_layer_arr[il];

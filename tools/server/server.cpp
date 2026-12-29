@@ -5818,9 +5818,8 @@ int main(int argc, char ** argv) {
         // 视觉编码器后端: "metal"(默认GPU)、"coreml"(ANE加速) 或 "trt"(TensorRT)
         std::string vision_backend = json_value(data, "vision_backend", std::string("metal"));
         if (vision_backend == "coreml") {
-            // CoreML 模式：自动从 model_dir/vision/ 下查找 .mlmodelc
             std::string vision_coreml = json_value(data, "vision_coreml_model_path",
-                std::string(model_dir_normalized + "vision/coreml_minicpmo45_vit_all_f16.mlmodelc"));
+                omni_resolve_vision_coreml(model_dir_normalized + "vision"));
             params.vision_coreml_model_path = vision_coreml;
         } else {
             // Metal (GPU) 模式：不设置 CoreML 路径
@@ -5975,7 +5974,7 @@ int main(int argc, char ** argv) {
             SRV_INF("%s: break requested, reason=%s\n", __func__, reason.c_str());
             
             // 1. 设置打断标志 - 原子操作，线程安全
-            ctx_server.octx->break_event = true;
+            omni_abort_audio(ctx_server.octx);
             ctx_server.octx->current_turn_ended = true;
             
             // 2. 清空 text_queue 并通知等待的消费者
