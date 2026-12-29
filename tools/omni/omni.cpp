@@ -1058,13 +1058,32 @@ struct omni_embed * omni_audio_embed_make_with_bytes(audition_ctx * ctx_audio, i
     }
     // printf("omni_audio_embed_make_with_bytes 2 :\n");
     int n_embd = audition_n_mmproj_embd(ctx_audio);
-    int n_tokens = audition_n_output_tokens(ctx_audio, res_auds);
-    std::vector<float> output_buffer(n_embd * n_tokens);
-    
-    if (!audition_audio_encode(ctx_audio, n_threads, res_auds, output_buffer.data())) {
-        LOG_ERR("%s: cannot encode audio, aborting\n", __func__);
-        audition_audio_f32_free(res_auds);
-        return NULL;
+    // The encoder's position table covers 30 s (3000 mel frames); encode longer audio in 30 s windows.
+    const int max_frames = 3000;
+    std::vector<float> output_buffer;
+    int n_tokens = 0;
+    for (int start = 0; start < res_auds->nx; start += max_frames) {
+        audition_audio_f32 win;
+        win.nx = std::min(max_frames, res_auds->nx - start);
+        win.ny = res_auds->ny;
+        win.buf.resize((size_t) win.nx * win.ny);
+        for (int m = 0; m < win.ny; ++m) {
+            std::copy_n(res_auds->buf.begin() + (size_t) m * res_auds->nx + start, win.nx, win.buf.begin() + (size_t) m * win.nx);
+        }
+        const int win_tokens = audition_n_output_tokens(ctx_audio, &win);
+        if (win_tokens <= 0) {
+            continue;
+        }
+        output_buffer.resize((size_t) n_embd * (n_tokens + win_tokens));
+        if (res_auds->nx > max_frames) {
+            audition_whisper_clear_kv_cache(ctx_audio);
+        }
+        if (!audition_audio_encode(ctx_audio, n_threads, &win, output_buffer.data() + (size_t) n_embd * n_tokens)) {
+            LOG_ERR("%s: cannot encode audio, aborting\n", __func__);
+            audition_audio_f32_free(res_auds);
+            return NULL;
+        }
+        n_tokens += win_tokens;
     }
     // printf("omni_audio_embed_make_with_bytes 4 :\n");
     auto result = (omni_embed*)malloc(sizeof(omni_embed));
