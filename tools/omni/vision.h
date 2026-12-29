@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <vector>
 #include <memory>
+#include <mutex>
 
 struct vision_ctx;
 
@@ -122,6 +123,10 @@ int vision_n_output_tokens(const struct vision_ctx * ctx);
 
 // Output token count for a specific image (grid-dependent for O5).
 int vision_n_output_tokens_for_image(const struct vision_ctx * ctx, const struct vision_image_f32 * img);
+// Per-ctx encode lock: one vision_ctx's backend and compute buffers cannot run
+// concurrently; the O5 encode paths take this lock (background prefill and the
+// caller may encode at the same time). o4.5 does not use it.
+std::mutex & vision_encode_mutex(struct vision_ctx * ctx);
 int vision_n_mmproj_embd(const struct vision_ctx * ctx);
 
 // vision preprocess

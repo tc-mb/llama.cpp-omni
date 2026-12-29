@@ -920,11 +920,10 @@ bool vision_image_load_from_bytes(const unsigned char * bytes, size_t bytes_leng
     return true;
 }
 
-// Serialize vision encodes: vision_ctx is not thread-safe.
-static std::mutex g_vision_encode_mtx;
-
+// Serialize vision encodes per vision_ctx: a single ctx is not thread-safe, but
+// different sessions' contexts do not wait for each other.
 struct omni_embed * omni_image_embed_make_with_bytes(struct vision_ctx * ctx_vision, int n_threads, const unsigned char * image_bytes, int image_bytes_length) {
-    std::lock_guard<std::mutex> vision_lock(g_vision_encode_mtx);
+    std::lock_guard<std::mutex> vision_lock(vision_encode_mutex(ctx_vision));
     vision_image_u8 * img = vision_image_u8_init();
     if (!vision_image_load_from_bytes(image_bytes, image_bytes_length, img)) {
         vision_image_u8_free(img);
@@ -992,7 +991,7 @@ static bool omni_image_embed_make_chunks_ex(struct vision_ctx * ctx_vision, int 
                                             std::vector<std::pair<int, int>> * grids,
                                             const std::vector<uint8_t> * bytes,
                                             const vision_image_u8 * decoded_img) {
-    std::lock_guard<std::mutex> vision_lock(g_vision_encode_mtx);
+    std::lock_guard<std::mutex> vision_lock(vision_encode_mutex(ctx_vision));
     if (decoded_img) {
         bool success = encode_image_with_vision_chunks(ctx_vision, n_threads, decoded_img, vision_chunks, grids);
         if (success) {
@@ -1105,24 +1104,19 @@ struct omni_embed * omni_audio_embed_make_with_filename(struct audition_ctx * ct
 // omni llm eval
 //
 // Duplex trace: dump trace.jsonl and tensors when OMNI_DUPLEX_TRACE_DIR is set.
-static const std::string & duplex_trace_dir() {
-    static const std::string dir = [] {
-        const char * v = std::getenv("OMNI_DUPLEX_TRACE_DIR");
-        return std::string(v ? v : "");
-    }();
-    return dir;
-}
-static bool duplex_trace_on() { return !duplex_trace_dir().empty(); }
-static std::mutex g_duplex_trace_mtx;
-static void duplex_trace_line(const std::string & json) {
-    if (!duplex_trace_on()) return;
-    std::lock_guard<std::mutex> lk(g_duplex_trace_mtx);
-    FILE * f = fopen((duplex_trace_dir() + "/trace.jsonl").c_str(), "a");
+// The directory is read into omni_context at init and the lock lives on the
+// context; several sessions tracing at once share one directory, so this is
+// only meant for single-session alignment.
+static bool duplex_trace_on(const omni_context * ctx_omni) { return !ctx_omni->duplex_trace_dir.empty(); }
+static void duplex_trace_line(omni_context * ctx_omni, const std::string & json) {
+    if (!duplex_trace_on(ctx_omni)) return;
+    std::lock_guard<std::mutex> lk(ctx_omni->duplex_trace_mtx);
+    FILE * f = fopen((ctx_omni->duplex_trace_dir + "/trace.jsonl").c_str(), "a");
     if (f) { fprintf(f, "%s\n", json.c_str()); fclose(f); }
 }
-static void duplex_trace_tensor(const std::string & name, const float * data, size_t n) {
-    if (!duplex_trace_on() || data == nullptr || n == 0) return;
-    FILE * f = fopen((duplex_trace_dir() + "/" + name).c_str(), "wb");
+static void duplex_trace_tensor(const omni_context * ctx_omni, const std::string & name, const float * data, size_t n) {
+    if (!duplex_trace_on(ctx_omni) || data == nullptr || n == 0) return;
+    FILE * f = fopen((ctx_omni->duplex_trace_dir + "/" + name).c_str(), "wb");
     if (f) { fwrite(data, sizeof(float), n, f); fclose(f); }
 }
 template <typename T>
@@ -3923,9 +3917,8 @@ static llama_token sample_tts_token_simplex(struct common_sampler * smpl, struct
 
     // Optional one-shot dump of hidden states and logits for Python alignment.
     if (logits_debug_dir != nullptr) {
-        static bool dumped = false;
-        if (!dumped) {
-            dumped = true;
+        if (!ctx_omni->tts_logits_dumped) {
+            ctx_omni->tts_logits_dumped = true;
             save_hidden_states_to_file(logits_debug_dir, hidden_state, hidden_size, token_index_in_chunk);
             save_logits_to_file(logits_debug_dir, audio_logits.data(), num_audio_tokens, token_index_in_chunk);
         }
@@ -4608,9 +4601,8 @@ bool sliding_window_drop_tokens_from_cache(struct omni_context * ctx_omni, int l
         return false;
     }
     if (!llama_memory_can_shift(mem)) {
-        static bool warned = false;
-        if (!warned) {
-            warned = true;
+        if (!ctx_omni->sw_unit_window_warned) {
+            ctx_omni->sw_unit_window_warned = true;
             LOG_WRN("[SW] unit sliding window (mode=%s) is not supported by this model's KV memory; "
                     "falling back to the round-based window\n", ctx_omni->sliding_window_config.mode.c_str());
         }
@@ -6330,6 +6322,9 @@ struct omni_context * omni_init(struct common_params * params, int media_type, b
     ctx_omni->version = version_request == omni::OmniVersion::Auto ? omni_detect_version(model) : version_request;
     if (ctx_omni->version == omni::OmniVersion::O5) {
         omni_o5_enable_cuda_graph_variants();
+        if (const char * trace_dir = std::getenv("OMNI_DUPLEX_TRACE_DIR")) {
+            ctx_omni->duplex_trace_dir = trace_dir;
+        }
     }
     if (use_tts && !params->tts_model.empty()) {
         print_with_timestamp("=== omni_init: loading TTS model\n");
@@ -8613,11 +8608,11 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
             }
         }
 
-        if (duplex_trace_on()) {
+        if (duplex_trace_on(ctx_omni)) {
             char name[64];
             snprintf(name, sizeof(name), "tts_cond_%04d.bin", unit_idx);
-            duplex_trace_tensor(name, cond.data(), cond.size());
-            duplex_trace_line("{\"event\":\"tts\",\"unit\":" + std::to_string(unit_idx) +
+            duplex_trace_tensor(ctx_omni, name, cond.data(), cond.size());
+            duplex_trace_line(ctx_omni, "{\"event\":\"tts\",\"unit\":" + std::to_string(unit_idx) +
                               ",\"cond_len\":" + std::to_string(n_cond) + ",\"min_new\":" + std::to_string(min_new) +
                               ",\"turn_start\":" + (turn_start ? "true" : "false") +
                               ",\"end_of_turn\":" + (end_of_turn ? "true" : "false") +
@@ -12996,8 +12991,8 @@ static bool duplex_decode_spoken_fc_o5(omni_context * ctx_omni, common_params * 
         ctx_omni->text_cv.notify_all();
     }
 
-    if (duplex_trace_on()) {
-        duplex_trace_line("{\"event\":\"fc_spoken\",\"ids\":" +
+    if (duplex_trace_on(ctx_omni)) {
+        duplex_trace_line(ctx_omni, "{\"event\":\"fc_spoken\",\"ids\":" +
                           duplex_trace_arr(std::vector<int>(sampled.begin(), sampled.end())) +
                           ",\"tts_ids\":" + duplex_trace_arr(std::vector<int>(tts_ids.begin(), tts_ids.end())) +
                           ",\"is_listen\":" + (is_listen ? "true" : "false") +
@@ -13482,7 +13477,7 @@ static bool duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
             }
             id = speak_now ? speak : listen;
         } else {
-            if (duplex_trace_on()) {
+            if (duplex_trace_on(ctx_omni)) {
                 step_trace += std::string(step_trace.empty() ? "" : ",") + "{" + duplex_trace_logits(ctx_omni) + "}";
             }
             id = duplex_sample_o5(ctx_omni, params, j == 0);
@@ -13553,7 +13548,7 @@ static bool duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
     ctx_omni->duplex_unit_gen_tokens = is_listen ? std::vector<llama_token>() : unit_ids;
     ctx_omni->duplex_unit_gen_text   = is_listen ? std::string() : text;
     // The worker takes ownership of the vectors, including when tracing is enabled.
-    const std::string trace_tts_ids = duplex_trace_on()
+    const std::string trace_tts_ids = duplex_trace_on(ctx_omni)
             ? duplex_trace_arr(std::vector<int>(unit_ids.begin(), unit_ids.end())) : std::string();
     auto enqueue_talker = [&] {
         LLMOut * out = new LLMOut();
@@ -13620,8 +13615,8 @@ static bool duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
         ctx_omni->text_cv.notify_all();
     }
 
-    if (duplex_trace_on()) {
-        duplex_trace_line("{\"event\":\"decode\",\"ids\":" + duplex_trace_arr(std::vector<int>(sampled.begin(), sampled.end())) +
+    if (duplex_trace_on(ctx_omni)) {
+        duplex_trace_line(ctx_omni, "{\"event\":\"decode\",\"ids\":" + duplex_trace_arr(std::vector<int>(sampled.begin(), sampled.end())) +
                           ",\"tts_ids\":" + trace_tts_ids +
                           ",\"is_listen\":" + (is_listen ? "true" : "false") +
                           ",\"end_of_turn\":" + (end_of_turn ? "true" : "false") +
@@ -13988,8 +13983,8 @@ static bool duplex_do_decode(omni_context * ctx_omni, common_params * params,
     } else if (ctx_omni->sliding_window_config.mode != "off") {
         const int n_past_before_window = ctx_omni->n_past;
         sliding_window_enforce(ctx_omni);
-        if (duplex_trace_on() && ctx_omni->n_past != n_past_before_window) {
-            duplex_trace_line("{\"event\":\"window\",\"n_past_before\":" + std::to_string(n_past_before_window) +
+        if (duplex_trace_on(ctx_omni) && ctx_omni->n_past != n_past_before_window) {
+            duplex_trace_line(ctx_omni, "{\"event\":\"window\",\"n_past_before\":" + std::to_string(n_past_before_window) +
                               ",\"n_past\":" + std::to_string(ctx_omni->n_past) + "}");
         }
     }
@@ -14095,13 +14090,13 @@ static void duplex_llm_thread_func(omni_context * ctx_omni, common_params * para
             }
             if (packet) {
                 const int trace_n_past0 = ctx_omni->n_past;
-                if (duplex_trace_on()) {
+                if (duplex_trace_on(ctx_omni)) {
                     char name[64];
                     snprintf(name, sizeof(name), "audio_embed_%04d.bin", packet->index - 1);
-                    duplex_trace_tensor(name, packet->audio_embed.data(), packet->audio_embed.size());
+                    duplex_trace_tensor(ctx_omni, name, packet->audio_embed.data(), packet->audio_embed.size());
                     for (size_t vi = 0; vi < packet->vision_embed.size(); vi++) {
                         snprintf(name, sizeof(name), "vision_embed_%04d_%zu.bin", packet->index - 1, vi);
-                        duplex_trace_tensor(name, packet->vision_embed[vi].data(), packet->vision_embed[vi].size());
+                        duplex_trace_tensor(ctx_omni, name, packet->vision_embed[vi].data(), packet->vision_embed[vi].size());
                     }
                 }
                 FcUnitInput fc_prepared;
@@ -14119,8 +14114,8 @@ static void duplex_llm_thread_func(omni_context * ctx_omni, common_params * para
                 pf.leave();
                 duplex_phase::log("pf id=%d start=%.3f work=%.2f wait=%.2f timeout=%d", packet->index,
                                   start_pf, end_pf-start_pf, pf.wait, int(pf.timeout));
-                if (duplex_trace_on()) {
-                    duplex_trace_line("{\"event\":\"prefill\",\"unit\":" + std::to_string(packet->index - 1) +
+                if (duplex_trace_on(ctx_omni)) {
+                    duplex_trace_line(ctx_omni, "{\"event\":\"prefill\",\"unit\":" + std::to_string(packet->index - 1) +
                                       ",\"n_past0\":" + std::to_string(trace_n_past0) +
                                       ",\"n_past\":" + std::to_string(ctx_omni->n_past) +
                                       ",\"n_audio\":" + std::to_string(packet->audio_embed.size() / (size_t)hidden_size) +
@@ -14488,8 +14483,8 @@ bool stream_prefill(struct omni_context * ctx_omni, std::string aud_fname, std::
                                                         ref_pcm.data(), ref_pcm.size(), ref_embed);
             }
             if (n_ref > 0) {
-                duplex_trace_tensor("ref_audio_embed.bin", ref_embed.data(), ref_embed.size());
-                duplex_trace_line("{\"event\":\"ref_audio\",\"n_past0\":" + std::to_string(ctx_omni->n_past) +
+                duplex_trace_tensor(ctx_omni, "ref_audio_embed.bin", ref_embed.data(), ref_embed.size());
+                duplex_trace_line(ctx_omni, "{\"event\":\"ref_audio\",\"n_past0\":" + std::to_string(ctx_omni->n_past) +
                                   ",\"n_tokens\":" + std::to_string(n_ref) + "}");
                 prefill_with_emb(ctx_omni, ctx_omni->params, ref_embed.data(), n_ref,
                                  ctx_omni->params->n_batch, &ctx_omni->n_past);
@@ -14517,10 +14512,10 @@ bool stream_prefill(struct omni_context * ctx_omni, std::string aud_fname, std::
             
             auto * audio_embeds = omni_audio_embed_make_with_filename(ctx_omni->ctx_audio, ctx_omni->params->cpuparams.n_threads, aud_fname);
             if (audio_embeds != nullptr && audio_embeds->n_pos > 0) {
-                if (duplex_trace_on()) {
-                    duplex_trace_tensor("ref_audio_embed.bin", audio_embeds->embed,
+                if (duplex_trace_on(ctx_omni)) {
+                    duplex_trace_tensor(ctx_omni, "ref_audio_embed.bin", audio_embeds->embed,
                                         (size_t)audio_embeds->n_pos * llama_n_embd(llama_get_model(ctx_omni->ctx_llama)));
-                    duplex_trace_line("{\"event\":\"ref_audio\",\"n_past0\":" + std::to_string(ctx_omni->n_past) +
+                    duplex_trace_line(ctx_omni, "{\"event\":\"ref_audio\",\"n_past0\":" + std::to_string(ctx_omni->n_past) +
                                       ",\"n_tokens\":" + std::to_string(audio_embeds->n_pos) + "}");
                 }
                 prefill_with_emb(ctx_omni, ctx_omni->params, audio_embeds->embed, audio_embeds->n_pos, 
@@ -14579,7 +14574,7 @@ bool stream_prefill(struct omni_context * ctx_omni, std::string aud_fname, std::
         }
         
         print_with_timestamp("stream_prefill(index=0): system prompt 初始化完成，ref_audio 已在其中 prefill\n");
-        duplex_trace_line("{\"event\":\"prepare\",\"n_past\":" + std::to_string(ctx_omni->n_past) + "}");
+        duplex_trace_line(ctx_omni, "{\"event\":\"prepare\",\"n_past\":" + std::to_string(ctx_omni->n_past) + "}");
         
         sliding_window_register_system_prompt(ctx_omni);
 
