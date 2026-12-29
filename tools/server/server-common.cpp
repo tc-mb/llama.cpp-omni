@@ -344,6 +344,19 @@ const mtmd::input_chunk_ptr & server_tokens::find_chunk(size_t idx) const {
     throw std::runtime_error("Chunk not found");
 }
 
+size_t server_tokens::find_chunk_start(size_t idx) const {
+    auto it = map_idx_to_media.upper_bound(idx);
+    if (it != map_idx_to_media.begin()) {
+        --it;
+        const size_t start = it->first;
+        const size_t n_tok = mtmd_input_chunk_get_n_tokens(it->second.get());
+        if (idx < start + n_tok) {
+            return start;
+        }
+    }
+    throw std::runtime_error("Chunk not found");
+}
+
 void server_tokens::push_back(llama_token tok) {
     if (tok == LLAMA_TOKEN_NULL) {
         throw std::runtime_error("Invalid token");
@@ -431,8 +444,9 @@ void server_tokens::keep_first(size_t n) {
             // make sure we never remove tokens in the middle of an image
             // note that the case where we keep a full image at the end is allowed:
             //   tokens[n - 1] == LLAMA_TOKEN_NULL && tokens[n] != LLAMA_TOKEN_NULL
+            // and the boundary between two adjacent images is allowed when n is begin-of-chunk
             if (tokens[n - 1] == LLAMA_TOKEN_NULL && tokens[n] == LLAMA_TOKEN_NULL) {
-                find_chunk(n - 1); // will throw an error if the token is not begin-of-chunk
+                find_chunk(n); // will throw an error if n is not begin-of-chunk
             }
         }
         // remove all image chunks that are not used anymore
@@ -537,7 +551,8 @@ int32_t server_tokens::process_chunk(
             size_t idx,
             llama_pos pos,
             int32_t seq_id,
-            size_t & n_tokens_out) const {
+            size_t & n_tokens_out,
+            bool logits_last) const {
     const auto & chunk = find_chunk(idx);
     const char * name = mtmd_input_chunk_get_type(chunk.get()) == MTMD_INPUT_CHUNK_TYPE_IMAGE
                         ? "image" : "audio";
@@ -550,7 +565,7 @@ int32_t server_tokens::process_chunk(
         pos,
         seq_id,
         n_batch,
-        true, // logits last
+        logits_last,
         &new_n_past);
     SRV_INF("%s processed in %" PRId64 " ms\n", name, ggml_time_ms() - t0);
     if (result != 0) {
@@ -735,11 +750,11 @@ server_tokens process_mtmd_prompt(mtmd_context * mctx, std::string prompt, std::
     };
     mtmd::input_chunks chunks(mtmd_input_chunks_init());
     auto bitmaps_c_ptr = bitmaps.c_ptr();
-    int32_t tokenized = mtmd_tokenize(mctx,
-                                      chunks.ptr.get(),
-                                      &inp_txt,
-                                      bitmaps_c_ptr.data(),
-                                      bitmaps_c_ptr.size());
+    int32_t tokenized = mtmd_tokenize_for_decode(mctx,
+                                                 chunks.ptr.get(),
+                                                 &inp_txt,
+                                                 bitmaps_c_ptr.data(),
+                                                 bitmaps_c_ptr.size());
     if (tokenized != 0) {
         throw std::runtime_error("Failed to tokenize prompt");
     }
