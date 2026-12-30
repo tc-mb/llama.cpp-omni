@@ -355,8 +355,12 @@ if (LLAMA_BUILD_TESTS)
 endif()
 
 # Keep this check independent of model fixtures so upstream sync detects a lost omni extension.
-if (LLAMA_BUILD_TESTS AND GGML_CUDA AND GGML_CUDA_GRAPHS)
-    add_test(NAME t2w-cuda-graph-control COMMAND test-t2w-o5 --cuda-graph-control CUDA0)
+if (LLAMA_BUILD_TESTS AND ((GGML_CUDA AND GGML_CUDA_GRAPHS) OR (GGML_HIP AND GGML_HIP_GRAPHS)))
+    if (GGML_HIP AND GGML_HIP_GRAPHS)
+        add_test(NAME t2w-cuda-graph-control COMMAND test-t2w-o5 --cuda-graph-control ROCm0)
+    else()
+        add_test(NAME t2w-cuda-graph-control COMMAND test-t2w-o5 --cuda-graph-control CUDA0)
+    endif()
     set_tests_properties(t2w-cuda-graph-control PROPERTIES SKIP_RETURN_CODE 77 LABELS "main;t2w")
 endif()
 

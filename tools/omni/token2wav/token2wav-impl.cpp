@@ -196,8 +196,9 @@ ggml_backend_t omni_init_t2w_backend(const std::string & device, std::string * b
         const std::string kind = device.substr(0, device.find(':'));
         const bool generic = kind == "gpu" || device == "auto";
         ggml_backend_reg_t reg = nullptr;
-        if (kind == "cuda") {
+        if (kind == "cuda" || kind == "rocm" || kind == "hip") {
             reg = ggml_backend_reg_by_name("CUDA");
+            if (!reg) reg = ggml_backend_reg_by_name("ROCm");
         } else if (kind == "metal") {
             reg = ggml_backend_reg_by_name("MTL");
             if (!reg) reg = ggml_backend_reg_by_name("Metal");

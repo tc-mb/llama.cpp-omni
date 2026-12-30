@@ -6414,6 +6414,9 @@ static void omni_o5_enable_cuda_graph_variants() {
     }
     ggml_backend_reg_t reg = ggml_backend_reg_by_name("CUDA");
     if (reg == nullptr) {
+        reg = ggml_backend_reg_by_name("ROCm");
+    }
+    if (reg == nullptr) {
         return;
     }
     using setter_t = void (*)(bool);
