@@ -747,6 +747,7 @@ int32_t omni_ios_probe_encoder(const char * modelc_path) {
 }
 #endif
 
+#if defined(__unix__) || (defined(__APPLE__) && defined(__MACH__))
 int32_t omni_ios_probe_read_bw(const char * path, int32_t threads, int32_t budget_mb) {
     if (!path || !*path || threads <= 0 || budget_mb <= 0) {
         return -1;
@@ -830,6 +831,15 @@ int32_t omni_ios_probe_read_bw(const char * path, int32_t threads, int32_t budge
     fflush(stderr);
     return (int32_t) std::lround(rnd * 100);
 }
+#else
+int32_t omni_ios_probe_read_bw(const char * path, int32_t threads, int32_t budget_mb) {
+    (void) path;
+    (void) threads;
+    (void) budget_mb;
+    fprintf(stderr, "[rw] probe is not available on this platform\n");
+    return -1;
+}
+#endif
 
 namespace {
 

@@ -36,6 +36,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <process.h>
 #include <signal.h>
 #endif
 
@@ -494,7 +495,9 @@ int main(int argc, char ** argv) {
         return 1;
     }
 
-#if defined(__unix__) || (defined(__APPLE__) && defined(__MACH__)) || defined(_WIN32)
+#if defined(_WIN32)
+    signal(SIGINT, sigint_handler);
+#elif defined(__unix__) || (defined(__APPLE__) && defined(__MACH__))
     struct sigaction sigint_action;
     sigint_action.sa_handler = sigint_handler;
     sigemptyset(&sigint_action.sa_mask);
@@ -517,8 +520,7 @@ int main(int argc, char ** argv) {
     printf("  Audio:  %s\n", paths.audio.c_str());
     printf("  TTS:    %s (use_tts=%d)\n", paths.tts.c_str(), use_tts ? 1 : 0);
     if (vision_backend == "coreml") {
-        struct stat st;
-        bool ok = (stat(paths.vision_coreml.c_str(), &st) == 0);
+        const bool ok = file_exists(paths.vision_coreml);
         printf("  CoreML: %s %s\n", paths.vision_coreml.c_str(), ok ? "[OK]" : "[NOT FOUND]");
     }
 

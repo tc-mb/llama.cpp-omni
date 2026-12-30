@@ -12,8 +12,19 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <process.h>
+#else
 #include <fcntl.h>
 #include <unistd.h>
+#endif
 #if defined(__APPLE__) && defined(__MACH__)
 #include <limits.h>
 #include <mach-o/dyld.h>
@@ -58,7 +69,15 @@ static std::string o5_default_ref_audio_path() {
         return kRel;
     }
     std::string exe_dir;
-#if defined(__APPLE__) && defined(__MACH__)
+#if defined(_WIN32)
+    {
+        wchar_t buf[32768];
+        const DWORD n = GetModuleFileNameW(nullptr, buf, (DWORD) (sizeof(buf) / sizeof(buf[0])));
+        if (n > 0 && n < (DWORD) (sizeof(buf) / sizeof(buf[0]))) {
+            exe_dir = fs::path(buf).parent_path().string();
+        }
+    }
+#elif defined(__APPLE__) && defined(__MACH__)
     {
         char buf[PATH_MAX];
         uint32_t size = sizeof(buf);
@@ -68,7 +87,7 @@ static std::string o5_default_ref_audio_path() {
             exe_dir = (ec ? fs::path(buf) : p).parent_path().string();
         }
     }
-#else
+#elif defined(__linux__)
     {
         char buf[FILENAME_MAX];
         const ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
@@ -89,29 +108,33 @@ static std::string o5_default_ref_audio_path() {
         }
     }
     static const std::string embedded = []() -> std::string {
-        const char * tmp = std::getenv("TMPDIR");
-        std::string pattern = std::string(tmp && *tmp ? tmp : "/tmp") +
-                              "/omni-o5-default-ref-audio-XXXXXX";
-        std::vector<char> path(pattern.begin(), pattern.end());
-        path.push_back('\0');
-        const int fd = mkstemp(path.data());
-        if (fd < 0) {
+        std::error_code ec;
+        const fs::path tmp_dir = fs::temp_directory_path(ec);
+        if (ec) {
             return "";
         }
-        const unsigned char * data = default_ref_audio_wav;
-        const size_t len = default_ref_audio_wav_len;
-        size_t off = 0;
-        while (off < len) {
-            const ssize_t w = write(fd, data + off, len - off);
-            if (w <= 0) {
-                close(fd);
-                unlink(path.data());
-                return "";
-            }
-            off += (size_t) w;
+#ifdef _WIN32
+        const unsigned long pid = (unsigned long) _getpid();
+#else
+        const unsigned long pid = (unsigned long) getpid();
+#endif
+        static std::atomic<unsigned> seq{0};
+        const fs::path out_path = tmp_dir /
+            ("omni-o5-default-ref-audio-" + std::to_string(pid) + "-" +
+             std::to_string(seq.fetch_add(1, std::memory_order_relaxed)) + ".wav");
+        std::ofstream out(out_path, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            return "";
         }
-        close(fd);
-        return std::string(path.data());
+        out.write(reinterpret_cast<const char *>(default_ref_audio_wav),
+                  (std::streamsize) default_ref_audio_wav_len);
+        if (!out) {
+            out.close();
+            fs::remove(out_path, ec);
+            return "";
+        }
+        out.close();
+        return out_path.string();
     }();
     return embedded;
 }
