@@ -430,8 +430,17 @@ void launch_mul_mat_vec_f_cuda(
     int64_t block_size_best = warp_size;
     int64_t niter_best      = (ncols + 2*warp_size - 1) / (2*warp_size);
     int64_t max_block_size  = 256;
-    if(ggml_cuda_info().devices[device].cc > GGML_CUDA_CC_OFFSET_AMD && ggml_cuda_info().devices[device].cc < GGML_CUDA_CC_RDNA1) {
+    const int cc = ggml_cuda_info().devices[device].cc;
+    if (cc > GGML_CUDA_CC_OFFSET_AMD && cc < GGML_CUDA_CC_RDNA1) {
         max_block_size = 128;
+    } else if (GGML_CUDA_CC_IS_RDNA4(cc)) {
+        // On RDNA4 (wave32), capping block size reduces barrier/LDS overhead:
+        // 128 (4 warps) for F16 mat-vec, 192 (6 warps) for F32 mat-vec.
+        if constexpr (std::is_same_v<T, half>) {
+            max_block_size = 128;
+        } else if constexpr (std::is_same_v<T, float>) {
+            max_block_size = 192;
+        }
     }
     for (int64_t block_size = 2*warp_size; block_size <= max_block_size; block_size += warp_size) {
         const int64_t niter = (ncols + 2*block_size - 1) / (2*block_size);
