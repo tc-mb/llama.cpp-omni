@@ -16,7 +16,7 @@ description: 在 Apple Silicon Mac 上部署 llama.cpp-omni 公开版推理引�
 | 层 | 来源 | 默认端口 |
 |---|---|---|
 | 引擎 | 本仓库,编译出 `llama-omni-server` | 19095 |
-| 网关+worker | MiniCPM-o 5.5 web 栈(`gateway.py` + `worker.py`,见第 5 节) | 8066/8067, 22465 |
+| 网关+worker | `OpenBMB/MiniCPM-o-Demo` 的 `o5.5` 分支,`cpp/`(`gateway.py` + `worker.py`) | 8066/8067, 22465 |
 | 前端 | `OpenBMB/MiniCPM-o-Demo` 的 `o5.5` 分支,`app/start.sh` | 9529(可指定) |
 
 约定:示例命令以 `<work>` 为部署工作目录,引擎仓库在本仓库根目录。三层的实际端口可改,但要互相一致。
@@ -26,14 +26,14 @@ description: 在 Apple Silicon Mac 上部署 llama.cpp-omni 公开版推理引�
 - Apple Silicon Mac(实测 M5 32GB;Q4_K_M 权重约 20GB,内存建议 ≥32GB,**同时只能跑一个引擎实例**)。
 - Xcode Command Line Tools、CMake+Ninja、Node.js ≥24。
 - 磁盘 ≥35GB(权重 + 构建)。
-- Python 3.12 venv(网关/worker 与前端场景服务共用一个即可)。
+- Python 3.12 venv(网关/worker 用 `cpp/.venv`,前端场景服务用 `scripts/prepare-gallery.sh` 创建的 `app/gallery/.venv`,也可共用)。
 
 版本对齐(部署前核对,以仓库实际声明为准):
 
 | 组件 | 当前来源 / 版本 |
 |---|---|
-| 引擎 | 本仓库(含 decode 专家缓存跨帧复用、duplex 语音优先与 KV surgery token 阈值补丁) |
-| 前端 | `MiniCPM-o-Demo` `o5.5` 分支 `37bbb9c`(含 `--disable-fc` 启动项) |
+| 引擎 | 本仓库(含 decode 专家缓存跨帧复用、duplex 语音优先、句中 `<|listen|>` 支持与 KV surgery token 阈值补丁) |
+| 网关+worker / 前端 | `OpenBMB/MiniCPM-o-Demo` `o5.5` 分支 `696cd1f`+(含 `cpp/` 轻量桥接、PR #75 worker 关闭竞态修复与 `--disable-fc` 启动项) |
 | 权重 | MiniCPM-o 5.5 GGUF 权重(ModelScope / HuggingFace 官方发布页),布局见第 2 节 |
 
 ## 2. 权重:下载、校验与目录布局
@@ -100,36 +100,35 @@ curl -fsS --max-time 300 -H 'Content-Type: application/json' \
 
 ## 5. 启动网关/worker(8066/8067 + 22465)
 
-使用 MiniCPM-o 5.5 web 栈(`gateway.py` + `worker.py`,Python 3.12 venv):
-
-```bash
-export O5_DEMO_CONFIG_PATH=<web-stack>/config.json
-python gateway.py --host 127.0.0.1 --port 8066 --internal-host 127.0.0.1 --internal-port 8067 --http &
-python worker.py  --host 127.0.0.1 --port 22465 --backend-server-url http://127.0.0.1:19095 &
-```
-
-然后把 worker 注册到网关内部口。注册要点:
-
-- **`model_id` 用 `MiniCPM-o-5.5`**——前端写死这个模型名,网关目录里的名字必须一致,否则 WS 被拒。
-- **`capabilities` 显式声明**(本机无 FC 时不含 `omni_fc`),前端据此隐藏工具场景;能跑 FC 的设备加上 `omni_fc` 即可,前端零改动。
-
-```bash
-# 注册示例(worker 起在 127.0.0.1:22465,引擎 19095)
-curl -fsS -X PUT -H 'Content-Type: application/json' -d '{
-  "endpoint":"127.0.0.1:22465","gpu_group":"metal",
-  "labels":{"model":"MiniCPM-o-5.5","runtime":"cpp"},
-  "model_id":"MiniCPM-o-5.5",
-  "model_info":{"model_id":"MiniCPM-o-5.5","runtime":"cpp","precision":"Q4_K_M"},
-  "capabilities":["chat","streaming","half_duplex_audio","audio_duplex","omni_duplex"]
-}' http://127.0.0.1:8067/internal/workers/<worker名>
-```
-
-worker 是单会话:同一时刻只服务一路通话;浏览器标签页不关会一直占用。
-
-## 6. 启动前端(MiniCPM-o 5.5,FC 选择在这里)
+直接使用 **OpenBMB/MiniCPM-o-Demo 的 `o5.5` 分支**内置的 `cpp/` 轻量桥接(`cpp/gateway.py` + `cpp/worker.py`),无需 `config.json` 或 `O5_DEMO_CONFIG_PATH`:
 
 ```bash
 git clone -b o5.5 https://github.com/OpenBMB/MiniCPM-o-Demo.git
+cd MiniCPM-o-Demo
+python3.12 -m venv cpp/.venv
+cpp/.venv/bin/pip install -r cpp/requirements.txt
+
+cpp/.venv/bin/python cpp/gateway.py \
+  --host 127.0.0.1 --port 8066 \
+  --internal-host 127.0.0.1 --internal-port 8067 &
+
+cpp/.venv/bin/python cpp/worker.py \
+  --host 127.0.0.1 --port 22465 \
+  --backend-server-url http://127.0.0.1:19095 \
+  --gateway-url http://127.0.0.1:8067 &
+```
+
+说明:
+
+- 传入 `--gateway-url http://127.0.0.1:8067` 后,`cpp/worker.py` 会**自动定期注册**到网关内部口,默认 `model_id` 为 `MiniCPM-o-5.5`(与前端写死的模型名一致),默认 `capabilities` 为 `["chat","streaming","half_duplex_audio","audio_duplex","omni_duplex"]`。
+- 若需要自定义注册信息(如在支持 FC 的设备上额外声明 `omni_fc`),可手动 `PUT http://127.0.0.1:8067/internal/workers/<worker名>`,payload 与上述默认值同构。
+- worker 是单会话:同一时刻只服务一路通话;浏览器标签页不关会一直占用。
+
+## 6. 启动前端(MiniCPM-o 5.5,FC 选择在这里)
+
+复用第 5 节克隆的 **OpenBMB/MiniCPM-o-Demo `o5.5` 分支**:https://github.com/OpenBMB/MiniCPM-o-Demo/tree/o5.5
+
+```bash
 cd MiniCPM-o-Demo/app
 bash scripts/prepare-gallery.sh        # 场景服务依赖(建 .venv)
 cd playground && npm ci && cd ..
@@ -145,10 +144,12 @@ cd playground && npm ci && cd ..
 ## 7. 验证
 
 ```bash
-curl -s http://127.0.0.1:19095/health    # {"engine":"comni","status":"ok"}
-curl -s http://127.0.0.1:22465/health   # "worker_status":"idle"
-curl -s http://127.0.0.1:8066/v1/models # id=MiniCPM-o-5.5, capabilities.request_types
-curl -s http://127.0.0.1:9529/          # 页面可打开
+curl -s http://127.0.0.1:19095/health       # {"engine":"comni","status":"ok"}
+curl -s http://127.0.0.1:22465/health       # "worker_status":"idle"
+curl -s http://127.0.0.1:8066/health        # "available_workers":1
+curl -s http://127.0.0.1:8066/v1/models     # id=MiniCPM-o-5.5, capabilities.request_types
+curl -s http://127.0.0.1:9529/v1/models     # 前端代理透传,id=MiniCPM-o-5.5
+curl -s http://127.0.0.1:9529/              # 页面可打开
 ```
 
 浏览器打开前端,开始对话后引擎日志应显示 `create_session_octx: ... duplex=1, fc=0`;模型回复带音频(`response.output.delta` kind=audio)。
@@ -158,7 +159,7 @@ curl -s http://127.0.0.1:9529/          # 页面可打开
 | 现象 | 原因与处理 |
 |---|---|
 | `incompatible prompt cache for 5 DiT steps` | 用了 10-step 缓存;换 5-step 版(见第 2 节) |
-| 前端报"当前只支持 MiniCPM-o-5.5" | 网关注册的 `model_id` 不是 `MiniCPM-o-5.5`;改注册(第 5 节) |
+| 前端报"当前只支持 MiniCPM-o-5.5" | `cpp/worker.py` 未传 `--gateway-url` 或自定义注册的 `model_id` 不是 `MiniCPM-o-5.5`;检查第 5 节注册(默认 `MiniCPM-o-5.5`) |
 | 语音卡顿 | ①会话是否走了 FC(引擎日志 `fc=1`→用 `--disable-fc` 前端)②引擎环境变量缺项(第 4 节)③prompt cache 是否 5-step |
 | 新会话一直排队 | worker 被占用:`curl :22465/health` 看 `duplex_active`;让占用方关页,或重启网关栈 |
 | `ps eww` 看不到引擎环境变量 | macOS 会截断显示;以启动脚本/plist 为准 |

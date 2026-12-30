@@ -16,7 +16,7 @@ Browser → MiniCPM-o 5.5 frontend (page + proxy) → gateway/worker (scheduling
 | Layer | Source | Default port |
 |---|---|---|
 | Engine | This repository, built into `llama-omni-server` | 19095 |
-| Gateway + worker | MiniCPM-o 5.5 web stack (`gateway.py` + `worker.py`, see section 5) | 8066/8067, 22465 |
+| Gateway + worker | `OpenBMB/MiniCPM-o-Demo`, `o5.5` branch, `cpp/` (`gateway.py` + `worker.py`) | 8066/8067, 22465 |
 | Frontend | `OpenBMB/MiniCPM-o-Demo`, `o5.5` branch, `app/start.sh` | 9529 (configurable) |
 
 Convention: examples use `<work>` as the deployment working directory, with this repository at its root. Ports can be changed, but keep the three layers consistent.
@@ -26,14 +26,14 @@ Convention: examples use `<work>` as the deployment working directory, with this
 - Apple Silicon Mac (tested on M5 32GB; the Q4_K_M weights are ~20GB, ≥32GB RAM recommended, **one engine instance at a time**).
 - Xcode Command Line Tools, CMake + Ninja, Node.js ≥24.
 - ≥35GB disk (weights + build).
-- A Python 3.12 venv (shared by gateway/worker and the frontend scene service).
+- A Python 3.12 venv (`cpp/.venv` for the gateway/worker bridge and `app/gallery/.venv` created by `scripts/prepare-gallery.sh`, or a single shared venv).
 
 Version alignment (verify before deploying; the repository's own declarations take precedence):
 
 | Component | Current source / version |
 |---|---|
-| Engine | This repository (includes decode expert-cache reuse, duplex speech priority and KV surgery token thresholds) |
-| Frontend | `MiniCPM-o-Demo` `o5.5` branch `37bbb9c` (includes the `--disable-fc` startup option) |
+| Engine | This repository (includes decode expert-cache reuse, duplex speech priority, mid-turn `<|listen|>` handling, and KV surgery token thresholds) |
+| Gateway + worker / Frontend | `OpenBMB/MiniCPM-o-Demo` `o5.5` branch `696cd1f`+ (includes the lightweight `cpp/` bridge, PR #75 worker close race fix, and `--disable-fc`) |
 | Weights | MiniCPM-o 5.5 GGUF release (ModelScope / HuggingFace), layout in section 2 |
 
 ## 2. Weights: download, verify and layout
@@ -100,36 +100,35 @@ curl -fsS --max-time 300 -H 'Content-Type: application/json' \
 
 ## 5. Start the gateway/worker (8066/8067 + 22465)
 
-Use the MiniCPM-o 5.5 web stack (`gateway.py` + `worker.py`, Python 3.12 venv):
-
-```bash
-export O5_DEMO_CONFIG_PATH=<web-stack>/config.json
-python gateway.py --host 127.0.0.1 --port 8066 --internal-host 127.0.0.1 --internal-port 8067 --http &
-python worker.py  --host 127.0.0.1 --port 22465 --backend-server-url http://127.0.0.1:19095 &
-```
-
-Then register the worker with the gateway's internal port. Registration essentials:
-
-- **Use `MiniCPM-o-5.5` as the `model_id`** — the frontend hard-codes this model name; the gateway catalog must match or the WS is rejected.
-- **Declare `capabilities` explicitly** (no `omni_fc` on machines that cannot run FC); the frontend hides tool scenes accordingly. FC-capable deployments just add `omni_fc` — no frontend change needed.
-
-```bash
-# registration example (worker on 127.0.0.1:22465, engine on 19095)
-curl -fsS -X PUT -H 'Content-Type: application/json' -d '{
-  "endpoint":"127.0.0.1:22465","gpu_group":"metal",
-  "labels":{"model":"MiniCPM-o-5.5","runtime":"cpp"},
-  "model_id":"MiniCPM-o-5.5",
-  "model_info":{"model_id":"MiniCPM-o-5.5","runtime":"cpp","precision":"Q4_K_M"},
-  "capabilities":["chat","streaming","half_duplex_audio","audio_duplex","omni_duplex"]
-}' http://127.0.0.1:8067/internal/workers/<worker-name>
-```
-
-The worker is single-session: it serves one call at a time; an open browser tab keeps it occupied.
-
-## 6. Start the frontend (MiniCPM-o 5.5; the FC choice lives here)
+Use the lightweight `cpp/` bridge (`cpp/gateway.py` + `cpp/worker.py`) included in the **`o5.5` branch of `OpenBMB/MiniCPM-o-Demo`** — no `config.json` or `O5_DEMO_CONFIG_PATH` is needed:
 
 ```bash
 git clone -b o5.5 https://github.com/OpenBMB/MiniCPM-o-Demo.git
+cd MiniCPM-o-Demo
+python3.12 -m venv cpp/.venv
+cpp/.venv/bin/pip install -r cpp/requirements.txt
+
+cpp/.venv/bin/python cpp/gateway.py \
+  --host 127.0.0.1 --port 8066 \
+  --internal-host 127.0.0.1 --internal-port 8067 &
+
+cpp/.venv/bin/python cpp/worker.py \
+  --host 127.0.0.1 --port 22465 \
+  --backend-server-url http://127.0.0.1:19095 \
+  --gateway-url http://127.0.0.1:8067 &
+```
+
+Notes:
+
+- When `--gateway-url http://127.0.0.1:8067` is passed, `cpp/worker.py` **automatically and periodically registers** with the gateway's internal port using default `model_id` `MiniCPM-o-5.5` (matching the name hard-coded in the frontend) and default `capabilities` `["chat","streaming","half_duplex_audio","audio_duplex","omni_duplex"]`.
+- For custom registration (e.g. adding `omni_fc` on FC-capable hardware), send a manual `PUT http://127.0.0.1:8067/internal/workers/<worker-name>` with the same JSON shape.
+- The worker is single-session: it serves one call at a time; an open browser tab keeps it occupied.
+
+## 6. Start the frontend (MiniCPM-o 5.5; the FC choice lives here)
+
+Reuse the **OpenBMB/MiniCPM-o-Demo `o5.5` branch** cloned in section 5: https://github.com/OpenBMB/MiniCPM-o-Demo/tree/o5.5
+
+```bash
 cd MiniCPM-o-Demo/app
 bash scripts/prepare-gallery.sh        # scene-service deps (creates .venv)
 cd playground && npm ci && cd ..
@@ -145,10 +144,12 @@ cd playground && npm ci && cd ..
 ## 7. Verification
 
 ```bash
-curl -s http://127.0.0.1:19095/health    # {"engine":"comni","status":"ok"}
-curl -s http://127.0.0.1:22465/health   # "worker_status":"idle"
-curl -s http://127.0.0.1:8066/v1/models # id=MiniCPM-o-5.5, capabilities.request_types
-curl -s http://127.0.0.1:9529/          # page loads
+curl -s http://127.0.0.1:19095/health       # {"engine":"comni","status":"ok"}
+curl -s http://127.0.0.1:22465/health       # "worker_status":"idle"
+curl -s http://127.0.0.1:8066/health        # "available_workers":1
+curl -s http://127.0.0.1:8066/v1/models     # id=MiniCPM-o-5.5, capabilities.request_types
+curl -s http://127.0.0.1:9529/v1/models     # proxied by frontend, id=MiniCPM-o-5.5
+curl -s http://127.0.0.1:9529/              # page loads
 ```
 
 After starting a conversation in the browser, the engine log should show `create_session_octx: ... duplex=1, fc=0`; model replies carry audio (`response.output.delta` kind=audio).
@@ -158,7 +159,7 @@ After starting a conversation in the browser, the engine log should show `create
 | Symptom | Cause and fix |
 |---|---|
 | `incompatible prompt cache for 5 DiT steps` | 10-step cache; use the 5-step version (section 2) |
-| Frontend: "当前只支持 MiniCPM-o-5.5" (only MiniCPM-o-5.5 supported) | The gateway's registered `model_id` is not `MiniCPM-o-5.5`; fix the registration (section 5) |
+| Frontend: "当前只支持 MiniCPM-o-5.5" (only MiniCPM-o-5.5 supported) | `cpp/worker.py` is missing `--gateway-url` or a custom registration uses another `model_id`; check section 5 (default is `MiniCPM-o-5.5`) |
 | Speech stutters | ① Is the session on FC? (engine log `fc=1` → use the `--disable-fc` frontend) ② Missing engine env vars (section 4) ③ Is the prompt cache 5-step? |
 | New sessions queue forever | Worker occupied: `curl :22465/health` shows `duplex_active`; have the occupant close the tab, or restart the gateway stack |
 | Engine env vars invisible in `ps eww` | macOS truncates the display; trust the launch script/plist |
