@@ -14725,6 +14725,10 @@ bool stream_prefill(struct omni_context * ctx_omni, std::string aud_fname, std::
         && ctx_omni->system_prompt_initialized && ctx_omni->duplex != nullptr) {
         return duplex_prefill(ctx_omni, aud_fname, img_fname, index, max_slice_nums);
     }
+    if (ctx_omni->duplex_mode && ctx_omni->async && index > 0) {
+        LOG_ERR("stream_prefill: duplex session not initialized (stream_prefill with index=0 must run first)\n");
+        return false;
+    }
 
     if (ctx_omni->use_tts && index == 0 && ctx_omni->warmup_done.load() && !ctx_omni->duplex_mode) {
         if (ctx_omni->break_event.load()) {
@@ -15239,6 +15243,19 @@ bool stream_decode(struct omni_context * ctx_omni, std::string debug_dir, int ro
     if (ctx_omni->duplex_mode && ctx_omni->async
         && ctx_omni->system_prompt_initialized && ctx_omni->duplex != nullptr) {
         return duplex_decode(ctx_omni, debug_dir, round_idx);
+    }
+    if (ctx_omni->duplex_mode && ctx_omni->async) {
+        // Not initialized (system_prompt_initialized == false or duplex == nullptr):
+        // the legacy prefill_done handshake has no LLM thread behind it, so wait
+        // forever. Fail fast and close the text stream instead of hanging.
+        LOG_ERR("stream_decode: duplex session not initialized (stream_prefill with index=0 must run first)\n");
+        {
+            std::lock_guard<std::mutex> lock(ctx_omni->text_mtx);
+            ctx_omni->text_done_flag = true;
+            ctx_omni->text_streaming = false;
+        }
+        ctx_omni->text_cv.notify_all();
+        return false;
     }
 
     // move_old_output_to_archive();
