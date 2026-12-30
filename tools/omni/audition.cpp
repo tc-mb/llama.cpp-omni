@@ -247,6 +247,7 @@ struct audition_weights {
             }
             if (!backend) {
                 backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nullptr);
+                backend = backend ? backend : ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU, nullptr);
             }
         }
 
@@ -326,6 +327,7 @@ struct audition_ctx {
             }
             if (!backend) {
                 backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nullptr);
+                backend = backend ? backend : ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU, nullptr);
             }
         }
 
@@ -359,6 +361,25 @@ struct audition_ctx {
         return model.model_type;
     }
 };
+
+// ggml_conv_1d hardcodes an F16 im2col and passes it as the MUL_MAT src0 with
+// the weights as src1. The CPU backend only accepts F32 activations as src1,
+// so F16 conv weights fail the scheduler. Use an F32 im2col and keep the
+// weights as src0 (F16 weights x F32 activations is supported everywhere).
+static ggml_tensor * audition_conv_1d_ph(
+        ggml_context * ctx,
+        ggml_tensor  * weight,
+        ggml_tensor  * input,
+        int            stride,
+        int            dilation) {
+    ggml_tensor * im2col = ggml_im2col(ctx, weight, input, stride, 0, weight->ne[0] / 2, 0, dilation, 0, false, GGML_TYPE_F32);
+    ggml_tensor * result = ggml_mul_mat(
+        ctx,
+        ggml_reshape_2d(ctx, weight, weight->ne[0] * weight->ne[1], weight->ne[2]),
+        ggml_reshape_2d(ctx, im2col, im2col->ne[0], im2col->ne[2] * im2col->ne[1]));
+    result = ggml_cont(ctx, ggml_transpose(ctx, result));
+    return ggml_reshape_3d(ctx, result, im2col->ne[1], weight->ne[2], im2col->ne[2]);
+}
 
 struct audition_graph {
     audition_ctx * ctx;
@@ -456,12 +477,12 @@ struct audition_graph {
             //         model.whisper_e_conv_1_w->ne[2], model.whisper_e_conv_1_w->ne[3]);
             
             // conv1
-            cur = ggml_conv_1d_ph(ctx0, model.whisper_e_conv_1_w, cur, 1, 1);
+            cur = audition_conv_1d_ph(ctx0, model.whisper_e_conv_1_w, cur, 1, 1);
             cur = ggml_add(ctx0, cur, model.whisper_e_conv_1_b);
             cur = ggml_gelu(ctx0, cur);
             
             // conv2 (stride=2, downsample)
-            cur = ggml_conv_1d_ph(ctx0, model.whisper_e_conv_2_w, cur, 2, 1);
+            cur = audition_conv_1d_ph(ctx0, model.whisper_e_conv_2_w, cur, 2, 1);
             cur = ggml_add(ctx0, cur, model.whisper_e_conv_2_b);
             cur = ggml_gelu(ctx0, cur);
 
