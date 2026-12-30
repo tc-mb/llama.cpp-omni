@@ -100,6 +100,7 @@ struct T2WOut {
     // -1 = auto; 0/1 = explicit flush; 2 = non-final streaming window, no flush.
     int flush_mode = -1;
     bool retry_start = false;
+    bool abort_turn = false;  // Discard pending T2W state and reset turn (e.g. mid-turn <|listen|>)
     int round_idx = -1;  // round index from the TTS thread
     // FC: the duplex unit this audio belongs to (TTS worker's per-unit counter).
     int unit_index = -1;
