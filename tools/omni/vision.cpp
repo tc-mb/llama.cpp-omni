@@ -7,7 +7,12 @@
 void * g_preloaded_encoder = nullptr;
 
 // vtrace writes to stderr and OMNI_TRACE_FILE when set.
-static void vtrace(const char * fmt, ...) __attribute__((format(printf, 1, 2)));
+#if defined(__GNUC__) || defined(__clang__)
+#define OMNI_PRINTF_LIKE(fmt_idx, arg_idx) __attribute__((format(printf, fmt_idx, arg_idx)))
+#else
+#define OMNI_PRINTF_LIKE(fmt_idx, arg_idx)
+#endif
+static void vtrace(const char * fmt, ...) OMNI_PRINTF_LIKE(1, 2);
 
 #include "ggml.h"
 #include "ggml-cpp.h"

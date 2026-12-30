@@ -2434,10 +2434,17 @@ int32_t llama_model::moe_prefetch_slots() const {
             k = v;
         }
     }
+    // Split layout (bank >= 2 * n_expert): the runtime disables lookahead entirely
+    // (lookahead.init() is skipped), so the decode tensor width must not include the
+    // prefetch region. Otherwise model load builds `.dec` tensors with width c + K
+    // while the runtime expects c, and bind() rejects them, silently disabling the
+    // decode window.
+    if (hparams.n_expert > 0 && params.moe_slot_bank >= (int32_t) (2 * hparams.n_expert)) {
+        return 0;
+    }
     // Same capacity guard as the runtime: it drops the depth to 0 when the per-layer view
     // is narrower than 2*depth+8. Reproduce it so the tensor width follows.
-    const int32_t view = (hparams.n_expert > 0 && params.moe_slot_bank >= (int32_t) (2 * hparams.n_expert))
-                       ? (int32_t) hparams.n_expert : params.moe_slot_bank;
+    const int32_t view = params.moe_slot_bank;
     if (view > 0 && view < 2 * k + 8) {
         return 0;
     }

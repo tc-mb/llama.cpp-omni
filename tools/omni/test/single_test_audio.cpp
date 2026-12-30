@@ -42,6 +42,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <process.h>
 #include <signal.h>
 #endif
 

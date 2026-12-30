@@ -29,6 +29,13 @@
 #include <vector>
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #include <fcntl.h>
 #include <io.h>
 #else
@@ -138,6 +145,116 @@ static int moe_prefill_prefetch_concurrency() {
 //                    （既不能覆盖，也不能当成有效缓存条目）。
 constexpr int32_t kSlotFree    = -1;
 constexpr int32_t kSlotPending = -2;
+
+// Portable positioned-file I/O for the MoE expert reader.
+//
+// POSIX uses open/preadv; Windows uses a FILE_FLAG_OVERLAPPED handle and ReadFile()
+// with an explicit offset so concurrent reader threads never share a file pointer.
+struct les_iovec {
+    void * base;
+    size_t len;
+};
+
+#ifdef _WIN32
+using les_fd_t = HANDLE;
+static const les_fd_t kLesInvalidFd = INVALID_HANDLE_VALUE;
+
+static les_fd_t les_open_read(const std::string & path) {
+    // Paths inside llama.cpp are UTF-8; fall back to the active code page for
+    // command-line paths that arrived in the native ANSI encoding.
+    UINT cp = CP_UTF8;
+    DWORD flags = MB_ERR_INVALID_CHARS;
+    int wlen = MultiByteToWideChar(cp, flags, path.c_str(), (int) path.size(), nullptr, 0);
+    if (wlen <= 0) {
+        cp = CP_ACP;
+        flags = 0;
+        wlen = MultiByteToWideChar(cp, flags, path.c_str(), (int) path.size(), nullptr, 0);
+    }
+    if (wlen <= 0) {
+        errno = EINVAL;
+        return kLesInvalidFd;
+    }
+    std::wstring wpath((size_t) wlen, L'\0');
+    MultiByteToWideChar(cp, flags, path.c_str(), (int) path.size(), wpath.data(), wlen);
+    HANDLE h = CreateFileW(wpath.c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        errno = EIO;
+        return kLesInvalidFd;
+    }
+    return h;
+}
+
+static void les_close(les_fd_t fd) {
+    if (fd != kLesInvalidFd) {
+        CloseHandle(fd);
+    }
+}
+
+// One blocking positioned read. Keeps a per-thread event so several threads can read
+// the same handle concurrently without sharing a file pointer.
+static int64_t les_pread(les_fd_t fd, void * buf, size_t len, uint64_t offset) {
+    static thread_local HANDLE ev = NULL;
+    if (!ev) {
+        ev = CreateEventW(NULL, FALSE, FALSE, NULL);
+    }
+    size_t done = 0;
+    while (done < len) {
+        const DWORD want = (DWORD) std::min<size_t>(len - done, 0x40000000u);
+        OVERLAPPED ov = {};
+        const uint64_t off = offset + done;
+        ov.Offset     = (DWORD) (off & 0xffffffffu);
+        ov.OffsetHigh = (DWORD) (off >> 32);
+        ov.hEvent     = ev;
+        DWORD got = 0;
+        if (!ReadFile(fd, (char *) buf + done, want, &got, &ov)) {
+            const DWORD err = GetLastError();
+            if (err == ERROR_IO_PENDING) {
+                if (!GetOverlappedResult(fd, &ov, &got, TRUE)) {
+                    if (GetLastError() == ERROR_HANDLE_EOF) {
+                        break;
+                    }
+                    errno = EIO;
+                    return -1;
+                }
+            } else if (err == ERROR_HANDLE_EOF) {
+                break;
+            } else {
+                errno = EIO;
+                return -1;
+            }
+        }
+        if (got == 0) {
+            break;
+        }
+        done += got;
+    }
+    return (int64_t) done;
+}
+#else
+using les_fd_t = int;
+constexpr les_fd_t kLesInvalidFd = -1;
+
+static les_fd_t les_open_read(const std::string & path) {
+    int fd = -1;
+    do {
+        fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    } while (fd < 0 && errno == EINTR);
+    return fd;
+}
+
+static void les_close(les_fd_t fd) {
+    if (fd != kLesInvalidFd) {
+        close(fd);
+    }
+}
+
+static int64_t les_pread(les_fd_t fd, void * buf, size_t len, uint64_t offset) {
+    return (int64_t) ::pread(fd, buf, len, (off_t) offset);
+}
+#endif
 
 // One I/O wave per layer. A layer's unique set never exceeds n_slots (<= 256), so this is
 // always a single wave: the wave loop only adds a join + thread respawn per boundary, and
@@ -712,6 +829,7 @@ struct llama_moe_slot_runtime::impl {
     struct binding {
         ggml_tensor * tensor = nullptr;
         const llama_moe_experts_entry * entry = nullptr;
+        bool host = false;   // slot storage is CPU-addressable (direct preadv / memcpy)
     };
 
     // 一次读取要用的「打包视图」：prefill 和 decode 各有自己的一套张量与文件布局。
@@ -947,28 +1065,36 @@ struct llama_moe_slot_runtime::impl {
                 }
             }
         }
-        // Experts loading preadv's the packed expert span straight into its slot, which requires both a
-        // packed layout and CPU-addressable slot tensors. Do not guess either, and do not silently fall
-        // back to an upload path: private Metal buffers (non-unified memory) expose tensor->data as a
-        // virtual address that is not writable from the CPU.
+        // Experts are loaded from the packed layout. CPU-addressable slots are filled by preadv
+        // directly; device-only slots (e.g. CUDA VRAM, non-unified Metal) stage through a host
+        // buffer and upload with the backend tensor API.
+        bool staged_slots = false;
+        int n_staged_bindings = 0;
         for (const auto & layer : layers) {
             if (layer.enabled && !layer.pack_ok) {
                 throw std::runtime_error(
                     "MoE experts layer is not packed; preadv loading requires gate/up/down contiguous per expert");
             }
             for (const auto & b : layer.bindings) {
-                if (!b.tensor->buffer || !ggml_backend_buffer_is_host_addressable(b.tensor->buffer)) {
+                const ggml_backend_buffer_t buf = b.tensor->buffer
+                    ? b.tensor->buffer
+                    : (b.tensor->view_src ? b.tensor->view_src->buffer : nullptr);
+                if (!buf) {
                     throw std::runtime_error(format(
-                        "MoE slot tensor '%s' is not CPU-addressable; preadv loading requires host-visible slots",
-                        ggml_get_name(b.tensor)));
+                        "MoE slot tensor '%s' has no backend buffer", ggml_get_name(b.tensor)));
+                }
+                if (!b.host) {
+                    staged_slots = true;
+                    n_staged_bindings++;
                 }
             }
         }
 
-        moe_log("init pack=%s pack_layers=%d/%d bank=%d shared=%s experts=%d io_threads=%d stride0=%zu preadv=on park_window=%s",
+        moe_log("init pack=%s pack_layers=%d/%d bank=%d shared=%s experts=%d io_threads=%d stride0=%zu preadv=on slot_io=%s staged_bindings=%d park_window=%s",
             n_pack_ok == n_enabled && n_enabled > 0 ? "on" : (n_pack_ok > 0 ? "partial" : "off"),
             n_pack_ok, n_enabled, (int) n_slots, shared_bank ? "on" : "off",
             (int) n_expert, les_io_threads(), stride0,
+            staged_slots ? "upload" : "direct", n_staged_bindings,
             park_window_enabled() ? "on" : "off");
 
         // Paged layout disables lookahead: each layer has its own cache.
@@ -1537,8 +1663,7 @@ struct llama_moe_slot_runtime::impl {
                 const binding & d = st.dec_bindings[st.dec_pack_order[k]];
                 const binding & s = st.bindings[st.pack_order[k]];
                 const size_t nb = (size_t) d.entry->bytes_per_expert;
-                std::memcpy((uint8_t *) d.tensor->data + (size_t) dst * nb,
-                            (const uint8_t *) s.tensor->data + (size_t) src * nb, nb);
+                copy_slot(d, dst, s, src);
                 bytes += nb;
             }
             st.slot_to_expert[(size_t) dst] = e;
@@ -1860,8 +1985,11 @@ struct llama_moe_slot_runtime::impl {
             }
             size_t done = 0;
             while (done < r.len) {
-                const ssize_t got = ::pread(r.fd, buf.data() + done, r.len - done,
-                                            (off_t) (r.off + done));
+                const int64_t got = les_pread(r.fd, buf.data() + done, r.len - done,
+                                              (uint64_t) (r.off + done));
+                if (got < 0 && errno == EINTR) {
+                    continue;
+                }
                 if (got <= 0) {
                     break;
                 }
@@ -1911,7 +2039,7 @@ struct llama_moe_slot_runtime::impl {
                 pf_state[l].store(0, std::memory_order_release);
                 continue;
             }
-            const int fd = fd_for(st.pack_path);
+            const les_fd_t fd = fd_for(st.pack_path);
             pf_remain[l].store((int) n_expert, std::memory_order_relaxed);
             for (int32_t e = 0; e < n_expert; ++e) {
                 batch.push_back({ fd, st.pack_base + (size_t) e * st.pack_stride, nbytes, l });
@@ -1995,11 +2123,7 @@ struct llama_moe_slot_runtime::impl {
             sweep_fp = nullptr;
         }
         for (const auto & item : fds) {
-#ifdef _WIN32
-            _close(item.second);
-#else
-            close(item.second);
-#endif
+            les_close(item.second);
         }
     }
 
@@ -2041,7 +2165,11 @@ struct llama_moe_slot_runtime::impl {
             ggml_nbytes(tensor) != entry->bytes_per_expert * (size_t) slots) {
             throw std::runtime_error(format("invalid virtual slot tensor '%s'", ggml_get_name(tensor)));
         }
-        (out ? *out : state.bindings).push_back({ tensor, entry });
+        const ggml_backend_buffer_t buf = tensor->buffer
+            ? tensor->buffer
+            : (tensor->view_src ? tensor->view_src->buffer : nullptr);
+        const bool host = buf && ggml_backend_buffer_is_host_addressable(buf);
+        (out ? *out : state.bindings).push_back({ tensor, entry, host });
     }
 
     using pack_out = layer_state;
@@ -2145,23 +2273,21 @@ struct llama_moe_slot_runtime::impl {
         }
     }
 
-    int fd_for(const std::string & path) {
+    les_fd_t fd_for(const std::string & path) {
         std::lock_guard<std::mutex> lock(fd_mutex);
         const auto found = fds.find(path);
         if (found != fds.end()) {
             return found->second;
         }
-#ifdef _WIN32
-        const int fd = _open(path.c_str(), _O_RDONLY | _O_BINARY);
-#else
-        const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        const les_fd_t fd = les_open_read(path);
+#ifndef _WIN32
 #ifdef F_NOCACHE
-        if (experts_nocache_desired() && fcntl(fd, F_NOCACHE, 1) != 0) {
+        if (fd != kLesInvalidFd && experts_nocache_desired() && fcntl(fd, F_NOCACHE, 1) != 0) {
             moe_log("F_NOCACHE 设置失败: %s", std::strerror(errno));
         }
 #endif
 #endif
-        if (fd < 0) {
+        if (fd == kLesInvalidFd) {
             throw std::runtime_error(format("failed to open MoE experts file '%s': %s", path.c_str(), std::strerror(errno)));
         }
         fds.emplace(path, fd);
@@ -2169,11 +2295,11 @@ struct llama_moe_slot_runtime::impl {
     }
 
     // read one contiguous file span into several disjoint buffers, adjusting the iovecs on partial reads
-    void readv_span(int fd, size_t offset, struct iovec * iov, int niov) {
+    void readv_span(les_fd_t fd, size_t offset, const les_iovec * iov, int niov) {
         {
             size_t n = 0;
             for (int i = 0; i < niov; ++i) {
-                n += iov[i].iov_len;
+                n += iov[i].len;
             }
             // 唯一能给出「完整 I/O」的埋点：主路径和预读 worker 都走这里。
             // 只看 decode 行里的 bytes= 会漏掉预读读的字节（实测那是大头）。
@@ -2182,31 +2308,41 @@ struct llama_moe_slot_runtime::impl {
         }
         size_t total = 0;
         for (int i = 0; i < niov; ++i) {
-            total += iov[i].iov_len;
+            total += iov[i].len;
         }
         size_t done = 0;
         while (done < total) {
-            struct iovec cur[8];
+            les_iovec cur[8];
             int cn = 0;
             size_t skip = done;
             for (int i = 0; i < niov; ++i) {
-                if (skip >= iov[i].iov_len) {
-                    skip -= iov[i].iov_len;
+                if (skip >= iov[i].len) {
+                    skip -= iov[i].len;
                     continue;
                 }
-                cur[cn].iov_base = (uint8_t *) iov[i].iov_base + skip;
-                cur[cn].iov_len  = iov[i].iov_len - skip;
+                cur[cn].base = (uint8_t *) iov[i].base + skip;
+                cur[cn].len  = iov[i].len - skip;
                 skip = 0;
                 cn++;
             }
 #ifdef _WIN32
-            std::lock_guard<std::mutex> lock(io_mutex);
-            if (_lseeki64(fd, (int64_t) (offset + done), SEEK_SET) < 0) {
-                throw std::runtime_error("failed to seek MoE experts");
+            // Windows has no preadv. Staged reads are contiguous in both file and memory
+            // (gate|up|down into the host staging buffer), so coalesce them into one ReadFile.
+            size_t seg_len = cur[0].len;
+            int seg = 1;
+            while (seg < cn &&
+                   (uint8_t *) cur[seg].base == (uint8_t *) cur[seg - 1].base + cur[seg - 1].len) {
+                seg_len += cur[seg].len;
+                seg++;
             }
-            const ssize_t result = _read(fd, cur[0].iov_base, (unsigned int) cur[0].iov_len);
+            const int64_t result = les_pread(fd, cur[0].base, seg_len, (uint64_t) (offset + done));
 #else
-            const ssize_t result = preadv(fd, cur, cn, (off_t) (offset + done));
+            struct iovec pio[8];
+            for (int i = 0; i < cn; ++i) {
+                pio[i].iov_base = cur[i].base;
+                pio[i].iov_len  = cur[i].len;
+            }
+            const int64_t result = (int64_t) preadv(fd, pio, cn, (off_t) (offset + done));
 #endif
             if (result < 0 && errno == EINTR) {
                 continue;
@@ -2252,38 +2388,43 @@ struct llama_moe_slot_runtime::impl {
         const size_t base   = window_mode ? state.dec_pack_base   : state.pack_base;
         const size_t stride = window_mode ? state.dec_pack_stride : state.pack_stride;
 
-        struct iovec iov[8];
+        les_iovec iov[8];
         const int n = (int) order.size();
         if (n <= 0 || n > 8) {
             throw std::runtime_error("invalid MoE packed family count for preadv");
         }
         size_t nbytes = 0;
-        size_t max_exp = 0;
+        bool any_non_host = false;
         for (int i = 0; i < n; ++i) {
-            max_exp = std::max(max_exp, bindings[order[(size_t) i]].entry->bytes_per_expert);
-        }
-        if (mode == 1) {
-            // dummy：读进一块常驻 scratch（不碰 GPU 缓冲区）。同样是真读盘，
-            // 所以 I/O 量与正常模式一致，差别只有「数据落到哪里」。
-            static std::vector<uint8_t> scratch;
-            if (scratch.size() < max_exp) {
-                scratch.resize(max_exp);
+            const binding & b = bindings[order[(size_t) i]];
+            nbytes += b.entry->bytes_per_expert;
+            if (!b.host) {
+                any_non_host = true;
             }
+        }
+        const bool use_staging = mode == 1 || any_non_host;
+        // Shared per-thread staging buffer for device-only slots (and diagnostic dummy reads).
+        static thread_local std::vector<uint8_t> stage;
+        if (use_staging) {
+            if (stage.size() < nbytes) {
+                stage.resize(nbytes);
+            }
+            size_t rel = 0;
             for (int i = 0; i < n; ++i) {
                 const binding & b = bindings[order[(size_t) i]];
-                iov[i].iov_base = scratch.data();
-                iov[i].iov_len  = b.entry->bytes_per_expert;
-                nbytes += b.entry->bytes_per_expert;
+                const size_t bytes = b.entry->bytes_per_expert;
+                iov[i].base = stage.data() + rel;
+                iov[i].len  = bytes;
+                rel += bytes;
             }
         } else {
             for (int i = 0; i < n; ++i) {
                 const binding & b = bindings[order[(size_t) i]];
-                iov[i].iov_base = (uint8_t *) b.tensor->data + (size_t) slot * b.entry->bytes_per_expert;
-                iov[i].iov_len  = b.entry->bytes_per_expert;
-                nbytes += b.entry->bytes_per_expert;
+                iov[i].base = (uint8_t *) b.tensor->data + (size_t) slot * b.entry->bytes_per_expert;
+                iov[i].len  = b.entry->bytes_per_expert;
             }
         }
-        const int fd = fd_for(path);
+        const les_fd_t fd = fd_for(path);
         const size_t offset = base + (size_t) expert * stride;
 
         if (mode == 2) {
@@ -2305,11 +2446,82 @@ struct llama_moe_slot_runtime::impl {
 
         const int64_t t0 = now_ns();
         readv_span(fd, offset, iov, n);
+        if (mode == 0 && any_non_host) {
+            // Upload the staged families into their slots. Host-addressable families in the
+            // same pack are copied directly; device-only ones go through the backend API.
+            size_t rel = 0;
+            for (int i = 0; i < n; ++i) {
+                const binding & b = bindings[order[(size_t) i]];
+                const size_t bytes = b.entry->bytes_per_expert;
+                const size_t slot_off = (size_t) slot * bytes;
+                if (b.host) {
+                    memcpy((uint8_t *) b.tensor->data + slot_off, stage.data() + rel, bytes);
+                } else {
+                    ggml_backend_tensor_set(b.tensor, stage.data() + rel, slot_off, bytes);
+                }
+                rel += bytes;
+            }
+        }
         const int64_t dt = now_ns() - t0;
         stats.pread_ns.fetch_add(dt, std::memory_order_relaxed);
         stats.n_bytes.fetch_add(nbytes, std::memory_order_relaxed);
         stats.n_miss.fetch_add(1, std::memory_order_relaxed);
         return dt;
+    }
+
+    // Copy one expert slot between two slot bindings (host memcpy when both are
+    // CPU-addressable; backend round-trip through a host scratch otherwise).
+    void copy_slot(const binding & dst, int32_t dst_slot, const binding & src, int32_t src_slot) {
+        const size_t bytes = dst.entry->bytes_per_expert;
+        const size_t doff = (size_t) dst_slot * bytes;
+        const size_t soff = (size_t) src_slot * bytes;
+        if (dst.host && src.host) {
+            std::memcpy((uint8_t *) dst.tensor->data + doff,
+                        (const uint8_t *) src.tensor->data + soff, bytes);
+            return;
+        }
+        if (!dst.host && !src.host) {
+            // Both slots live in device memory (e.g. CUDA VRAM): prefer a direct
+            // device-to-device copy. Wrap each slot slice in a byte view so the
+            // backend copies exactly `bytes` without touching the rest of the slot
+            // tensor; ggml_backend_tensor_copy falls back to host staging if the
+            // destination buffer has no cpy_tensor hook.
+            ggml_tensor sf = *src.tensor;
+            ggml_tensor df = *dst.tensor;
+            const ggml_backend_buffer_t sbuf = sf.view_src ? sf.view_src->buffer : sf.buffer;
+            const ggml_backend_buffer_t dbuf = df.view_src ? df.view_src->buffer : df.buffer;
+            if (sbuf && dbuf) {
+                sf.view_src = nullptr;
+                df.view_src = nullptr;
+                sf.buffer = sbuf;
+                df.buffer = dbuf;
+                sf.data = (uint8_t *) src.tensor->data + soff;
+                df.data = (uint8_t *) dst.tensor->data + doff;
+                const int64_t nb = (int64_t) bytes;
+                for (int d = 0; d < GGML_MAX_DIMS; ++d) {
+                    sf.ne[d] = d == 0 ? nb : 1;
+                    df.ne[d] = d == 0 ? nb : 1;
+                    sf.nb[d] = d == 0 ? 1 : nb;
+                    df.nb[d] = d == 0 ? 1 : nb;
+                }
+                sf.type = GGML_TYPE_I8;
+                df.type = GGML_TYPE_I8;
+                ggml_backend_tensor_copy(&sf, &df);
+                return;
+            }
+            static thread_local std::vector<uint8_t> tmp;
+            if (tmp.size() < bytes) {
+                tmp.resize(bytes);
+            }
+            ggml_backend_tensor_get(src.tensor, tmp.data(), soff, bytes);
+            ggml_backend_tensor_set(dst.tensor, tmp.data(), doff, bytes);
+            return;
+        }
+        if (!dst.host) {
+            ggml_backend_tensor_set(dst.tensor, (const uint8_t *) src.tensor->data + soff, doff, bytes);
+        } else {
+            ggml_backend_tensor_get(src.tensor, (uint8_t *) dst.tensor->data + doff, soff, bytes);
+        }
     }
 
     static const uint8_t * host_data(const ggml_tensor * tensor) {
@@ -2622,9 +2834,7 @@ struct llama_moe_slot_runtime::impl {
                     for (size_t k = 0; k < state.pack_order.size(); ++k) {
                         const binding & dst = state.bindings[state.pack_order[k]];
                         const binding & src = state.dec_bindings[state.dec_pack_order[k]];
-                        const size_t bytes = dst.entry->bytes_per_expert;
-                        std::memcpy((uint8_t *) dst.tensor->data + item.slot * bytes,
-                                    (const uint8_t *) src.tensor->data + item.window_slot * bytes, bytes);
+                        copy_slot(dst, item.slot, src, item.window_slot);
                     }
                 } else {
                     dts[(size_t) i] = read_expert_directv(state, item.expert, item.slot, window_mode);
@@ -3064,7 +3274,7 @@ struct llama_moe_slot_runtime::impl {
     run_stats g_runs;   // 整进程累计；process() 只在 ith==0 上跑，单线程，无需原子
     std::vector<layer_state> layers;
     std::vector<map_userdata> userdata;
-    std::unordered_map<std::string, int> fds;
+    std::unordered_map<std::string, les_fd_t> fds;
     std::mutex fd_mutex;
     std::mutex io_mutex;
     io_stats stats;
@@ -3076,7 +3286,7 @@ struct llama_moe_slot_runtime::impl {
     int  pf_k = 1;                       // sub-segment count (matches pf_layers)
     int  pf_view_width = 0;              // actual slots per prefill layer view
     struct pf_req {
-        int    fd  = -1;
+        les_fd_t fd  = kLesInvalidFd;
         size_t off = 0;
         size_t len = 0;
         int    layer = -1;

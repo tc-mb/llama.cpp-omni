@@ -23,7 +23,11 @@
 #include <csignal>
 #include <filesystem>
 
+#ifdef _WIN32
+#include <process.h>
+#else
 #include <unistd.h>
+#endif
 
 #include "httplib.h"
 #include <nlohmann/json.hpp>
@@ -40,7 +44,11 @@ void omni_signal_handler(int) {
 
 // /tmp/omni_ws_<pid>
 std::string make_temp_root() {
+#ifdef _WIN32
+    const auto id = static_cast<unsigned long long>(_getpid());
+#else
     const auto id = static_cast<unsigned long long>(getpid());
+#endif
     return (std::filesystem::temp_directory_path() /
             ("omni_ws_" + std::to_string(id))).string();
 }
