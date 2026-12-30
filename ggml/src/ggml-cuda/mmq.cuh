@@ -4066,7 +4066,7 @@ void mul_mat_q_case(ggml_backend_cuda_context & ctx, const mmq_args & args, cuda
         // On RDNA4, wide MMQ tiles (64-128) use high LDS/VGPR and waste compute when MoE
         // routing spreads a batch across many experts. Cap mmq_x by average tokens/expert.
         const int64_t avg_cols = (args.ncols_y + args.nchannels_x - 1) / args.nchannels_x;
-        const int id_mmq_x_cap = avg_cols <= 8 ? 16 : (avg_cols <= 24 ? 32 : (avg_cols <= 48 ? 48 : mmq_x_max));
+        const int id_mmq_x_cap = avg_cols <= 8 ? 16 : (avg_cols <= 24 ? 32 : (avg_cols <= 48 ? 48 : (avg_cols <= 64 ? 64 : mmq_x_max)));
         mmq_x_max = std::min(mmq_x_max, id_mmq_x_cap);
     }
     const int mmq_y = get_mmq_y_host(cc);
