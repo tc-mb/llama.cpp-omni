@@ -2859,6 +2859,7 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
             std::string utf8_pending;
 
             // Poll text_queue
+            bool emitted_listen = false;
             while (true) {
                 std::string frag;
                 {
@@ -2882,6 +2883,7 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                     stamp_progress();
                     if (frag == "__IS_LISTEN__") {
                         // Model switched to listen
+                        emitted_listen = true;
                         const ProtocolMetrics m = make_runtime_metrics(
                             octx, prefill_ms, elapsed_ms(t_generate_start),
                             elapsed_ms(t_request_start), 0, turn_vision_slices);
@@ -2946,14 +2948,10 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                                              turn_vision_slices))));
                 }
             }
-            bool emitted_audio = false;
-            {
-                std::lock_guard<std::mutex> lk(audio_state->mtx);
-                emitted_audio = audio_state->emitted_audio;
-            }
-            if (!full_text.empty() || emitted_audio) {
-                // Full-duplex speak responses also need an explicit completion
-                // boundary; pure listen steps are represented by listen delta only.
+            if (!emitted_listen) {
+                // Full-duplex speak responses (including closing end=1 units whose
+                // text was only <|turn_eos|> before async Token2Wav emits PCM) need
+                // an explicit completion boundary; pure listen already emitted above.
                 const ProtocolMetrics m = make_runtime_metrics(
                     octx, prefill_ms, generate_ms, elapsed_ms(t_request_start), 0,
                     turn_vision_slices);
