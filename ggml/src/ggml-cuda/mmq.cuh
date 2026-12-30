@@ -4061,7 +4061,14 @@ void mul_mat_q_case(ggml_backend_cuda_context & ctx, const mmq_args & args, cuda
     const int warp_size = ggml_cuda_info().devices[id].warp_size;
     const int nwarps    = mmq_get_nwarps_host(cc, warp_size);
 
-    const int mmq_x_max = get_mmq_x_max_host(cc);
+    int mmq_x_max = get_mmq_x_max_host(cc);
+    if (args.ids_dst != nullptr && GGML_CUDA_CC_IS_RDNA4(cc) && args.nchannels_x > 1) {
+        // On RDNA4, wide MMQ tiles (64-128) use high LDS/VGPR and waste compute when MoE
+        // routing spreads a batch across many experts. Cap mmq_x by average tokens/expert.
+        const int64_t avg_cols = (args.ncols_y + args.nchannels_x - 1) / args.nchannels_x;
+        const int id_mmq_x_cap = avg_cols <= 8 ? 16 : (avg_cols <= 24 ? 32 : (avg_cols <= 48 ? 48 : mmq_x_max));
+        mmq_x_max = std::min(mmq_x_max, id_mmq_x_cap);
+    }
     const int mmq_y = get_mmq_y_host(cc);
 
     int mmq_x_best  = 0;
