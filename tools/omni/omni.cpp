@@ -8829,7 +8829,7 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
         n_past_tts = 0;
     };
     uint64_t generation = ctx_omni->tts_thread_info->audio_generation.load();
-    auto push_t2w = [&](std::vector<int32_t> && tokens, bool is_final, bool is_chunk_end, int flush_mode, int round_idx, bool retry_start = false) {
+    auto push_t2w = [&](std::vector<int32_t> && tokens, bool is_final, bool is_chunk_end, int flush_mode, int round_idx, bool retry_start = false, bool abort_turn = false) {
         if (skip_wave) return;
         if (!ctx_omni->t2w_thread_info) {
             if (std::getenv("OMNI_T2W_DEBUG")) {
@@ -8859,6 +8859,7 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
             out->is_chunk_end = is_chunk_end;
             out->flush_mode   = flush_mode;
             out->retry_start  = retry_start;
+            out->abort_turn   = abort_turn;
             out->round_idx    = round_idx;
             out->unit_index   = unit_idx;
             ctx_omni->t2w_thread_info->queue.push(out);
@@ -8930,7 +8931,14 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
             print_with_timestamp("[speech] resident unit=%d\n", unit_idx);
         }
         if (resident_only || item->is_listen) {
-            push_t2w({}, false, true, 0, item->round_idx);
+            const bool interrupted_turn = item->is_listen && (n_past_tts > 0 || first_pending >= 0);
+            if (interrupted_turn) {
+                print_with_timestamp("TTS thread (O5 duplex): mid-turn listen at unit=%d (n_past_tts=%d), resetting Talker & aborting T2W turn\n",
+                                     unit_idx, n_past_tts);
+                reset_talker();
+                first_pending = -1;
+            }
+            push_t2w({}, false, true, 0, item->round_idx, false, interrupted_turn);
             pop_item();
             done();
             unit_idx++;
@@ -9008,16 +9016,23 @@ void tts_thread_func_duplex_o5(struct omni_context * ctx_omni, common_params * p
                 if (idx == eos_idx || t == max_new - 1) break;
                 tokens.push_back(idx);
                 packet.push_back(idx);
+                const bool last_step = (t == max_new - 2);
                 // Only the first unit may force a short window. Continuing units
                 // can start a full window while the Talker samples the suffix.
-                if (!turn_start && packet.size() == omni::flow::Token2Mel::kPreLookahead) {
+                // Also flush the final token (25th) before Talker KV prefill so
+                // turns with only kPreLookahead (3) pending tokens reach kDt (28)
+                // immediately and still trigger early PCM in parallel with prefill.
+                if (!turn_start && (packet.size() == omni::flow::Token2Mel::kPreLookahead || last_step)) {
                     // Keep final chunks and their tails in the same callback.
                     push_t2w(std::move(packet), false, false, end_of_turn ? 0 : 2, item->round_idx);
                     packet.clear();
                 }
+                if (last_step && end_of_turn) break;
                 std::vector<float> emb(ctx_omni->tts_w->emb_code_weight + (size_t) idx * ctx_omni->tts_w->emb_code_hidden_size,
                                        ctx_omni->tts_w->emb_code_weight + (size_t) (idx + 1) * ctx_omni->tts_w->emb_code_hidden_size);
                 if (!prefill_with_emb_tts(ctx_omni, params, emb.data(), 1, 1, &n_past_tts)) { ok = false; break; }
+                // Avoid a wasted t == max_new - 1 projection/sampling iteration that always breaks.
+                if (last_step) break;
             }
         } else {
             ok = false;
@@ -11590,6 +11605,21 @@ static void t2w_thread_func_o5(omni_context * ctx) {
             work.emplace(info);
         }
         info.cv.notify_all();
+        if (event->abort_turn) {
+            if (!session.abort_turn()) {
+                LOG_ERR("O5 T2W abort failed on mid-turn listen\n");
+                ctx->audio_failed.store(true);
+                if (ctx->duplex_unit_cb) ctx->duplex_unit_cb(-1, {}, false);
+                break;
+            }
+            if (ctx->duplex_unit_cb) {
+                ctx->duplex_unit_cb(event->round_idx, {}, true);
+            }
+            unit_pcm.clear();
+            pcm_sent = false;
+            new_turn = false;
+            continue;
+        }
         if (new_turn || (!ctx->duplex_mode && round >= 0 && event->round_idx != round)) {
             if (!session.begin_turn()) {
                 LOG_ERR("O5 T2W begin failed\n");
@@ -13927,9 +13957,6 @@ static bool duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
                 step_trace += std::string(step_trace.empty() ? "" : ",") + "{" + duplex_trace_logits(ctx_omni) + "}";
             }
             id = duplex_sample_o5(ctx_omni, params, j == 0);
-            if (id == listen && !ctx_omni->current_turn_ended && ctx_omni->tts_bos_token_id >= 0) {
-                id = ctx_omni->tts_bos_token_id;
-            }
             if (decision_step) decision = id == listen ? 6 : 5;
         }
         sampled.push_back(id);
@@ -13965,6 +13992,14 @@ static bool duplex_decode_unit_o5(omni_context * ctx_omni, common_params * param
             }
         }
         free(hidden);
+    }
+
+    if (is_listen) {
+        if (continuing_turn) {
+            print_with_timestamp("Duplex decode (O5): model emitted <|listen|> mid-turn (n_past=%d), ending current turn\n",
+                                 ctx_omni->n_past);
+        }
+        ctx_omni->current_turn_ended = true;
     }
 
     std::string text;
