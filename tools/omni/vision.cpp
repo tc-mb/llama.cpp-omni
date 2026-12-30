@@ -4742,16 +4742,20 @@ static bool vision_image_encode_ggml(vision_ctx * ctx, const int n_threads, cons
                 set_input_i32("vit_merger_window_idx",     window_idx);
                 set_input_i32("vit_merger_inv_window_idx", inv_window_idx);
 
-                const int64_t span = get_inp_tensor("vit_merger_window_mask")->ne[0];
-                std::vector<float> window_mask_data(span * span, std::numeric_limits<float>::lowest());
-                for (int wi = 0; wi < span / 4; wi++) {
-                    for (int i = 0; i < 4; i++) {
-                        for (int j = 0; j < 4; j++) {
-                            window_mask_data[(wi*4 + i) * span + (wi*4 + j)] = 0.0f;
+                // Flash attention runs the merger per 4-token window (one batch element
+                // each), so the window mask tensor is not part of the graph.
+                if (!ctx->flash_attn) {
+                    const int64_t span = get_inp_tensor("vit_merger_window_mask")->ne[0];
+                    std::vector<float> window_mask_data(span * span, std::numeric_limits<float>::lowest());
+                    for (int wi = 0; wi < span / 4; wi++) {
+                        for (int i = 0; i < 4; i++) {
+                            for (int j = 0; j < 4; j++) {
+                                window_mask_data[(wi*4 + i) * span + (wi*4 + j)] = 0.0f;
+                            }
                         }
                     }
+                    set_input_f32("vit_merger_window_mask", window_mask_data);
                 }
-                set_input_f32("vit_merger_window_mask", window_mask_data);
 
                 auto make_ds_idx = [](int off_r, int off_c, int ds_h, int ds_w, int stride_w) {
                     std::vector<int32_t> idx(ds_h * ds_w);
