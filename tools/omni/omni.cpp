@@ -6412,17 +6412,16 @@ static void omni_o5_enable_cuda_graph_variants() {
     if (const char * e = std::getenv("OMNI_O5_CUDA_GRAPH_VARIANTS"); e && std::atoi(e) == 0) {
         return;
     }
-    ggml_backend_reg_t reg = ggml_backend_reg_by_name("CUDA");
-    if (reg == nullptr) {
-        reg = ggml_backend_reg_by_name("ROCm");
-    }
-    if (reg == nullptr) {
-        return;
-    }
     using setter_t = void (*)(bool);
-    auto setter = (setter_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_set_graph_variant_keys");
-    if (setter != nullptr) {
-        setter(true);
+    for (const char * name : { "CUDA", "ROCm" }) {
+        ggml_backend_reg_t reg = ggml_backend_reg_by_name(name);
+        if (reg == nullptr) {
+            continue;
+        }
+        auto setter = (setter_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_set_graph_variant_keys");
+        if (setter != nullptr) {
+            setter(true);
+        }
     }
 }
 
