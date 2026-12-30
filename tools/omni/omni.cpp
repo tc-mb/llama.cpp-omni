@@ -7781,10 +7781,13 @@ void llm_thread_func(omni_context* ctx_omni, common_params* params){
                         eval_string(ctx_omni, params, "<|audio_end|>", params->n_batch, &ctx_omni->n_past, false);
                     }
                 }
-                else if (!embeds->user_text.empty()) {
-                    if (ctx_omni->duplex_mode) {
+                if (!embeds->user_text.empty()) {
+                    if (ctx_omni->duplex_mode && embeds->audio_embed.empty() && embeds->vision_embed.empty()) {
+                        // text-only unit: wrap in <unit> so the model sees a standalone turn
                         eval_string(ctx_omni, params, "<unit>", params->n_batch, &ctx_omni->n_past, false);
                     }
+                    // Audio/vision (if any) were already prefilled above in this unit;
+                    // append the text so it is no longer silently dropped.
                     eval_string(ctx_omni, params, embeds->user_text.c_str(), params->n_batch, &ctx_omni->n_past, false);
                 }
                 
