@@ -374,8 +374,20 @@ int main(int argc, char ** argv) {
         if (data.contains("voice_clone_prompt")) octx->omni_voice_clone_prompt = data["voice_clone_prompt"];
         if (data.contains("assistant_prompt")) octx->omni_assistant_prompt = data["assistant_prompt"];
 
+        // System-prompt prefill (index = 0): initializes the prompt and, in
+        // duplex mode, starts the duplex encoder/LLM pipeline. Clients then
+        // feed units with cnt starting at 1. Without it the legacy async path
+        // queues prefills with no consumer and the second decode hangs.
         {
             std::lock_guard<std::mutex> lock(state.octx_mutex);
+            if (!stream_prefill(octx, voice_audio, /*img*/"", /*index*/0)) {
+                omni_free(octx);
+                res_error(res, format_error_response("stream_prefill(index=0) failed"));
+                return;
+            }
+            if (octx->llm_thread_info) {
+                octx->llm_thread_info->start = std::chrono::steady_clock::now();
+            }
             state.octx = octx;
         }
 
