@@ -97,11 +97,14 @@ int main() {
     // token2wav-example：主要关注初始化和两种送入输出方式即可
     // 目前是使用读取prompt_cache.gguf的方式初始化然后以call的方式来流式输出pcm并转换为wav
 
-    // 默认路径，根据5个gguf和两个输出位置改动；可用环境变量覆盖，便于做纯 T2W profile。
-    //   OMNI_T2W_MODEL_DIR  : token2wav-gguf 目录（内含 encoder/flow_*/hifigan2/prompt_cache）
-    //   OMNI_T2W_DEVICE     : "cpu" / "gpu" / "gpu:<idx>"（token2mel 设备）
-    //   OMNI_T2W_OUT_WAV    : 合并输出 WAV 路径
-    //   OMNI_T2W_OUT_CHUNK_DIR : 每个 callback chunk 的输出目录（空串 = 不落盘）
+    // 默认路径，根据5个gguf和两个输出位置改动；可用环境变量覆盖，便于做纯 T2W profile 或导出自定义音色缓存。
+    //   OMNI_T2W_MODEL_DIR         : token2wav-gguf 目录（内含 encoder/flow_*/hifigan2/prompt_cache）
+    //   OMNI_T2W_PROMPT_BUNDLE_DIR : 可选，自定义参考音 prompt bundle 目录（含 spk_f32.bin / prompt_tokens_i32.bin / prompt_mel_btc_f32.bin）
+    //                                配合 T2W_EXPORT_CACHE_DIR 可直接导出匹配当前 DiT 步数的 prompt_cache.gguf
+    //   OMNI_T2W_EXPORT_ONLY       : 设为 1 时仅初始化（并导出 prompt_cache.gguf）后直接退出，不执行示例合成
+    //   OMNI_T2W_DEVICE            : "cpu" / "gpu" / "gpu:<idx>"（token2mel 设备）
+    //   OMNI_T2W_OUT_WAV           : 合并输出 WAV 路径
+    //   OMNI_T2W_OUT_CHUNK_DIR     : 每个 callback chunk 的输出目录（空串 = 不落盘）
     auto env_or = [](const char * name, const std::string & def) {
         const char * v = std::getenv(name);
         return (v && *v) ? std::string(v) : def;
@@ -120,6 +123,9 @@ int main() {
     std::string flow_extra_gguf    = model_dir + "/flow_extra.gguf";
     std::string vocoder_gguf       = model_dir + (config.version == omni::flow::T2WVersion::O5 ? "/causal_hift.gguf" : "/hifigan2.gguf");
     std::string prompt_cache_gguf  = model_dir + "/prompt_cache.gguf";
+    std::string prompt_bundle_dir  = env_or("OMNI_T2W_PROMPT_BUNDLE_DIR", "");
+    std::string export_cache_dir   = env_or("T2W_EXPORT_CACHE_DIR", "");
+    const bool  export_only        = env_or("OMNI_T2W_EXPORT_ONLY", "0") == "1";
 
     std::string out_wav            = env_or("OMNI_T2W_OUT_WAV", "/tmp/token2wav_example_stream.wav");
     std::string out_chunk_wav_dir  = env_or("OMNI_T2W_OUT_CHUNK_DIR", "/tmp/token2wav_example_chunks");
@@ -154,7 +160,31 @@ int main() {
         }
     }
 
-    if (!file_exists(prompt_cache_gguf)) {
+    std::string export_out_path;
+    if (export_only) {
+        if (prompt_bundle_dir.empty()) {
+            std::fprintf(stderr, "OMNI_T2W_EXPORT_ONLY=1 requires OMNI_T2W_PROMPT_BUNDLE_DIR to be set\n");
+            return 2;
+        }
+        if (export_cache_dir.empty()) {
+            std::fprintf(stderr, "OMNI_T2W_EXPORT_ONLY=1 requires T2W_EXPORT_CACHE_DIR to be set\n");
+            return 2;
+        }
+        if (!ensure_dir(export_cache_dir)) {
+            std::fprintf(stderr, "failed to create T2W_EXPORT_CACHE_DIR: %s\n", export_cache_dir.c_str());
+            return 2;
+        }
+        export_out_path = export_cache_dir + "/prompt_cache.gguf";
+        if (file_exists(export_out_path)) {
+            std::fprintf(stderr,
+                         "prompt_cache.gguf already exists in T2W_EXPORT_CACHE_DIR: %s "
+                         "(remove it or use an empty directory so stale cache is not kept)\n",
+                         export_out_path.c_str());
+            return 2;
+        }
+    }
+
+    if (prompt_bundle_dir.empty() && !file_exists(prompt_cache_gguf)) {
         std::fprintf(stderr, "prompt_cache.gguf not found: %s\n", prompt_cache_gguf.c_str());
         return 2;
     }
@@ -179,14 +209,34 @@ int main() {
     omni::flow::Token2WavSession sess;
     // 初始化：加载 encoder/flow/vocoder 模型，导入 prompt_cache用于初始化
     const auto t_init0 = clock::now();
-    // CoreML backend: pass the path to init_from_prompt_cache_gguf. Leave empty for GPU-only.
+    // CoreML backend: pass the path to init_from_prompt_cache_gguf / init_from_prompt_bundle. Leave empty for GPU-only.
     std::string coreml_model;
-    if (!sess.init_from_prompt_cache_gguf(encoder_gguf, flow_matching_gguf, flow_extra_gguf, prompt_cache_gguf,
-                                          vocoder_gguf, device_token2mel, device_vocoder, config, coreml_model)) {
-        std::fprintf(stderr, "init_from_prompt_cache_gguf failed\n");
+    const bool  init_ok = prompt_bundle_dir.empty()
+                              ? sess.init_from_prompt_cache_gguf(encoder_gguf, flow_matching_gguf, flow_extra_gguf,
+                                                                 prompt_cache_gguf, vocoder_gguf, device_token2mel,
+                                                                 device_vocoder, config, coreml_model)
+                              : sess.init_from_prompt_bundle(encoder_gguf, flow_matching_gguf, flow_extra_gguf,
+                                                             prompt_bundle_dir, vocoder_gguf, device_token2mel,
+                                                             device_vocoder, config, coreml_model);
+    if (!init_ok) {
+        std::fprintf(stderr, "%s failed\n",
+                     prompt_bundle_dir.empty() ? "init_from_prompt_cache_gguf" : "init_from_prompt_bundle");
         return 3;
     }
     const auto t_init1 = clock::now();
+
+    if (export_only) {
+        std::error_code ec;
+        const auto      out_sz = std::filesystem::file_size(std::filesystem::path(export_out_path), ec);
+        if (ec || out_sz == 0) {
+            std::fprintf(stderr, "export failed: expected non-empty %s\n", export_out_path.c_str());
+            return 3;
+        }
+        const double init_ms = std::chrono::duration<double, std::milli>(t_init1 - t_init0).count();
+        std::fprintf(stderr, "exported %s (%llu bytes) in %.1f ms (OMNI_T2W_EXPORT_ONLY=1, exiting)\n",
+                     export_out_path.c_str(), (unsigned long long) out_sz, init_ms);
+        return 0;
+    }
 
     constexpr int32_t step_valid  = 25;
     constexpr int32_t chunk_total = 28;
