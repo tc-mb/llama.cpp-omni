@@ -178,6 +178,9 @@ OMNI_T2W_OUT_WAV=/tmp/t2w.wav \
 | --- | --- |
 | `OMNI_T2W_VERSION` | `o45` 或 `o5`，默认 `o45` |
 | `OMNI_T2W_MODEL_DIR` | 模型和 prompt cache 目录 |
+| `OMNI_T2W_PROMPT_BUNDLE_DIR` | 可选，自定义参考音 prompt bundle 目录（走 `init_from_prompt_bundle()`，用于更换音色） |
+| `T2W_EXPORT_CACHE_DIR` | 可选，配合 `OMNI_T2W_PROMPT_BUNDLE_DIR` 将计算好的初始 cache 导出为 `prompt_cache.gguf` |
+| `OMNI_T2W_EXPORT_ONLY=1` | 仅初始化并导出 `prompt_cache.gguf` 后直接退出，不运行示例合成 |
 | `OMNI_T2W_DEVICE` / `OMNI_VOC_DEVICE` | Token2Mel / 声码器设备，如 `cpu`、`gpu:0` |
 | `OMNI_T2W_N_TIMESTEPS` | 覆盖部署默认步数 |
 | `OMNI_T2W_OUT_WAV` | 合并 WAV 路径 |
@@ -214,3 +217,33 @@ ctest --test-dir build-cuda -R '^(t2w-o5-|t2w-config-|t2w-cuda-graph-control)' \
 ```
 
 精度测试使用固定输入和噪声，覆盖 flow/cache、声码器、短尾、snapshot、单工/HF 双工及打断恢复。CPU GELU 沿用 O45 的 FP16 查表实现。
+
+## 更换 C++ TTS 音色（纯 GGUF 用户，无需 PyTorch 大权重）
+
+`llama-omni-cli` / `llama-omni-server` 默认加载 `token2wav-gguf/prompt_cache.gguf` 中的预计算音色缓存。若仅下载了 GGUF 权重、希望将后端 C++ TTS 更换为自定义参考音色（3–10 秒干净干声 WAV），可按以下两步直接生成匹配当前 DiT 步数（如 O5 的 5 步或 10 步）的新 `prompt_cache.gguf`，无需下载完整 PyTorch Token2Wav 权重：
+
+1. **提取 prompt bundle**（仅依赖 `campplus.onnx` 与 `speech_tokenizer_v2.onnx`）：
+
+```bash
+python3 tools/omni/convert/extract_prompt_bundle.py \
+    --wav /path/to/my_voice.wav \
+    --campplus /path/to/campplus.onnx \
+    --speech-tokenizer-v2 /path/to/speech_tokenizer_v2.onnx \
+    --output-dir /tmp/my_voice_bundle
+```
+
+2. **调用 `token2wav-example` 烘培并导出 `prompt_cache.gguf`**：
+
+```bash
+OMNI_T2W_VERSION=o5 \
+OMNI_T2W_MODEL_DIR=/path/to/MiniCPM-o-5_5-gguf/token2wav-gguf \
+OMNI_T2W_PROMPT_BUNDLE_DIR=/tmp/my_voice_bundle \
+T2W_EXPORT_CACHE_DIR=/tmp/my_voice_cache \
+OMNI_T2W_EXPORT_ONLY=1 \
+OMNI_T2W_DEVICE=gpu:0 \
+./build/bin/token2wav-example
+```
+
+> 若服务端运行 5-step DiT（如 Apple Silicon / 移动端或开启 `OMNI_O5_REQUIRE_PROMPT_CACHE=1`），导出时加上 `OMNI_T2W_N_TIMESTEPS=5` 即可生成严格匹配的 5-step `prompt_cache.gguf`。
+
+3. **替换并启用**：将导出的 `/tmp/my_voice_cache/prompt_cache.gguf` 替换（或通过软链接镜像目录指向）`token2wav-gguf/prompt_cache.gguf`，同时在启动参数中传入相同的 `--ref-audio` / `voice_audio` 即可实现端到端音色克隆。
