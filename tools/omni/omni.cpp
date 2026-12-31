@@ -7729,16 +7729,27 @@ void llm_thread_func(omni_context* ctx_omni, common_params* params){
                     
                     if (has_slices) {
                         for (int i = 1; i < n_chunks; i++) {
+                            // O5 grids can give slices a different token count than the overview
+                            // (e.g. 960x540 -> 66,64,64). Derive the count from each chunk's own
+                            // buffer; reusing chunk 0's count reads past smaller slice buffers.
+                            const int slice_tokens = (int)embeds->vision_embed[i].size() / hidden_size;
                             eval_string(ctx_omni, params, "<slice>", params->n_batch, &ctx_omni->n_past, false);
-                            prefill_with_emb(ctx_omni, params, embeds->vision_embed[i].data(), tokens_per_chunk,
+                            prefill_with_emb(ctx_omni, params, embeds->vision_embed[i].data(), slice_tokens,
                                             params->n_batch, &ctx_omni->n_past);
                             eval_string(ctx_omni, params, "</slice>", params->n_batch, &ctx_omni->n_past, false);
                         }
                         eval_string(ctx_omni, params, "\n", params->n_batch, &ctx_omni->n_past, false);
                     }
                     
-                    print_with_timestamp("Omni mode: %d vision chunks (%d tokens each), %d audio tokens, has_slices=%d\n", 
-                                        n_chunks, tokens_per_chunk, n_audio_tokens, has_slices);
+                    {
+                        std::string chunk_toks;
+                        for (int i = 0; i < n_chunks; i++) {
+                            if (i > 0) chunk_toks += ",";
+                            chunk_toks += std::to_string((int)embeds->vision_embed[i].size() / hidden_size);
+                        }
+                        print_with_timestamp("Omni mode: %d vision chunks (%s tokens), %d audio tokens, has_slices=%d\n",
+                                            n_chunks, chunk_toks.c_str(), n_audio_tokens, has_slices);
+                    }
                     
                     if (has_audio) {
                         if (!ctx_omni->duplex_mode) {
