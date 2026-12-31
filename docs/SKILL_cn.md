@@ -70,11 +70,13 @@ cmake --build build          # 产物: build/bin/llama-omni-server, libomni.dyli
 
 ```bash
 ./build/bin/llama-omni-server -m <work>/models/MiniCPM-o-5_5-Q4_K_M.gguf \
-  --moe-slot-bank 256 --moe-decode-window 48 -ngl 99 -c 16384 -b 2048 -ub 512 \
+  -ngl 99 -c 16384 -b 2048 -ub 512 \
   -t 4 --seed 123 --host 127.0.0.1 --port 19095
 ```
 
-关键环境变量(实测调优,缺一会影响流畅度):
+如需使用 LES，请改用 `LCO-MiniCPM-o-5_5-Q4_K_M.gguf` 并添加 `--moe-slot-bank 256 --moe-decode-window 48`。上面的普通 Q4 文件不含 LES 所需的 `les.moe.layout` 元数据。
+
+推荐的环境变量（其中 `LLAMA_MOE_*` 仅用于 LES）：
 
 | 变量 | 值 | 作用 |
 |---|---|---|
