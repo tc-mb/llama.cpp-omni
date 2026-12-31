@@ -1358,8 +1358,8 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
         gguf_set_val_u32(ctx_outs[0].get(), "les.moe.version", 1);
         gguf_set_val_str(ctx_outs[0].get(), "les.moe.pipeline", "LES1.0");
         {
-            static const char * requires[] = { "moe.expert_major_packed_v1" };
-            gguf_set_arr_str(ctx_outs[0].get(), "les.moe.requires", requires, 1);
+            static const char * les_requires[] = { "moe.expert_major_packed_v1" };
+            gguf_set_arr_str(ctx_outs[0].get(), "les.moe.requires", les_requires, 1);
         }
         gguf_set_val_str(ctx_outs[0].get(), "les.moe.layout", layout.c_str());
 
