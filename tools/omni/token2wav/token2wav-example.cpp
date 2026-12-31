@@ -124,6 +124,7 @@ int main() {
     std::string vocoder_gguf       = model_dir + (config.version == omni::flow::T2WVersion::O5 ? "/causal_hift.gguf" : "/hifigan2.gguf");
     std::string prompt_cache_gguf  = model_dir + "/prompt_cache.gguf";
     std::string prompt_bundle_dir  = env_or("OMNI_T2W_PROMPT_BUNDLE_DIR", "");
+    std::string export_cache_dir   = env_or("T2W_EXPORT_CACHE_DIR", "");
     const bool  export_only        = env_or("OMNI_T2W_EXPORT_ONLY", "0") == "1";
 
     std::string out_wav            = env_or("OMNI_T2W_OUT_WAV", "/tmp/token2wav_example_stream.wav");
@@ -155,6 +156,30 @@ int main() {
         }
         if (!out_chunk_wav_dir.empty() && !ensure_dir(out_chunk_wav_dir)) {
             std::fprintf(stderr, "failed to create out_chunk_wav_dir: %s\n", out_chunk_wav_dir.c_str());
+            return 2;
+        }
+    }
+
+    std::string export_out_path;
+    if (export_only) {
+        if (prompt_bundle_dir.empty()) {
+            std::fprintf(stderr, "OMNI_T2W_EXPORT_ONLY=1 requires OMNI_T2W_PROMPT_BUNDLE_DIR to be set\n");
+            return 2;
+        }
+        if (export_cache_dir.empty()) {
+            std::fprintf(stderr, "OMNI_T2W_EXPORT_ONLY=1 requires T2W_EXPORT_CACHE_DIR to be set\n");
+            return 2;
+        }
+        if (!ensure_dir(export_cache_dir)) {
+            std::fprintf(stderr, "failed to create T2W_EXPORT_CACHE_DIR: %s\n", export_cache_dir.c_str());
+            return 2;
+        }
+        export_out_path = export_cache_dir + "/prompt_cache.gguf";
+        if (file_exists(export_out_path)) {
+            std::fprintf(stderr,
+                         "prompt_cache.gguf already exists in T2W_EXPORT_CACHE_DIR: %s "
+                         "(remove it or use an empty directory so stale cache is not kept)\n",
+                         export_out_path.c_str());
             return 2;
         }
     }
@@ -201,8 +226,15 @@ int main() {
     const auto t_init1 = clock::now();
 
     if (export_only) {
+        std::error_code ec;
+        const auto      out_sz = std::filesystem::file_size(std::filesystem::path(export_out_path), ec);
+        if (ec || out_sz == 0) {
+            std::fprintf(stderr, "export failed: expected non-empty %s\n", export_out_path.c_str());
+            return 3;
+        }
         const double init_ms = std::chrono::duration<double, std::milli>(t_init1 - t_init0).count();
-        std::fprintf(stderr, "prompt bundle initialized in %.1f ms (OMNI_T2W_EXPORT_ONLY=1, exiting)\n", init_ms);
+        std::fprintf(stderr, "exported %s (%llu bytes) in %.1f ms (OMNI_T2W_EXPORT_ONLY=1, exiting)\n",
+                     export_out_path.c_str(), (unsigned long long) out_sz, init_ms);
         return 0;
     }
 

@@ -222,17 +222,17 @@ ctest --test-dir build-cuda -R '^(t2w-o5-|t2w-config-|t2w-cuda-graph-control)' \
 
 `llama-omni-cli` / `llama-omni-server` 默认加载 `token2wav-gguf/prompt_cache.gguf` 中的预计算音色缓存。若仅下载了 GGUF 权重、希望将后端 C++ TTS 更换为自定义参考音色（3–10 秒干净干声 WAV），可按以下两步直接生成匹配当前 DiT 步数（如 O5 的 5 步或 10 步）的新 `prompt_cache.gguf`，无需下载完整 PyTorch Token2Wav 权重：
 
-1. **提取 prompt bundle**（仅依赖 `campplus.onnx` 与 `speech_tokenizer_v2.onnx`）：
+1. **提取 prompt bundle**（仅依赖 `campplus.onnx` 与 `speech_tokenizer_v2_25hz.onnx`，两者均可从 HuggingFace / ModelScope 的 `FunAudioLLM/CosyVoice2-0.5B` 仓库获取；Python 依赖：`pip install numpy onnxruntime torch torchaudio`）：
 
 ```bash
 python3 tools/omni/convert/extract_prompt_bundle.py \
     --wav /path/to/my_voice.wav \
     --campplus /path/to/campplus.onnx \
-    --speech-tokenizer-v2 /path/to/speech_tokenizer_v2.onnx \
+    --speech-tokenizer-v2 /path/to/speech_tokenizer_v2_25hz.onnx \
     --output-dir /tmp/my_voice_bundle
 ```
 
-2. **调用 `token2wav-example` 烘培并导出 `prompt_cache.gguf`**：
+2. **调用 `token2wav-example` 烘培并导出 `prompt_cache.gguf`**（`T2W_EXPORT_CACHE_DIR` 需指向空目录或不含旧 `prompt_cache.gguf` 的目录，否则导出前会直接报错以防误留旧缓存）：
 
 ```bash
 OMNI_T2W_VERSION=o5 \
