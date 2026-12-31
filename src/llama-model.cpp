@@ -10,6 +10,7 @@
 #include "llama-moe-experts.h"
 #include "llama-cparams.h"
 #include "llama-model-loader.h"
+#include "les2/les2.h"
 
 #include "llama-kv-cache.h"
 #include "llama-kv-cache-iswa.h"
@@ -1279,6 +1280,46 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
 
     // per-arch hparams
     load_arch_hparams(ml);
+
+    // LES 2.0 decode profile (series -> model -> preset). The preset tables are
+    // compiled into the engine; see src/les2/les2.h and docs/les/les2-config.md.
+    {
+        auto gguf_string = [&](const char * key) -> std::string {
+            const int id = gguf_find_key(ml.metadata, key);
+            if (id < 0 || gguf_get_kv_type(ml.metadata, id) != GGUF_TYPE_STRING) {
+                return {};
+            }
+            return gguf_get_val_str(ml.metadata, id);
+        };
+        const std::string basename     = gguf_string("general.basename");
+        const std::string gguf_profile = gguf_string("les2.profile");
+
+        bool legacy_tables = false;
+        for (uint32_t il = 0; il < hparams.n_layer && il < LLAMA_MAX_LAYERS; ++il) {
+            if (hparams.moe_expert_prun[il] > 0 || hparams.moe_expert_prun_prefill[il] > 0) {
+                legacy_tables = true;
+                break;
+            }
+        }
+
+        const char * env_selector = std::getenv("LLAMA_LES2_PROFILE");
+        const char * override_selector =
+            params.les2_profile && params.les2_profile[0] != '\0' ? params.les2_profile : env_selector;
+
+        llama_les2_model_info info = {};
+        info.name                 = name.c_str();
+        info.basename             = basename.c_str();
+        info.arch                 = ml.get_arch();
+        info.n_layer              = hparams.n_layer;
+        info.n_transformer_layers = hparams.n_layer > hparams.nextn_predict_layers
+                ? hparams.n_layer - hparams.nextn_predict_layers
+                : hparams.n_layer;
+        info.n_embd               = hparams.n_embd;
+        info.n_expert             = hparams.n_expert;
+        info.n_expert_used        = hparams.n_expert_used;
+
+        llama_les2_configure(info, override_selector, gguf_profile.c_str(), legacy_tables, hparams);
+    }
 
     // Routed experts declared by the model file itself.
     //
@@ -2765,6 +2806,7 @@ llama_model_params llama_model_default_params() {
         /*.moe_decode_window           =*/ 0,
         /*.moe_prefill_resident        =*/ 0,
         /*.moe_expert_predictor        =*/ false,
+        /*.les2_profile                =*/ nullptr,
         /*.vocab_only                  =*/ false,
         /*.use_mmap                    =*/ true,
         /*.use_direct_io               =*/ false,

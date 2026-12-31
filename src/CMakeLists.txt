@@ -25,6 +25,8 @@ add_library(llama
             llama-kv-cache.cpp
             llama-kv-cache-iswa.cpp
             llama-kv-cache-dsa.cpp
+            les2/les2.cpp
+            les2/minicpm-o.cpp
             llama-memory.cpp
             llama-memory-hybrid.cpp
             llama-memory-hybrid-idx.cpp

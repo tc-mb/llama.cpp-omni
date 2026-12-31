@@ -65,6 +65,14 @@ struct llama_hparams {
     // tables are independent: a layer can keep 4 experts while prefilling and 2 while
     // decoding, or the other way round.
     std::array<int32_t, LLAMA_MAX_LAYERS> moe_expert_prun_prefill = {};
+    // LES 2.0 decode-time profile resolved from the engine registry / GGUF /
+    // explicit selector (see src/les2/les2.h). These are the profile defaults;
+    // LLAMA_LES2_* environment variables still override them per run.
+    bool les2_stale      = false;
+    bool les2_filter     = false;
+    bool les2_interleave = false;
+    std::array<uint8_t, LLAMA_MAX_LAYERS> les2_stale_except = {};
+    std::array<int16_t, LLAMA_MAX_LAYERS> les2_fold_g      = {}; // group width at the first layer, 0 = none
     uint32_t n_rel_attn_bkts = 0;
 
     // different head size for full_attention and SWA layers

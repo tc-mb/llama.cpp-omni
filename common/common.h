@@ -500,6 +500,7 @@ struct common_params {
     std::vector<llama_model_kv_override> kv_overrides;
     std::vector<llama_model_tensor_buft_override> tensor_buft_overrides;
 
+    std::string les2_profile;
     int32_t moe_slot_bank = 0;
     int32_t moe_decode_window = 0;
     int32_t moe_prefill_resident = 0;

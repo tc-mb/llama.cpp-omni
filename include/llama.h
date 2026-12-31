@@ -345,6 +345,10 @@ extern "C" {
         // must carry the predictor. Only affects prefetch, never the output.
         bool moe_expert_predictor;
 
+        // LES 2.0 profile selector: NULL uses the engine registry default / GGUF metadata.
+        // Accepted forms: "off", "<preset>", "<series>/<model>", "<series>/<model>/<preset>".
+        const char * les2_profile;
+
         // Keep the booleans together to avoid misalignment during copy-by-value.
         bool vocab_only;      // only load the vocabulary, no weights
         bool use_mmap;        // use mmap if possible
