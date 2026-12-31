@@ -359,6 +359,10 @@ if (LLAMA_BUILD_TESTS AND GGML_CUDA AND GGML_CUDA_GRAPHS)
     add_test(NAME t2w-cuda-graph-control COMMAND test-t2w-o5 --cuda-graph-control CUDA0)
     set_tests_properties(t2w-cuda-graph-control PROPERTIES SKIP_RETURN_CODE 77 LABELS "main;t2w")
 endif()
+if (LLAMA_BUILD_TESTS AND GGML_HIP AND GGML_HIP_GRAPHS)
+    add_test(NAME t2w-rocm-graph-control COMMAND test-t2w-o5 --cuda-graph-control ROCm0)
+    set_tests_properties(t2w-rocm-graph-control PROPERTIES SKIP_RETURN_CODE 77 LABELS "main;t2w")
+endif()
 
 set(OMNI_O5_TEST_DATA "" CACHE PATH "Directory containing generated O5 T2W fixtures and models")
 if (LLAMA_BUILD_TESTS AND OMNI_O5_TEST_DATA)
@@ -368,7 +372,7 @@ if (LLAMA_BUILD_TESTS AND OMNI_O5_TEST_DATA)
         ${OMNI_O5_TEST_DATA}/models/causal_hift.gguf ${OMNI_O5_TEST_DATA}/vocoder-fixture.gguf cpu 0)
     add_test(NAME t2w-o5-flow-cpu COMMAND test-t2w-o5 --flow
         ${OMNI_O5_TEST_DATA}/models ${OMNI_O5_TEST_DATA}/flow-fixture.gguf ${OMNI_O5_TEST_DATA}/prompt_cache.gguf cpu 0)
-    if (GGML_CUDA)
+    if (GGML_CUDA OR GGML_HIP)
         add_test(NAME t2w-config-cuda COMMAND test-t2w-o5 --config
             ${OMNI_O5_TEST_DATA}/models ${OMNI_O5_TEST_DATA}/flow-fixture.gguf ${OMNI_O5_TEST_DATA}/prompt_cache.gguf gpu:0)
         add_test(NAME t2w-o5-phase-long-cuda COMMAND test-t2w-o5 --phase-long

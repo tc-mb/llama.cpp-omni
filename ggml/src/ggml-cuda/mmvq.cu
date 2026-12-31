@@ -378,20 +378,23 @@ static constexpr __host__ __device__ int calc_nwarps(ggml_type type, int ncols_d
         }
     }
     if (table_id == MMVQ_PARAMETERS_RDNA4) {
-        // nwarps=8 benefits types with simple vec_dot on RDNA4 (ncols_dst=1).
+        // nwarps=8 benefits most types with simple vec_dot on RDNA4 (ncols_dst=1).
+        // Q4_K and Q6_K peak at nwarps=3 (96 threads) on RDNA4 wave32 by avoiding
+        // idle warps and extra reduction overhead.
         // Types with complex vec_dot (Q3_K, IQ2_*, IQ3_*) regress due to register
         // pressure and lookup table contention at higher thread counts.
         if (ncols_dst == 1) {
             switch (type) {
+                case GGML_TYPE_Q4_K:
+                case GGML_TYPE_Q6_K:
+                    return 3;
                 case GGML_TYPE_Q4_0:
                 case GGML_TYPE_Q4_1:
                 case GGML_TYPE_Q5_0:
                 case GGML_TYPE_Q5_1:
                 case GGML_TYPE_Q8_0:
                 case GGML_TYPE_Q2_K:
-                case GGML_TYPE_Q4_K:
                 case GGML_TYPE_Q5_K:
-                case GGML_TYPE_Q6_K:
                 case GGML_TYPE_IQ4_NL:
                 case GGML_TYPE_IQ4_XS:
                     return 8;
@@ -497,6 +500,7 @@ static __global__ void mul_mat_vec_q(
     const     int row0 = rows_per_cuda_block*blockIdx.x;
     const     int blocks_per_row_x = ncols_x / qk;
     constexpr int blocks_per_iter = vdr * nwarps*warp_size / qi;
+    static_assert((vdr * nwarps * warp_size) % qi == 0, "vdr*nwarps*warp_size must be divisible by qi");
 
     const uint32_t channel_dst = blockIdx.y;
 
