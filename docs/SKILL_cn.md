@@ -88,6 +88,7 @@ cmake --build build          # 产物: build/bin/llama-omni-server, libomni.dyli
 | `OMNI_O5_EAGER_PCM` | 1 | 整秒 PCM 提前发送 |
 | `OMNI_O5_AUDIO_GRACE_MS` | 120 | 音频宽限期 |
 | `OMNI_O5_REQUIRE_PROMPT_CACHE` | 1 | 强制使用 5-step 音色缓存 |
+| `OMNI_VOC_DEVICE` | `gpu:0` | 强制 O5 Causal HiFT 声码器跑在 Metal GPU(`MTL0`);非 CUDA 构建的共享预加载默认会回落到 CPU(导致 `t2w_ms` 慢 5–7 倍并每帧打满 120ms `grace_ms` 等待) |
 
 服务起来后**必须显式发一次 omni_init**,否则引擎不会创建推理上下文(模型加载约 1-2 分钟,返回 `"success": true`):
 
@@ -97,6 +98,24 @@ curl -fsS --max-time 300 -H 'Content-Type: application/json' \
   http://127.0.0.1:19095/v1/stream/omni_init
 # 成功标志: 日志出现 "=== omni_init success"
 ```
+
+### macOS 进程优先级与抗抖动优化
+
+- **避免 zsh 后台降权(`BG_NICE` → `NI=+5`)**:macOS 默认 `zsh` 下直接用 `&`(包括 `nohup ... &`)启动 `llama-omni-server`、`gateway.py`、`worker.py`,会自动把进程优先级降到 `NI=+5`,在后台任务争抢 CPU/GPU 时容易引发间歇性延迟抖动。启动前应先执行 `setopt NO_BG_NICE`,或通过独立会话启动(如 Python `subprocess.Popen(..., start_new_session=True, close_fds=True)`),或由 `launchd` 管理引擎,保持所有进程在 `NI=0, PRI=31`。有 `sudo` 权限时还可对引擎执行 `sudo renice -n -5 <engine_pid>` 进一步提权。
+- **`launchd` 交互级调度**:用 LaunchAgent plist 管理 `llama-omni-server` 时,加入以下配置避免 macOS 将常驻服务当作低优先级后台任务降速或限制 GGUF 专家 I/O:
+
+  ```xml
+  <key>ProcessType</key><string>Interactive</string>
+  <key>LowPriorityIO</key><false/>
+  <key>LowPriorityBackgroundIO</key><false/>
+  ```
+
+- **隔离 Spotlight 实时索引**:执行 `touch <work>/.metadata_never_index`,并建议将 `<work>` 加入 **系统设置 → Spotlight → 搜索隐私**,避免 `mds_stores` 在全双工通话期间扫描 GGUF 权重、日志和临时音视频帧。
+- **校验调度优先级**:确认 `NI <= 0` 且 `PRI >= 31`(而非 `NI=5`):
+
+  ```bash
+  ps -o pid,ni,pri,comm -p <engine_pid> <gateway_pid> <worker_pid>
+  ```
 
 ## 5. 启动网关/worker(8066/8067 + 22465)
 
@@ -117,6 +136,8 @@ cpp/.venv/bin/python cpp/worker.py \
   --backend-server-url http://127.0.0.1:19095 \
   --gateway-url http://127.0.0.1:8067 &
 ```
+
+> **提示(macOS zsh):** 使用 `&` 后台启动前先执行 `setopt NO_BG_NICE`(或通过 Python `subprocess.Popen(..., start_new_session=True, close_fds=True)` 独立会话启动),避免 `gateway.py` 和 `worker.py` 被降权到 `NI=+5`。
 
 说明:
 
@@ -160,7 +181,8 @@ curl -s http://127.0.0.1:9529/              # 页面可打开
 |---|---|
 | `incompatible prompt cache for 5 DiT steps` | 用了 10-step 缓存;换 5-step 版(见第 2 节) |
 | 前端报"当前只支持 MiniCPM-o-5.5" | `cpp/worker.py` 未传 `--gateway-url` 或自定义注册的 `model_id` 不是 `MiniCPM-o-5.5`;检查第 5 节注册(默认 `MiniCPM-o-5.5`) |
-| 语音卡顿 | ①会话是否走了 FC(引擎日志 `fc=1`→用 `--disable-fc` 前端)②引擎环境变量缺项(第 4 节)③prompt cache 是否 5-step |
+| 语音卡顿 | ①会话是否走了 FC(引擎日志 `fc=1`→用 `--disable-fc` 前端)②引擎环境变量缺项(第 4 节),尤其是 macOS 漏设 `OMNI_VOC_DEVICE=gpu:0`(检查引擎日志是否出现 `causal HiFT on cpu` 或 `t2w_ms` > 400ms)③prompt cache 是否 5-step |
+| macOS 上偶发延迟尖峰 / 轻微卡顿 | 用 `ps -o pid,ni,pri,comm -p <pids>` 检查是否被 zsh `BG_NICE` 降权到 `NI=+5`(改用 `setopt NO_BG_NICE`、独立会话启动或 `launchd` `ProcessType=Interactive`),并确认 `<work>` 已加 `.metadata_never_index` 及 Spotlight 搜索隐私排除(见第 4 节) |
 | 新会话一直排队 | worker 被占用:`curl :22465/health` 看 `duplex_active`;让占用方关页,或重启网关栈 |
 | `ps eww` 看不到引擎环境变量 | macOS 会截断显示;以启动脚本/plist 为准 |
 | 内存不够起第二个引擎 | 32GB 只能跑一个引擎实例 |
