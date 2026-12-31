@@ -251,7 +251,7 @@ For a 32 GB Mac with LES expert streaming:
 
 ```bash
 ./build/bin/llama-omni-server \
-  -m /path/to/MiniCPM-o-5_5-gguf/MiniCPM-o-5_5-Q4_K_M.gguf \
+  -m /path/to/MiniCPM-o-5_5-gguf/LCO-MiniCPM-o-5_5-Q4_K_M.gguf \
   --moe-slot-bank 256 --moe-decode-window 48 \
   -ngl 99 -c 16384 -b 2048 -ub 512 \
   --host 127.0.0.1 --port 19095

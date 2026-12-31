@@ -70,11 +70,13 @@ cmake --build build          # artifacts: build/bin/llama-omni-server, libomni.d
 
 ```bash
 ./build/bin/llama-omni-server -m <work>/models/MiniCPM-o-5_5-Q4_K_M.gguf \
-  --moe-slot-bank 256 --moe-decode-window 48 -ngl 99 -c 16384 -b 2048 -ub 512 \
+  -ngl 99 -c 16384 -b 2048 -ub 512 \
   -t 4 --seed 123 --host 127.0.0.1 --port 19095
 ```
 
-Key environment variables (measured tuning; missing any of them hurts fluency):
+For LES, use `LCO-MiniCPM-o-5_5-Q4_K_M.gguf` and add `--moe-slot-bank 256 --moe-decode-window 48`. The plain Q4 file above lacks the required `les.moe.layout` metadata.
+
+Recommended environment variables (the `LLAMA_MOE_*` settings apply to LES):
 
 | Variable | Value | Purpose |
 |---|---|---|
