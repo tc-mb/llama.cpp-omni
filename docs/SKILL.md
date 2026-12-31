@@ -88,6 +88,7 @@ Key environment variables (measured tuning; missing any of them hurts fluency):
 | `OMNI_O5_EAGER_PCM` | 1 | Send full-second PCM early |
 | `OMNI_O5_AUDIO_GRACE_MS` | 120 | Audio grace period |
 | `OMNI_O5_REQUIRE_PROMPT_CACHE` | 1 | Require the 5-step voice cache |
+| `OMNI_VOC_DEVICE` | `gpu:0` | Keep O5 Causal HiFT vocoder on Metal GPU (`MTL0`); non-CUDA shared preload otherwise defaults it to CPU (5–7× slower `t2w_ms`, triggering 120ms `grace_ms` stalls) |
 
 Once the server is up you **must POST omni_init once** — the engine does not create its inference context otherwise (model loading takes 1-2 minutes; the call returns `"success": true`):
 
@@ -97,6 +98,24 @@ curl -fsS --max-time 300 -H 'Content-Type: application/json' \
   http://127.0.0.1:19095/v1/stream/omni_init
 # success marker: "=== omni_init success" in the log
 ```
+
+### macOS Process Priority & Jitter Optimization
+
+- **Avoid zsh background priority downgrade (`BG_NICE` → `NI=+5`)**: On macOS default `zsh`, launching `llama-omni-server`, `gateway.py`, or `worker.py` with `&` (including `nohup ... &`) automatically lowers process priority to `NI=+5`, causing intermittent latency spikes when background macOS tasks compete for CPU/GPU. Run `setopt NO_BG_NICE` before `&`, start processes in a detached session (e.g. Python `subprocess.Popen(..., start_new_session=True, close_fds=True)`), or manage the engine with `launchd` to keep all processes at `NI=0, PRI=31`. Where `sudo` is available, the engine priority can be raised further with `sudo renice -n -5 <engine_pid>`.
+- **`launchd` interactive scheduling**: When running `llama-omni-server` via a LaunchAgent plist, include the following keys to prevent macOS from throttling CPU scheduling or GGUF expert I/O as a low-priority background job:
+
+  ```xml
+  <key>ProcessType</key><string>Interactive</string>
+  <key>LowPriorityIO</key><false/>
+  <key>LowPriorityBackgroundIO</key><false/>
+  ```
+
+- **Exclude `<work>` from Spotlight indexing**: Run `touch <work>/.metadata_never_index` and add `<work>` to **System Settings → Spotlight → Search Privacy** so `mds_stores` does not scan GGUF weights, logs, or temporary audio/video frames during live duplex sessions.
+- **Verify scheduling priority**: Confirm `NI <= 0` and `PRI >= 31` (not `NI=5`):
+
+  ```bash
+  ps -o pid,ni,pri,comm -p <engine_pid> <gateway_pid> <worker_pid>
+  ```
 
 ## 5. Start the gateway/worker (8066/8067 + 22465)
 
@@ -117,6 +136,8 @@ cpp/.venv/bin/python cpp/worker.py \
   --backend-server-url http://127.0.0.1:19095 \
   --gateway-url http://127.0.0.1:8067 &
 ```
+
+> **Tip (macOS zsh):** Run `setopt NO_BG_NICE` before using `&` (or launch in a detached session via Python `subprocess.Popen(..., start_new_session=True, close_fds=True)`) so `gateway.py` and `worker.py` stay at `NI=0` instead of being downgraded to `NI=+5`.
 
 Notes:
 
@@ -160,7 +181,8 @@ After starting a conversation in the browser, the engine log should show `create
 |---|---|
 | `incompatible prompt cache for 5 DiT steps` | 10-step cache; use the 5-step version (section 2) |
 | Frontend: "当前只支持 MiniCPM-o-5.5" (only MiniCPM-o-5.5 supported) | `cpp/worker.py` is missing `--gateway-url` or a custom registration uses another `model_id`; check section 5 (default is `MiniCPM-o-5.5`) |
-| Speech stutters | ① Is the session on FC? (engine log `fc=1` → use the `--disable-fc` frontend) ② Missing engine env vars (section 4) ③ Is the prompt cache 5-step? |
+| Speech stutters | ① Is the session on FC? (engine log `fc=1` → use the `--disable-fc` frontend) ② Missing engine env vars (section 4), especially `OMNI_VOC_DEVICE=gpu:0` on macOS (check engine log for `causal HiFT on cpu` / `t2w_ms` > 400ms) ③ Is the prompt cache 5-step? |
+| Intermittent latency spikes / micro-stutter on macOS | Check `ps -o pid,ni,pri,comm -p <pids>` for `NI=+5` caused by zsh `BG_NICE` (use `setopt NO_BG_NICE`, detached session, or `launchd` `ProcessType=Interactive`), and exclude `<work>` from Spotlight via `.metadata_never_index` and Search Privacy (section 4) |
 | New sessions queue forever | Worker occupied: `curl :22465/health` shows `duplex_active`; have the occupant close the tab, or restart the gateway stack |
 | Engine env vars invisible in `ps eww` | macOS truncates the display; trust the launch script/plist |
 | Not enough memory for a second engine | A 32GB machine runs one engine instance |
