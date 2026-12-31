@@ -488,24 +488,32 @@ llama_model_qwen35moe::graph::graph(const llama_model & model, const llm_graph_p
 
     const bool decode_step = ubatch.n_tokens == 1;
 
-    // ── LES 2.0 experiment switches (decode only) ────────────────────────────
-    // LLAMA_LES2_STALE=1                    : layer l uses router logits predicted
-    //                                         from layer l-1's MoE input (zero fallback)
-    // LLAMA_LES2_FILTER=1                   : compute the true router, then keep
-    //                                         only T ∩ P ∩ R (floor 2) on the same
-    //                                         layers stale routing would touch
-    // LLAMA_LES2_STALE_EXCEPT=39,2,1,10     : protected layers keep true routing
-    // LLAMA_LES2_FOLD=27-28,29-30,31-32,33-34: parallel residual layer groups
-    bool les2_stale = false;
-    bool les2_filter = false;
-    std::vector<uint8_t> les2_stale_except(n_transformer_layers, 0);
-    if (const char * e = std::getenv("LLAMA_LES2_STALE"); e && e[0] != '\0' && std::strcmp(e, "0") != 0) {
-        les2_stale = decode_step;
+    // ── LES 2.0 decode profile (hparams) + experiment env overrides ─────────
+    // Profile defaults are resolved once at model load (src/les2/les2.h):
+    //   LLAMA_LES2_STALE=1                    : layer l uses router logits predicted
+    //                                           from layer l-1's MoE input (zero fallback)
+    //   LLAMA_LES2_FILTER=1                   : compute the true router, then keep
+    //                                           only T ∩ P ∩ R (floor 2) on the same
+    //                                           layers stale routing would touch
+    //   LLAMA_LES2_STALE_EXCEPT=39,2,1,10     : protected layers keep true routing
+    //   LLAMA_LES2_FOLD=27-28,29-30,31-32,33-34: parallel residual layer groups
+    // An env variable, when present, replaces that field from the profile.
+    bool les2_stale = decode_step && hparams.les2_stale;
+    bool les2_filter = decode_step && !cparams.warmup && hparams.les2_filter;
+    if (const char * e = std::getenv("LLAMA_LES2_STALE"); e && e[0] != '\0') {
+        les2_stale = decode_step && std::strcmp(e, "0") != 0;
     }
-    if (const char * e = std::getenv("LLAMA_LES2_FILTER"); e && e[0] != '\0' && std::strcmp(e, "0") != 0) {
-        les2_filter = decode_step && !cparams.warmup;
+    if (const char * e = std::getenv("LLAMA_LES2_FILTER"); e && e[0] != '\0') {
+        les2_filter = decode_step && !cparams.warmup && std::strcmp(e, "0") != 0;
+    }
+    std::vector<uint8_t> les2_stale_except(n_transformer_layers, 0);
+    for (int il = 0; il < n_transformer_layers; ++il) {
+        if (il < LLAMA_MAX_LAYERS && hparams.les2_stale_except[(size_t) il]) {
+            les2_stale_except[(size_t) il] = 1;
+        }
     }
     if (const char * e = std::getenv("LLAMA_LES2_STALE_EXCEPT"); e && e[0] != '\0') {
+        std::fill(les2_stale_except.begin(), les2_stale_except.end(), (uint8_t) 0);
         const char * p = e;
         while (*p) {
             while (*p == ' ' || *p == ',' || *p == '+') ++p;
@@ -541,28 +549,45 @@ llama_model_qwen35moe::graph::graph(const llama_model & model, const llm_graph_p
 
     std::vector<int> les2_fold_g(n_transformer_layers, 0);
     int les2_fold_pairs = 0;
-    if (const char * e = std::getenv("LLAMA_LES2_FOLD"); e && e[0] != '\0' && decode_step) {
-        const char * p = e;
-        while (*p) {
-            while (*p == ' ' || *p == ',') ++p;
-            if (!*p) break;
-            char * end = nullptr;
-            const long a = std::strtol(p, &end, 10);
-            if (end == p) { ++p; continue; }
-            p = end;
-            long b = a;
-            if (*p == '-') {
-                ++p;
-                b = std::strtol(p, &end, 10);
-                if (end != p) p = end;
+    if (decode_step) {
+        for (int il = 0; il < n_transformer_layers; ++il) {
+            if (il < LLAMA_MAX_LAYERS) {
+                les2_fold_g[(size_t) il] = hparams.les2_fold_g[(size_t) il];
             }
-            if (a < 0 || b < a || b >= n_transformer_layers) {
-                LLAMA_LOG_WARN("%s: bad LLAMA_LES2_FOLD range %ld-%ld, ignored\n", __func__, a, b);
-                continue;
-            }
-            les2_fold_g[(size_t) a] = (int)(b - a + 1);
-            les2_fold_pairs += (int)(b - a + 1) - 1;
         }
+        if (const char * e = std::getenv("LLAMA_LES2_FOLD"); e && e[0] != '\0') {
+            std::fill(les2_fold_g.begin(), les2_fold_g.end(), 0);
+            const char * p = e;
+            while (*p) {
+                while (*p == ' ' || *p == ',') ++p;
+                if (!*p) break;
+                char * end = nullptr;
+                const long a = std::strtol(p, &end, 10);
+                if (end == p) { ++p; continue; }
+                p = end;
+                long b = a;
+                if (*p == '-') {
+                    ++p;
+                    b = std::strtol(p, &end, 10);
+                    if (end != p) p = end;
+                }
+                if (a < 0 || b < a || b >= n_transformer_layers) {
+                    LLAMA_LOG_WARN("%s: bad LLAMA_LES2_FOLD range %ld-%ld, ignored\n", __func__, a, b);
+                    continue;
+                }
+                les2_fold_g[(size_t) a] = (int)(b - a + 1);
+            }
+        }
+        for (int il = 0; il < n_transformer_layers; ++il) {
+            if (les2_fold_g[(size_t) il] > 1) {
+                les2_fold_pairs += les2_fold_g[(size_t) il] - 1;
+            }
+        }
+    }
+
+    bool les2_interleave = hparams.les2_interleave;
+    if (const char * e = std::getenv("LLAMA_LES2_INTERLEAVE"); e && e[0] != '\0') {
+        les2_interleave = std::strcmp(e, "0") != 0;
     }
     if (les2_stale || les2_filter || les2_fold_pairs > 0) {
         std::string stale_layers, filter_layers;
@@ -738,9 +763,8 @@ llama_model_qwen35moe::graph::graph(const llama_model & model, const llm_graph_p
     ggml_build_forward_expand(gf, cur);
 
     //
-    if (!les2_fold_groups.empty()) {
-        const char * e = std::getenv("LLAMA_LES2_INTERLEAVE");
-        if (e && e[0] != '\0' && std::strcmp(e, "0") != 0) {
+    if (!les2_fold_groups.empty() && les2_interleave) {
+        {
             const int n_nodes = ggml_graph_n_nodes(gf);
             ggml_tensor ** nodes = ggml_graph_nodes(gf);
             std::unordered_map<const ggml_tensor *, int> producer;

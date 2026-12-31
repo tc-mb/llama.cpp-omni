@@ -2267,6 +2267,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_DIO"));
     add_opt(common_arg(
+        {"--les2-profile"}, "SELECTOR",
+        "LES 2.0 decode profile: off, <preset>, <series>/<model>, or <series>/<model>/<preset> "
+        "(default: model registry, then GGUF metadata)",
+        [](common_params & params, const std::string & value) {
+            params.les2_profile = value;
+        }
+    ).set_env("LLAMA_LES2_PROFILE"));
+    add_opt(common_arg(
         {"--moe-slot-bank"}, "N",
         "number of resident routed expert slots per layer",
         [](common_params & params, int value) {
