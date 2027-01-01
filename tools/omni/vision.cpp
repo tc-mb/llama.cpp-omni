@@ -3189,7 +3189,7 @@ struct image_manipulation {
     // O5/o4.5 都用它对齐 HF 的 MiniCPMVImageProcessor。
     static void pil_bicubic_resize(const vision_image_u8 & img, vision_image_u8 & dst, int target_width, int target_height) {
         constexpr int precision_bits = 32 - 8 - 2;
-        auto clip8 = [](int32_t v) -> uint8_t {
+        auto clip8 = [precision_bits](int32_t v) -> uint8_t {
             if (v >= (1 << precision_bits << 8)) {
                 return 255;
             }
