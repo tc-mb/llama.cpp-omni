@@ -1,8 +1,16 @@
-# MiniCPM-o 5.5 实时推理 · v11
+# MiniCPM-o 5.5 实时推理 · v12
 
 本目录是 [llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omni/tree/de250a94fbeb31711891e702b12963002bf676a7) 的下游实验。目标是每秒连续接收一段语音和一帧视频，返回文字或工具调用。测试机使用 Ryzen 9 9900X、RTX 4060 Ti 16 GiB、Windows 与 WSL Ubuntu。
 
 历史按保存的源码、实验记录和依赖关系重新整理。标签表示可追溯的阶段快照。部分公共脚本仅保留后期兼容版本，无法保证与当时机器上的逐字节状态一致。下表列出截至本标签的各阶段，其中包含未部署的候选方案。
+
+## 从这里开始
+
+1. 阅读[构建顺序及先决条件](BUILD.md)。单独执行 v12 的 rebuild.sh 需要早期构建产物。
+2. 按 [v12 启停指南](perf-lab/rt-v12/README.md) 配置完整 Q4_K_M、音频与视觉编码器和 32768 上下文。日常入口为 [start.sh](perf-lab/rt-v12/start.sh) 与 [stop.sh](perf-lab/rt-v12/stop.sh)。
+3. [回放说明](perf-lab/rt-v12/client/README.md) 和 [计时汇总](perf-lab/rt-v12/results/summary.csv) 分别说明输入条件与测量口径。工具用例只记录模型输出。延迟取决于显存预算、提示、输入节奏和平台。
+
+v12 的热槽只覆盖前 27 层中一部分路由专家。初始布局取自历史路由计数，实际槽数在初始化时按显存预算裁减，运行中再按帧更新槽位内容。其余必要权重由 CPU 或常驻 GPU 层提供。没有启用独立 ASR、TTS 和 token2wav。v9 的交接试验和 v11 的双行实验不在默认路径。
 
 ## 各版本
 
@@ -19,6 +27,7 @@
 | [v9](https://github.com/TriDefender/llama.cpp-omni/tree/v9/realtime) | 跨设备交接、异步传输与等待测量，实验入口独立 | [记录](perf-lab/handoff-v9/README.md) |
 | [v10](https://github.com/TriDefender/llama.cpp-omni/tree/v10/realtime) | 静止视频帧复用与跳帧保护，保留语音输入及定期刷新 | [记录](perf-lab/still-v10/README.md) |
 | [v11](https://github.com/TriDefender/llama.cpp-omni/tree/v11/realtime) | 单 token GDN 状态直读、双行 CUDA 热专家对照 | [记录](perf-lab/sm-v11/README.md) |
+| [v12](https://github.com/TriDefender/llama.cpp-omni/tree/v12/realtime) | 按可用显存分配 522 至 797 个热槽，整合 v8、v10 和 v11 的已选路径 | [记录](perf-lab/rt-v12/README.md) |
 
 ## 复现范围
 
