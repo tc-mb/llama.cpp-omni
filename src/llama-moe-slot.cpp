@@ -833,7 +833,7 @@ struct llama_moe_slot_runtime::impl {
     };
 
     // Reusable per-worker staging buffer for device-only slot uploads.
-    // Uses the device backend's pinned host buffer type (e.g. CUDA_Host) when available
+    // Uses CUDA's pinned host buffer type (CUDA_Host) when available
     // so preadv writes directly into DMA-capable RAM, avoiding pageable staging copies;
     // falls back transparently to a plain host vector otherwise.
     struct stage_buf {
@@ -852,9 +852,15 @@ struct llama_moe_slot_runtime::impl {
                 const size_t alloc_bytes = (need + 65535u) & ~(size_t) 65535u;
                 pinned = ggml_backend_buft_alloc_buffer(host_buft, alloc_bytes);
                 if (pinned) {
-                    ptr = (uint8_t *) ggml_backend_buffer_get_base(pinned);
-                    cap = ggml_backend_buffer_get_size(pinned);
-                    return;
+                    uint8_t * base = (uint8_t *) ggml_backend_buffer_get_base(pinned);
+                    const size_t size = ggml_backend_buffer_get_size(pinned);
+                    if (base != nullptr && size >= need) {
+                        ptr = base;
+                        cap = size;
+                        return;
+                    }
+                    ggml_backend_buffer_free(pinned);
+                    pinned = nullptr;
                 }
             }
             fallback.resize(need);
@@ -2249,7 +2255,11 @@ struct llama_moe_slot_runtime::impl {
         if (!host && buf && !stage_host_buft) {
             if (ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(buf)) {
                 if (ggml_backend_dev_t dev = ggml_backend_buft_get_device(buft)) {
-                    stage_host_buft = ggml_backend_dev_host_buffer_type(dev);
+                    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+                    const char * reg_name = reg ? ggml_backend_reg_name(reg) : nullptr;
+                    if (reg_name != nullptr && std::strcmp(reg_name, "CUDA") == 0) {
+                        stage_host_buft = ggml_backend_dev_host_buffer_type(dev);
+                    }
                 }
             }
         }
