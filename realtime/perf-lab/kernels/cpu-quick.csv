@@ -1,0 +1,17 @@
+tensor,type,experts,tokens,routing,width,values,different,max_abs,median_us
+blk.0.ffn_gate_exps.weight,q4_K,203,1,uniform8,0,4096,0,0,28.85
+blk.0.ffn_gate_exps.weight,q4_K,203,1,uniform8,1,4096,0,0,23.03
+blk.0.ffn_gate_exps.weight,q4_K,203,9,uniform8,0,36864,0,0,296.64
+blk.0.ffn_gate_exps.weight,q4_K,203,9,uniform8,1,36864,0,0,295.33
+blk.0.ffn_gate_exps.weight,q4_K,203,84,uniform8,0,344064,0,0,2853.72
+blk.0.ffn_gate_exps.weight,q4_K,203,84,uniform8,1,344064,0,0,2168.45
+blk.0.ffn_gate_exps.weight,q4_K,203,84,same8,0,344064,0,0,1885.89
+blk.0.ffn_gate_exps.weight,q4_K,203,84,same8,1,344064,0,0,1046.76
+blk.5.ffn_down_exps.weight,q4_K,212,1,uniform8,0,16384,0,0,30.63
+blk.5.ffn_down_exps.weight,q4_K,212,1,uniform8,1,16384,0,0,23.68
+blk.5.ffn_down_exps.weight,q4_K,212,9,uniform8,0,147456,0,0,319.52
+blk.5.ffn_down_exps.weight,q4_K,212,9,uniform8,1,147456,0,0,272.84
+blk.5.ffn_down_exps.weight,q4_K,212,84,uniform8,0,1376256,0,0,4683.40
+blk.5.ffn_down_exps.weight,q4_K,212,84,uniform8,1,1376256,0,0,3403.57
+blk.5.ffn_down_exps.weight,q4_K,212,84,same8,0,1376256,0,0,2035.35
+blk.5.ffn_down_exps.weight,q4_K,212,84,same8,1,1376256,0,0,1555.51

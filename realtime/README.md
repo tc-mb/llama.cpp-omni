@@ -1,0 +1,19 @@
+# MiniCPM-o 5.5 实时推理 · v1
+
+本目录是 [llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omni/tree/de250a94fbeb31711891e702b12963002bf676a7) 的下游实验。目标是每秒连续接收一段语音和一帧视频，返回文字或工具调用。测试机使用 Ryzen 9 9900X、RTX 4060 Ti 16 GiB、Windows 与 WSL Ubuntu。
+
+历史按保存的源码、实验记录和依赖关系重新整理。标签表示可追溯的阶段快照。部分公共脚本仅保留后期兼容版本，无法保证与当时机器上的逐字节状态一致。下表列出截至本标签的各阶段，其中包含未部署的候选方案。
+
+## 各版本
+
+| 标签 | 本阶段内容 | 说明 |
+|---|---|---|
+| [v1](https://github.com/TriDefender/llama.cpp-omni/tree/v1/realtime) | 剪枝模型分层加载、MMQ、VNNI、持久 CPU 线程池、工具边界处理及早期 Nsight 分析 | [记录](perf-lab/README.md) |
+
+## 复现范围
+
+- 代码布局沿用本地工作目录。示例中的 `D:\llama-omni-models` 对应本目录，WSL 上游源码与目标文件分别放在 `~/minicpm55/partial` 和 `~/minicpm55/build`。历史路径仅用于说明运行布局。
+- [基础构建](bootstrap/build.sh) 和 [剪枝工具](pruned-lt05/tools/) 随源码提供。剪枝按每层专家活跃率筛选，保留 7038 个候选专家和 top-8。缺少原始路由记录时，可使用 [expert-ids.csv](pruned-lt05/expert-ids.csv) 恢复筛选计数。剪枝版和完整版的库路径与模型配置必须匹配。
+- [网关](runtime/gateway.cjs) 依赖本地 CPM-o Desktop 的兼容安装。它读取自行提供的 `runtime/reference.wav`。历史完整模型启动器和运行时所需的 WSL 入口在 [runtime/wsl](runtime/wsl/) 中。主网关端口为 8066，推理后端为 19095。
+- 仓库不分发模型权重、音视频样本、桌面应用、个人配置、原始会话、二进制库或第三方依赖。部分历史报告引用仅本地保留的原始数据。公开结果包括测量表、校验摘要及早期去除事件内容的 metrics.jsonl。需要原始请求和媒体的重放用例需自行准备输入。Desktop 工具定义可按 [生成说明](perf-lab/fc/README.md) 在本地导出。
+- 需要额外用例时设置 `OMNI_CUA_FULL` 和 `OMNI_CUA_WORK` 指向本地评测输出与工具目录。WSL 调用 Windows Python 时可用 `WIN_PYTHON` 指定可执行文件。使用历史脚本前核对端口和活动会话。

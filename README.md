@@ -1,5 +1,7 @@
 # llama.cpp-omni
 
+> **MiniCPM-o 5.5 realtime experiments** · [版本索引与复现说明](realtime/README.md) · Windows + WSL / CPU + CUDA
+
 <p align="center">
   <img src="docs/media/minicpm-o5-banner.png" alt="MiniCPM-o 5.5" width="100%">
 </p>

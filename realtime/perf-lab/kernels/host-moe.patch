@@ -1,0 +1,26 @@
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -929,6 +929,23 @@
+             int src_backend_id = ggml_backend_sched_backend_from_buffer(sched, src, tensor);
+             // check if a backend with higher prio wants to offload the op
+             if (sched->op_offload && src_backend_id == sched->n_backends - 1 && ggml_backend_buffer_is_host(src->buffer)) {
++                // Keep only CPU-resident routed experts local. The dense
++                // projections, shared FFN and all device weights retain
++                // the normal scheduler policy and offload threshold.
++                if (i == 0 && tensor->op == GGML_OP_MUL_MAT_ID && tensor->ne[1] == 8 &&
++                    src->ne[2] >= 128 && src->ne[2] <= 256 &&
++                    (src->type == GGML_TYPE_Q4_K || src->type == GGML_TYPE_Q6_K) &&
++                    ((src->ne[0] == 2048 && src->ne[1] == 512) ||
++                     (src->ne[0] == 512 && src->ne[1] == 2048))) {
++                    static const bool keep_local = [] {
++                        const char * opt = getenv("GGML_MINICPM_HOST_MOE");
++                        return opt != nullptr && strcmp(opt, "1") == 0;
++                    }();
++                    if (keep_local) {
++                        SET_CAUSE(tensor, "1.host_moe");
++                        return src_backend_id;
++                    }
++                }
+                 for (int b = 0; b < src_backend_id; b++) {
+                     if (ggml_backend_supports_op(sched->backends[b], tensor) && ggml_backend_offload_op(sched->backends[b], tensor)) {
+                         SET_CAUSE(tensor, "1.off");

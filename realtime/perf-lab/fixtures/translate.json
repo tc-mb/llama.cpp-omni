@@ -1,0 +1,19 @@
+{
+  "protocol_version": "5",
+  "input_mode": "omni",
+  "fc_duplex": true,
+  "generate_audio": false,
+  "system": {
+    "segments": [
+      {
+        "kind": "text",
+        "text": "你是英汉口译员。用户将用英语说一条指令。请把听到的指令翻译成中文，只回答译文，不执行操作。"
+      }
+    ],
+    "tools": []
+  },
+  "config": {
+    "decoding_policy": "constrained_decoding",
+    "non_spoken_scheduling": "latency"
+  }
+}

@@ -1,0 +1,1787 @@
+session,decode_steps,metric,mean_per_step
+1,51,cs_invol,0.4117647058823529
+1,51,cs_vol,1.3725490196078431
+1,51,major,0.17647058823529413
+1,51,minor,71.0
+1,51,node.ADD/attn_residual-0/linear_attn_out-0 (reshaped),0.007091372549019609
+1,51,node.ADD/attn_residual-1/linear_attn_out-1 (reshaped),0.004233392156862746
+1,51,node.ADD/attn_residual-10/linear_attn_out-10 (reshaped),0.00286621568627451
+1,51,node.ADD/attn_residual-11/attn_output-11,0.0036548627450980376
+1,51,node.ADD/attn_residual-12/linear_attn_out-12 (reshaped),0.006962313725490194
+1,51,node.ADD/attn_residual-13/linear_attn_out-13 (reshaped),0.0017162745098039218
+1,51,node.ADD/attn_residual-14/linear_attn_out-14 (reshaped),0.006539980392156866
+1,51,node.ADD/attn_residual-2/linear_attn_out-2 (reshaped),0.0025893921568627444
+1,51,node.ADD/attn_residual-3/attn_output-3,0.0033786470588235296
+1,51,node.ADD/attn_residual-4/linear_attn_out-4 (reshaped),0.0023216078431372547
+1,51,node.ADD/attn_residual-5/linear_attn_out-5 (reshaped),0.002118254901960785
+1,51,node.ADD/attn_residual-6/linear_attn_out-6 (reshaped),0.005812156862745097
+1,51,node.ADD/attn_residual-7/attn_output-7,0.0035610588235294133
+1,51,node.ADD/attn_residual-8/linear_attn_out-8 (reshaped),0.002986705882352942
+1,51,node.ADD/attn_residual-9/linear_attn_out-9 (reshaped),0.0027611960784313726
+1,51,node.ADD/ffn_moe_out-0/node_94,0.0015151176470588241
+1,51,node.ADD/ffn_moe_out-1/node_196,0.0011147647058823533
+1,51,node.ADD/ffn_moe_out-10/node_1060,0.0015466470588235296
+1,51,node.ADD/ffn_moe_out-11/node_1135,0.007480196078431371
+1,51,node.ADD/ffn_moe_out-12/node_1237,0.0009259019607843137
+1,51,node.ADD/ffn_moe_out-13/node_1339,0.0012395098039215686
+1,51,node.ADD/ffn_moe_out-14/node_1441,0.0016826274509803918
+1,51,node.ADD/ffn_moe_out-2/node_298,0.0009960980392156864
+1,51,node.ADD/ffn_moe_out-3/node_373,0.000801686274509804
+1,51,node.ADD/ffn_moe_out-4/node_475,0.0033745490196078437
+1,51,node.ADD/ffn_moe_out-5/node_577,0.0009848039215686276
+1,51,node.ADD/ffn_moe_out-6/node_679,0.0007546666666666667
+1,51,node.ADD/ffn_moe_out-7/node_754,0.002854607843137255
+1,51,node.ADD/ffn_moe_out-8/node_856,0.0020787450980392164
+1,51,node.ADD/ffn_moe_out-9/node_958,0.0014619019607843137
+1,51,node.ADD/ffn_out-0/ffn_moe_out-0,0.001764960784313725
+1,51,node.ADD/ffn_out-1/ffn_moe_out-1,0.0013775686274509803
+1,51,node.ADD/ffn_out-10/ffn_moe_out-10,0.0011296470588235293
+1,51,node.ADD/ffn_out-11/ffn_moe_out-11,0.004841627450980392
+1,51,node.ADD/ffn_out-12/ffn_moe_out-12,0.0013140196078431368
+1,51,node.ADD/ffn_out-13/ffn_moe_out-13,0.0014092352941176467
+1,51,node.ADD/ffn_out-2/ffn_moe_out-2,0.0007800784313725491
+1,51,node.ADD/ffn_out-3/ffn_moe_out-3,0.0008639999999999999
+1,51,node.ADD/ffn_out-4/ffn_moe_out-4,0.0009952745098039213
+1,51,node.ADD/ffn_out-5/ffn_moe_out-5,0.0013462352941176474
+1,51,node.ADD/ffn_out-6/ffn_moe_out-6,0.0015182352941176473
+1,51,node.ADD/ffn_out-7/ffn_moe_out-7,0.00118721568627451
+1,51,node.ADD/ffn_out-8/ffn_moe_out-8,0.0012262941176470585
+1,51,node.ADD/ffn_out-9/ffn_moe_out-9,0.013684392156862757
+1,51,node.ADD/l_out-0/ffn_out-0,0.0012488627450980391
+1,51,node.ADD/l_out-1/ffn_out-1,0.0012085882352941175
+1,51,node.ADD/l_out-10/ffn_out-10,0.0010779019607843137
+1,51,node.ADD/l_out-11/ffn_out-11,0.0046023529411764715
+1,51,node.ADD/l_out-12/ffn_out-12,0.0019692352941176475
+1,51,node.ADD/l_out-13/ffn_out-13,0.0013927058823529409
+1,51,node.ADD/l_out-2/ffn_out-2,0.0009107254901960784
+1,51,node.ADD/l_out-3/ffn_out-3,0.0008659999999999997
+1,51,node.ADD/l_out-4/ffn_out-4,0.003757843137254902
+1,51,node.ADD/l_out-5/ffn_out-5,0.001651843137254902
+1,51,node.ADD/l_out-6/ffn_out-6,0.0019954705882352943
+1,51,node.ADD/l_out-7/ffn_out-7,0.0010661568627450982
+1,51,node.ADD/l_out-8/ffn_out-8,0.0011856470588235293
+1,51,node.ADD/l_out-9/ffn_out-9,0.0015285490196078428
+1,51,node.ADD/node_1004/alpha-10,0.001861843137254902
+1,51,node.ADD/node_1055/ffn_moe_weighted-10 (view),0.0042198431372549
+1,51,node.ADD/node_1056/node_1055,0.003339882352941176
+1,51,node.ADD/node_1057/node_1056,0.0013954509803921565
+1,51,node.ADD/node_1058/node_1057,0.0021551764705882354
+1,51,node.ADD/node_1059/node_1058,0.0021670588235294112
+1,51,node.ADD/node_1060/node_1059,0.0013153333333333337
+1,51,node.ADD/node_1130/ffn_moe_weighted-11 (view),0.005688901960784314
+1,51,node.ADD/node_1131/node_1130,0.00447456862745098
+1,51,node.ADD/node_1132/node_1131,0.003483745098039215
+1,51,node.ADD/node_1133/node_1132,0.0029161960784313723
+1,51,node.ADD/node_1134/node_1133,0.0033114313725490204
+1,51,node.ADD/node_1135/node_1134,0.0038813921568627463
+1,51,node.ADD/node_1181/alpha-12,0.0021368039215686275
+1,51,node.ADD/node_1232/ffn_moe_weighted-12 (view),0.002173882352941176
+1,51,node.ADD/node_1233/node_1232,0.0013837843137254901
+1,51,node.ADD/node_1234/node_1233,0.002181333333333333
+1,51,node.ADD/node_1235/node_1234,0.000991098039215686
+1,51,node.ADD/node_1236/node_1235,0.001215607843137255
+1,51,node.ADD/node_1237/node_1236,0.0011548823529411766
+1,51,node.ADD/node_1283/alpha-13,0.001166627450980392
+1,51,node.ADD/node_1334/ffn_moe_weighted-13 (view),0.0018036078431372551
+1,51,node.ADD/node_1335/node_1334,0.006021470588235292
+1,51,node.ADD/node_1336/node_1335,0.002700137254901961
+1,51,node.ADD/node_1337/node_1336,0.0010337843137254899
+1,51,node.ADD/node_1338/node_1337,0.0014545490196078428
+1,51,node.ADD/node_1339/node_1338,0.0016769607843137252
+1,51,node.ADD/node_1385/alpha-14,0.0014447058823529413
+1,51,node.ADD/node_140/alpha-1,0.0020223333333333326
+1,51,node.ADD/node_1436/ffn_moe_weighted-14 (view),0.0034428823529411767
+1,51,node.ADD/node_1437/node_1436,0.004205156862745099
+1,51,node.ADD/node_1438/node_1437,0.0016728235294117648
+1,51,node.ADD/node_1439/node_1438,0.0026169411764705875
+1,51,node.ADD/node_1440/node_1439,0.0011963725490196076
+1,51,node.ADD/node_1441/node_1440,0.0027691568627451002
+1,51,node.ADD/node_191/ffn_moe_weighted-1 (view),0.0025137254901960795
+1,51,node.ADD/node_192/node_191,0.0015494901960784316
+1,51,node.ADD/node_193/node_192,0.0015766470588235292
+1,51,node.ADD/node_194/node_193,0.0009906470588235295
+1,51,node.ADD/node_195/node_194,0.0013033137254901963
+1,51,node.ADD/node_196/node_195,0.0013595686274509803
+1,51,node.ADD/node_242/alpha-2,0.001045607843137255
+1,51,node.ADD/node_293/ffn_moe_weighted-2 (view),0.0018687647058823528
+1,51,node.ADD/node_294/node_293,0.0011792549019607843
+1,51,node.ADD/node_295/node_294,0.0022363137254901963
+1,51,node.ADD/node_296/node_295,0.0019001960784313717
+1,51,node.ADD/node_297/node_296,0.0011465490196078429
+1,51,node.ADD/node_298/node_297,0.0009512156862745094
+1,51,node.ADD/node_368/ffn_moe_weighted-3 (view),0.0018135294117647065
+1,51,node.ADD/node_369/node_368,0.0010951960784313722
+1,51,node.ADD/node_370/node_369,0.001200098039215686
+1,51,node.ADD/node_371/node_370,0.0010888627450980392
+1,51,node.ADD/node_372/node_371,0.0009806470588235292
+1,51,node.ADD/node_373/node_372,0.0007525294117647059
+1,51,node.ADD/node_38/alpha-0,0.0016183921568627452
+1,51,node.ADD/node_419/alpha-4,0.0012342549019607844
+1,51,node.ADD/node_470/ffn_moe_weighted-4 (view),0.0016043921568627455
+1,51,node.ADD/node_471/node_470,0.0012480784313725491
+1,51,node.ADD/node_472/node_471,0.0013057647058823528
+1,51,node.ADD/node_473/node_472,0.0019278235294117646
+1,51,node.ADD/node_474/node_473,0.001356
+1,51,node.ADD/node_475/node_474,0.0018125490196078432
+1,51,node.ADD/node_521/alpha-5,0.0010899215686274507
+1,51,node.ADD/node_572/ffn_moe_weighted-5 (view),0.002739725490196079
+1,51,node.ADD/node_573/node_572,0.002502941176470588
+1,51,node.ADD/node_574/node_573,0.0014434509803921561
+1,51,node.ADD/node_575/node_574,0.001438
+1,51,node.ADD/node_576/node_575,0.0014254509803921565
+1,51,node.ADD/node_577/node_576,0.0008005294117647057
+1,51,node.ADD/node_623/alpha-6,0.0009606274509803917
+1,51,node.ADD/node_674/ffn_moe_weighted-6 (view),0.0027546862745098035
+1,51,node.ADD/node_675/node_674,0.0016142745098039221
+1,51,node.ADD/node_676/node_675,0.0009419999999999999
+1,51,node.ADD/node_677/node_676,0.0007742941176470589
+1,51,node.ADD/node_678/node_677,0.0007290196078431374
+1,51,node.ADD/node_679/node_678,0.0008474901960784315
+1,51,node.ADD/node_749/ffn_moe_weighted-7 (view),0.002198901960784314
+1,51,node.ADD/node_750/node_749,0.0015741764705882355
+1,51,node.ADD/node_751/node_750,0.001355745098039215
+1,51,node.ADD/node_752/node_751,0.001025627450980392
+1,51,node.ADD/node_753/node_752,0.0012965098039215686
+1,51,node.ADD/node_754/node_753,0.0010858039215686272
+1,51,node.ADD/node_800/alpha-8,0.003328509803921569
+1,51,node.ADD/node_851/ffn_moe_weighted-8 (view),0.0021922156862745094
+1,51,node.ADD/node_852/node_851,0.0013918627450980397
+1,51,node.ADD/node_853/node_852,0.0011029019607843135
+1,51,node.ADD/node_854/node_853,0.0010450980392156862
+1,51,node.ADD/node_855/node_854,0.0013939019607843133
+1,51,node.ADD/node_856/node_855,0.0009740000000000001
+1,51,node.ADD/node_89/ffn_moe_weighted-0 (view),0.0031731960784313726
+1,51,node.ADD/node_90/node_89,0.0009407450980392154
+1,51,node.ADD/node_902/alpha-9,0.0010416078431372548
+1,51,node.ADD/node_91/node_90,0.0020437647058823526
+1,51,node.ADD/node_92/node_91,0.0010253529411764707
+1,51,node.ADD/node_93/node_92,0.0010187450980392154
+1,51,node.ADD/node_94/node_93,0.002331117647058824
+1,51,node.ADD/node_953/ffn_moe_weighted-9 (view),0.0048414313725490205
+1,51,node.ADD/node_954/node_953,0.004292960784313726
+1,51,node.ADD/node_955/node_954,0.002066686274509803
+1,51,node.ADD/node_956/node_955,0.0018677254901960786
+1,51,node.ADD/node_957/node_956,0.001507941176470588
+1,51,node.ADD/node_958/node_957,0.0022240784313725492
+1,51,node.ARGSORT/ffn_moe_argsort-0/ffn_moe_probs-0,0.00787037254901961
+1,51,node.ARGSORT/ffn_moe_argsort-1/ffn_moe_probs-1,0.009284254901960783
+1,51,node.ARGSORT/ffn_moe_argsort-10/ffn_moe_probs-10,0.007277627450980393
+1,51,node.ARGSORT/ffn_moe_argsort-11/ffn_moe_probs-11,0.006781019607843135
+1,51,node.ARGSORT/ffn_moe_argsort-12/ffn_moe_probs-12,0.006312274509803921
+1,51,node.ARGSORT/ffn_moe_argsort-13/ffn_moe_probs-13,0.006555294117647058
+1,51,node.ARGSORT/ffn_moe_argsort-14/ffn_moe_probs-14,0.005980098039215688
+1,51,node.ARGSORT/ffn_moe_argsort-2/ffn_moe_probs-2,0.008971725490196078
+1,51,node.ARGSORT/ffn_moe_argsort-3/ffn_moe_probs-3,0.007236647058823531
+1,51,node.ARGSORT/ffn_moe_argsort-4/ffn_moe_probs-4,0.007174490196078432
+1,51,node.ARGSORT/ffn_moe_argsort-5/ffn_moe_probs-5,0.0076549607843137265
+1,51,node.ARGSORT/ffn_moe_argsort-6/ffn_moe_probs-6,0.00758637254901961
+1,51,node.ARGSORT/ffn_moe_argsort-7/ffn_moe_probs-7,0.0070801764705882364
+1,51,node.ARGSORT/ffn_moe_argsort-8/ffn_moe_probs-8,0.006658470588235292
+1,51,node.ARGSORT/ffn_moe_argsort-9/ffn_moe_probs-9,0.0072137843137254935
+1,51,node.CLAMP/ffn_moe_weights_sum_clamped-0/ffn_moe_weights_sum-0,0.0038962745098039217
+1,51,node.CLAMP/ffn_moe_weights_sum_clamped-1/ffn_moe_weights_sum-1,0.0011049411764705883
+1,51,node.CLAMP/ffn_moe_weights_sum_clamped-10/ffn_moe_weights_sum-10,0.0009423529411764709
+1,51,node.CLAMP/ffn_moe_weights_sum_clamped-11/ffn_moe_weights_sum-11,0.0009225294117647059
+1,51,node.CLAMP/ffn_moe_weights_sum_clamped-12/ffn_moe_weights_sum-12,0.0012517058823529415
+1,51,node.CLAMP/ffn_moe_weights_sum_clamped-13/ffn_moe_weights_sum-13,0.0006352745098039216
+1,51,node.CLAMP/ffn_moe_weights_sum_clamped-14/ffn_moe_weights_sum-14,0.0011987058823529411
+1,51,node.CLAMP/ffn_moe_weights_sum_clamped-2/ffn_moe_weights_sum-2,0.0009887647058823528
+1,51,node.CLAMP/ffn_moe_weights_sum_clamped-3/ffn_moe_weights_sum-3,0.0008167450980392158
+1,51,node.CLAMP/ffn_moe_weights_sum_clamped-4/ffn_moe_weights_sum-4,0.0010451568627450984
+1,51,node.CLAMP/ffn_moe_weights_sum_clamped-5/ffn_moe_weights_sum-5,0.0019826470588235295
+1,51,node.CLAMP/ffn_moe_weights_sum_clamped-6/ffn_moe_weights_sum-6,0.0008430980392156864
+1,51,node.CLAMP/ffn_moe_weights_sum_clamped-7/ffn_moe_weights_sum-7,0.0006026274509803921
+1,51,node.CLAMP/ffn_moe_weights_sum_clamped-8/ffn_moe_weights_sum-8,0.0007818431372549023
+1,51,node.CLAMP/ffn_moe_weights_sum_clamped-9/ffn_moe_weights_sum-9,0.0006468235294117649
+1,51,node.CONCAT/conv_input-0/conv_states_reshaped-0,0.0323270588235294
+1,51,node.CONCAT/conv_input-1/conv_states_reshaped-1,0.03375586274509803
+1,51,node.CONCAT/conv_input-10/conv_states_reshaped-10,0.03466915686274508
+1,51,node.CONCAT/conv_input-12/conv_states_reshaped-12,0.03858568627450981
+1,51,node.CONCAT/conv_input-13/conv_states_reshaped-13,0.036217039215686274
+1,51,node.CONCAT/conv_input-14/conv_states_reshaped-14,0.03891372549019609
+1,51,node.CONCAT/conv_input-2/conv_states_reshaped-2,0.03234066666666666
+1,51,node.CONCAT/conv_input-4/conv_states_reshaped-4,0.033519725490196085
+1,51,node.CONCAT/conv_input-5/conv_states_reshaped-5,0.034063411764705884
+1,51,node.CONCAT/conv_input-6/conv_states_reshaped-6,0.036553745098039214
+1,51,node.CONCAT/conv_input-8/conv_states_reshaped-8,0.03256692156862745
+1,51,node.CONCAT/conv_input-9/conv_states_reshaped-9,0.03640670588235293
+1,51,node.CONT/gate_reshaped-11/Qcur_full-11 (view),0.0028430196078431365
+1,51,node.CONT/gate_reshaped-3/Qcur_full-3 (view),0.0017628431372549022
+1,51,node.CONT/gate_reshaped-7/Qcur_full-7 (view),0.002434235294117647
+1,51,node.CPY/cache_r_l0 (view) (copy of )/node_9,0.0005860980392156861
+1,51,node.CPY/cache_r_l1 (view) (copy of )/node_111,0.0005767058823529412
+1,51,node.CPY/cache_r_l10 (view) (copy of )/node_975,0.0032897254901960785
+1,51,node.CPY/cache_r_l12 (view) (copy of )/node_1152,0.0032725294117647054
+1,51,node.CPY/cache_r_l13 (view) (copy of )/node_1254,0.0007349411764705883
+1,51,node.CPY/cache_r_l14 (view) (copy of )/node_1356,0.003929980392156862
+1,51,node.CPY/cache_r_l2 (view) (copy of )/node_213,0.0005198431372549019
+1,51,node.CPY/cache_r_l4 (view) (copy of )/node_390,0.0005866078431372551
+1,51,node.CPY/cache_r_l5 (view) (copy of )/node_492,0.0008270392156862744
+1,51,node.CPY/cache_r_l6 (view) (copy of )/node_594,0.0009068823529411766
+1,51,node.CPY/cache_r_l8 (view) (copy of )/node_771,0.0006960980392156863
+1,51,node.CPY/cache_r_l9 (view) (copy of )/node_873,0.0016574705882352937
+1,51,node.CPY/cache_s_l0 (view) (copy of )/node_24,0.0011494901960784315
+1,51,node.CPY/cache_s_l0 (view) (copy of new_state-0)/new_state-0,0.08169503921568627
+1,51,node.CPY/cache_s_l1 (view) (copy of )/node_126,0.003811882352941174
+1,51,node.CPY/cache_s_l1 (view) (copy of new_state-1)/new_state-1,0.06901392156862747
+1,51,node.CPY/cache_s_l10 (view) (copy of )/node_990,0.0030796470588235285
+1,51,node.CPY/cache_s_l10 (view) (copy of new_state-10)/new_state-10,0.07006980392156863
+1,51,node.CPY/cache_s_l12 (view) (copy of )/node_1167,0.0032494117647058813
+1,51,node.CPY/cache_s_l12 (view) (copy of new_state-12)/new_state-12,0.07296476470588237
+1,51,node.CPY/cache_s_l13 (view) (copy of )/node_1269,0.002484941176470589
+1,51,node.CPY/cache_s_l13 (view) (copy of new_state-13)/new_state-13,0.0674132745098039
+1,51,node.CPY/cache_s_l14 (view) (copy of )/node_1371,0.0030968235294117647
+1,51,node.CPY/cache_s_l14 (view) (copy of new_state-14)/new_state-14,0.06784560784313727
+1,51,node.CPY/cache_s_l2 (view) (copy of )/node_228,0.0015537647058823535
+1,51,node.CPY/cache_s_l2 (view) (copy of new_state-2)/new_state-2,0.067695431372549
+1,51,node.CPY/cache_s_l4 (view) (copy of )/node_405,0.0023160784313725493
+1,51,node.CPY/cache_s_l4 (view) (copy of new_state-4)/new_state-4,0.06418643137254902
+1,51,node.CPY/cache_s_l5 (view) (copy of )/node_507,0.00694343137254902
+1,51,node.CPY/cache_s_l5 (view) (copy of new_state-5)/new_state-5,0.06215609803921568
+1,51,node.CPY/cache_s_l6 (view) (copy of )/node_609,0.002545333333333334
+1,51,node.CPY/cache_s_l6 (view) (copy of new_state-6)/new_state-6,0.06471919607843139
+1,51,node.CPY/cache_s_l8 (view) (copy of )/node_786,0.002848823529411766
+1,51,node.CPY/cache_s_l8 (view) (copy of new_state-8)/new_state-8,0.060878647058823517
+1,51,node.CPY/cache_s_l9 (view) (copy of )/node_888,0.0009723921568627448
+1,51,node.CPY/cache_s_l9 (view) (copy of new_state-9)/new_state-9,0.06526258823529413
+1,51,node.CPY/conv_state_update-0 (copy of conv_state_last-0)/conv_state_last-0,0.01422858823529412
+1,51,node.CPY/conv_state_update-1 (copy of conv_state_last-1)/conv_state_last-1,0.006404411764705882
+1,51,node.CPY/conv_state_update-10 (copy of conv_state_last-10)/conv_state_last-10,0.008141470588235293
+1,51,node.CPY/conv_state_update-12 (copy of conv_state_last-12)/conv_state_last-12,0.009746196078431373
+1,51,node.CPY/conv_state_update-13 (copy of conv_state_last-13)/conv_state_last-13,0.00782129411764706
+1,51,node.CPY/conv_state_update-14 (copy of conv_state_last-14)/conv_state_last-14,0.006508549019607842
+1,51,node.CPY/conv_state_update-2 (copy of conv_state_last-2)/conv_state_last-2,0.0047794509803921565
+1,51,node.CPY/conv_state_update-4 (copy of conv_state_last-4)/conv_state_last-4,0.007386745098039217
+1,51,node.CPY/conv_state_update-5 (copy of conv_state_last-5)/conv_state_last-5,0.004857254901960784
+1,51,node.CPY/conv_state_update-6 (copy of conv_state_last-6)/conv_state_last-6,0.006646686274509801
+1,51,node.CPY/conv_state_update-8 (copy of conv_state_last-8)/conv_state_last-8,0.0055382745098039214
+1,51,node.CPY/conv_state_update-9 (copy of conv_state_last-9)/conv_state_last-9,0.005570843137254902
+1,51,node.DIV/ffn_moe_weights_norm-0/ffn_moe_weights-0 (reshaped),0.001856372549019608
+1,51,node.DIV/ffn_moe_weights_norm-1/ffn_moe_weights-1 (reshaped),0.000796156862745098
+1,51,node.DIV/ffn_moe_weights_norm-10/ffn_moe_weights-10 (reshaped),0.0015098039215686275
+1,51,node.DIV/ffn_moe_weights_norm-11/ffn_moe_weights-11 (reshaped),0.001732490196078432
+1,51,node.DIV/ffn_moe_weights_norm-12/ffn_moe_weights-12 (reshaped),0.0022803725490196077
+1,51,node.DIV/ffn_moe_weights_norm-13/ffn_moe_weights-13 (reshaped),0.0020299803921568623
+1,51,node.DIV/ffn_moe_weights_norm-14/ffn_moe_weights-14 (reshaped),0.0009772352941176468
+1,51,node.DIV/ffn_moe_weights_norm-2/ffn_moe_weights-2 (reshaped),0.0008743137254901958
+1,51,node.DIV/ffn_moe_weights_norm-3/ffn_moe_weights-3 (reshaped),0.0008350392156862744
+1,51,node.DIV/ffn_moe_weights_norm-4/ffn_moe_weights-4 (reshaped),0.000822019607843137
+1,51,node.DIV/ffn_moe_weights_norm-5/ffn_moe_weights-5 (reshaped),0.0016468235294117646
+1,51,node.DIV/ffn_moe_weights_norm-6/ffn_moe_weights-6 (reshaped),0.0008445686274509804
+1,51,node.DIV/ffn_moe_weights_norm-7/ffn_moe_weights-7 (reshaped),0.0007406078431372549
+1,51,node.DIV/ffn_moe_weights_norm-8/ffn_moe_weights-8 (reshaped),0.0010188627450980388
+1,51,node.DIV/ffn_moe_weights_norm-9/ffn_moe_weights-9 (reshaped),0.0008819607843137252
+1,51,node.FLASH_ATTN_EXT/__fattn__-11/Qcur-11 (view) (permuted),0.09498819607843137
+1,51,node.FLASH_ATTN_EXT/__fattn__-3/Qcur-3 (view) (permuted),0.08084927450980393
+1,51,node.FLASH_ATTN_EXT/__fattn__-7/Qcur-7 (view) (permuted),0.08523327450980393
+1,51,node.GATED_DELTA_NET/__fgdn_ar__-0/q_conv_predelta-0,0.1124095490196078
+1,51,node.GATED_DELTA_NET/__fgdn_ar__-1/q_conv_predelta-1,0.0768190588235294
+1,51,node.GATED_DELTA_NET/__fgdn_ar__-10/q_conv_predelta-10,0.07611772549019609
+1,51,node.GATED_DELTA_NET/__fgdn_ar__-12/q_conv_predelta-12,0.06695103921568626
+1,51,node.GATED_DELTA_NET/__fgdn_ar__-13/q_conv_predelta-13,0.06565929411764707
+1,51,node.GATED_DELTA_NET/__fgdn_ar__-14/q_conv_predelta-14,0.06044643137254902
+1,51,node.GATED_DELTA_NET/__fgdn_ar__-2/q_conv_predelta-2,0.07103047058823528
+1,51,node.GATED_DELTA_NET/__fgdn_ar__-4/q_conv_predelta-4,0.06698011764705881
+1,51,node.GATED_DELTA_NET/__fgdn_ar__-5/q_conv_predelta-5,0.06646782352941179
+1,51,node.GATED_DELTA_NET/__fgdn_ar__-6/q_conv_predelta-6,0.06444950980392154
+1,51,node.GATED_DELTA_NET/__fgdn_ar__-8/q_conv_predelta-8,0.06443929411764705
+1,51,node.GATED_DELTA_NET/__fgdn_ar__-9/q_conv_predelta-9,0.06496723529411765
+1,51,node.GET_ROWS/conv_states-0/cache_r_l0 (reshaped),0.006889980392156863
+1,51,node.GET_ROWS/conv_states-1/cache_r_l1 (reshaped),0.005601254901960784
+1,51,node.GET_ROWS/conv_states-10/cache_r_l10 (reshaped),0.01164874509803921
+1,51,node.GET_ROWS/conv_states-12/cache_r_l12 (reshaped),0.0062393725490196075
+1,51,node.GET_ROWS/conv_states-13/cache_r_l13 (reshaped),0.006137000000000001
+1,51,node.GET_ROWS/conv_states-14/cache_r_l14 (reshaped),0.005780058823529413
+1,51,node.GET_ROWS/conv_states-2/cache_r_l2 (reshaped),0.005718039215686272
+1,51,node.GET_ROWS/conv_states-4/cache_r_l4 (reshaped),0.006056941176470586
+1,51,node.GET_ROWS/conv_states-5/cache_r_l5 (reshaped),0.006412176470588236
+1,51,node.GET_ROWS/conv_states-6/cache_r_l6 (reshaped),0.005705176470588235
+1,51,node.GET_ROWS/conv_states-8/cache_r_l8 (reshaped),0.005650725490196079
+1,51,node.GET_ROWS/conv_states-9/cache_r_l9 (reshaped),0.006120960784313726
+1,51,node.GET_ROWS/ffn_moe_weights-0/ffn_moe_probs-0 (reshaped),0.002476882352941177
+1,51,node.GET_ROWS/ffn_moe_weights-1/ffn_moe_probs-1 (reshaped),0.002293137254901961
+1,51,node.GET_ROWS/ffn_moe_weights-10/ffn_moe_probs-10 (reshaped),0.0019406666666666665
+1,51,node.GET_ROWS/ffn_moe_weights-11/ffn_moe_probs-11 (reshaped),0.002597568627450981
+1,51,node.GET_ROWS/ffn_moe_weights-12/ffn_moe_probs-12 (reshaped),0.0023673137254901955
+1,51,node.GET_ROWS/ffn_moe_weights-13/ffn_moe_probs-13 (reshaped),0.001341019607843137
+1,51,node.GET_ROWS/ffn_moe_weights-14/ffn_moe_probs-14 (reshaped),0.0016671960784313726
+1,51,node.GET_ROWS/ffn_moe_weights-2/ffn_moe_probs-2 (reshaped),0.0015633921568627453
+1,51,node.GET_ROWS/ffn_moe_weights-3/ffn_moe_probs-3 (reshaped),0.0008592352941176471
+1,51,node.GET_ROWS/ffn_moe_weights-4/ffn_moe_probs-4 (reshaped),0.0011531960784313723
+1,51,node.GET_ROWS/ffn_moe_weights-5/ffn_moe_probs-5 (reshaped),0.0025762549019607843
+1,51,node.GET_ROWS/ffn_moe_weights-6/ffn_moe_probs-6 (reshaped),0.0016610196078431373
+1,51,node.GET_ROWS/ffn_moe_weights-7/ffn_moe_probs-7 (reshaped),0.0017582156862745097
+1,51,node.GET_ROWS/ffn_moe_weights-8/ffn_moe_probs-8 (reshaped),0.0008550196078431375
+1,51,node.GET_ROWS/ffn_moe_weights-9/ffn_moe_probs-9 (reshaped),0.001792
+1,51,node.GET_ROWS/model.input_embed/token_embd.weight,0.005739098039215685
+1,51,node.GET_ROWS/node_111/cache_r_l1 (reshaped),0.0007542745098039215
+1,51,node.GET_ROWS/node_1152/cache_r_l12 (reshaped),0.0027688823529411766
+1,51,node.GET_ROWS/node_1166/cache_s_l12 (reshaped),0.1071383137254902
+1,51,node.GET_ROWS/node_1167/cache_s_l12 (reshaped),0.008580039215686276
+1,51,node.GET_ROWS/node_125/cache_s_l1 (reshaped),0.11458470588235296
+1,51,node.GET_ROWS/node_1254/cache_r_l13 (reshaped),0.0016489607843137254
+1,51,node.GET_ROWS/node_126/cache_s_l1 (reshaped),0.0015030196078431378
+1,51,node.GET_ROWS/node_1268/cache_s_l13 (reshaped),0.10559860784313728
+1,51,node.GET_ROWS/node_1269/cache_s_l13 (reshaped),0.009092411764705884
+1,51,node.GET_ROWS/node_1356/cache_r_l14 (reshaped),0.0019519019607843137
+1,51,node.GET_ROWS/node_1370/cache_s_l14 (reshaped),0.101588568627451
+1,51,node.GET_ROWS/node_1371/cache_s_l14 (reshaped),0.006730607843137257
+1,51,node.GET_ROWS/node_213/cache_r_l2 (reshaped),0.0006730980392156864
+1,51,node.GET_ROWS/node_227/cache_s_l2 (reshaped),0.11526886274509801
+1,51,node.GET_ROWS/node_228/cache_s_l2 (reshaped),0.004482568627450982
+1,51,node.GET_ROWS/node_23/cache_s_l0 (reshaped),0.1262333529411765
+1,51,node.GET_ROWS/node_24/cache_s_l0 (reshaped),0.006683882352941177
+1,51,node.GET_ROWS/node_390/cache_r_l4 (reshaped),0.0008883137254901959
+1,51,node.GET_ROWS/node_404/cache_s_l4 (reshaped),0.10485366666666668
+1,51,node.GET_ROWS/node_405/cache_s_l4 (reshaped),0.00590513725490196
+1,51,node.GET_ROWS/node_492/cache_r_l5 (reshaped),0.001833470588235294
+1,51,node.GET_ROWS/node_506/cache_s_l5 (reshaped),0.11199278431372549
+1,51,node.GET_ROWS/node_507/cache_s_l5 (reshaped),0.0031494901960784304
+1,51,node.GET_ROWS/node_594/cache_r_l6 (reshaped),0.0025966666666666673
+1,51,node.GET_ROWS/node_608/cache_s_l6 (reshaped),0.11053643137254905
+1,51,node.GET_ROWS/node_609/cache_s_l6 (reshaped),0.003920529411764706
+1,51,node.GET_ROWS/node_771/cache_r_l8 (reshaped),0.0012294901960784312
+1,51,node.GET_ROWS/node_785/cache_s_l8 (reshaped),0.10486547058823534
+1,51,node.GET_ROWS/node_786/cache_s_l8 (reshaped),0.0073084509803921565
+1,51,node.GET_ROWS/node_873/cache_r_l9 (reshaped),0.003473803921568629
+1,51,node.GET_ROWS/node_887/cache_s_l9 (reshaped),0.10683101960784311
+1,51,node.GET_ROWS/node_888/cache_s_l9 (reshaped),0.0063083529411764715
+1,51,node.GET_ROWS/node_9/cache_r_l0 (reshaped),0.006603078431372547
+1,51,node.GET_ROWS/node_975/cache_r_l10 (reshaped),0.003536764705882354
+1,51,node.GET_ROWS/node_989/cache_s_l10 (reshaped),0.10252490196078426
+1,51,node.GET_ROWS/node_990/cache_s_l10 (reshaped),0.009593352941176475
+1,51,node.GLU/ffn_moe_swiglu-0/ffn_moe_gate-0,0.005694960784313723
+1,51,node.GLU/ffn_moe_swiglu-1/ffn_moe_gate-1,0.0022106078431372543
+1,51,node.GLU/ffn_moe_swiglu-10/ffn_moe_gate-10,0.003146313725490196
+1,51,node.GLU/ffn_moe_swiglu-11/ffn_moe_gate-11,0.0022056470588235296
+1,51,node.GLU/ffn_moe_swiglu-12/ffn_moe_gate-12,0.0033768823529411775
+1,51,node.GLU/ffn_moe_swiglu-13/ffn_moe_gate-13,0.004343470588235295
+1,51,node.GLU/ffn_moe_swiglu-14/ffn_moe_gate-14,0.0037311372549019596
+1,51,node.GLU/ffn_moe_swiglu-2/ffn_moe_gate-2,0.003358098039215686
+1,51,node.GLU/ffn_moe_swiglu-3/ffn_moe_gate-3,0.006421352941176473
+1,51,node.GLU/ffn_moe_swiglu-4/ffn_moe_gate-4,0.002825705882352941
+1,51,node.GLU/ffn_moe_swiglu-5/ffn_moe_gate-5,0.002280725490196079
+1,51,node.GLU/ffn_moe_swiglu-6/ffn_moe_gate-6,0.002369137254901961
+1,51,node.GLU/ffn_moe_swiglu-7/ffn_moe_gate-7,0.001964686274509804
+1,51,node.GLU/ffn_moe_swiglu-8/ffn_moe_gate-8,0.0024934117647058824
+1,51,node.GLU/ffn_moe_swiglu-9/ffn_moe_gate-9,0.00253021568627451
+1,51,node.GLU/ffn_swiglu-0/ffn_gate-0,0.0021982549019607845
+1,51,node.GLU/ffn_swiglu-1/ffn_gate-1,0.0016002156862745098
+1,51,node.GLU/ffn_swiglu-10/ffn_gate-10,0.0025610392156862746
+1,51,node.GLU/ffn_swiglu-11/ffn_gate-11,0.005529156862745099
+1,51,node.GLU/ffn_swiglu-12/ffn_gate-12,0.002072745098039217
+1,51,node.GLU/ffn_swiglu-13/ffn_gate-13,0.003749529411764706
+1,51,node.GLU/ffn_swiglu-14/ffn_gate-14,0.00154721568627451
+1,51,node.GLU/ffn_swiglu-2/ffn_gate-2,0.0014284901960784314
+1,51,node.GLU/ffn_swiglu-3/ffn_gate-3,0.0018177058823529411
+1,51,node.GLU/ffn_swiglu-4/ffn_gate-4,0.001056647058823529
+1,51,node.GLU/ffn_swiglu-5/ffn_gate-5,0.0019250588235294119
+1,51,node.GLU/ffn_swiglu-6/ffn_gate-6,0.0016237843137254901
+1,51,node.GLU/ffn_swiglu-7/ffn_gate-7,0.001641313725490196
+1,51,node.GLU/ffn_swiglu-8/ffn_gate-8,0.002076450980392157
+1,51,node.GLU/ffn_swiglu-9/ffn_gate-9,0.0027667843137254913
+1,51,node.MUL/attn_gated-11/attn_pregate-11,0.0033124117647058827
+1,51,node.MUL/attn_gated-3/attn_pregate-3,0.001699176470588235
+1,51,node.MUL/attn_gated-7/attn_pregate-7,0.0039221764705882345
+1,51,node.MUL/ffn_moe_weighted-0/ffn_moe_down-0,0.0077982352941176475
+1,51,node.MUL/ffn_moe_weighted-1/ffn_moe_down-1,0.005622078431372546
+1,51,node.MUL/ffn_moe_weighted-10/ffn_moe_down-10,0.005652784313725489
+1,51,node.MUL/ffn_moe_weighted-11/ffn_moe_down-11,0.005959666666666666
+1,51,node.MUL/ffn_moe_weighted-12/ffn_moe_down-12,0.005136215686274511
+1,51,node.MUL/ffn_moe_weighted-13/ffn_moe_down-13,0.004961980392156864
+1,51,node.MUL/ffn_moe_weighted-14/ffn_moe_down-14,0.006290392156862744
+1,51,node.MUL/ffn_moe_weighted-2/ffn_moe_down-2,0.004998176470588238
+1,51,node.MUL/ffn_moe_weighted-3/ffn_moe_down-3,0.00672886274509804
+1,51,node.MUL/ffn_moe_weighted-4/ffn_moe_down-4,0.004589862745098039
+1,51,node.MUL/ffn_moe_weighted-5/ffn_moe_down-5,0.005128313725490196
+1,51,node.MUL/ffn_moe_weighted-6/ffn_moe_down-6,0.0059164509803921565
+1,51,node.MUL/ffn_moe_weighted-7/ffn_moe_down-7,0.004870705882352941
+1,51,node.MUL/ffn_moe_weighted-8/ffn_moe_down-8,0.007275098039215684
+1,51,node.MUL/ffn_moe_weighted-9/ffn_moe_down-9,0.007041196078431374
+1,51,node.MUL/ffn_shexp_gated-0/ffn_shexp-0,0.0035561372549019602
+1,51,node.MUL/ffn_shexp_gated-1/ffn_shexp-1,0.003806431372549018
+1,51,node.MUL/ffn_shexp_gated-10/ffn_shexp-10,0.0038187254901960793
+1,51,node.MUL/ffn_shexp_gated-11/ffn_shexp-11,0.007235588235294116
+1,51,node.MUL/ffn_shexp_gated-12/ffn_shexp-12,0.004018470588235295
+1,51,node.MUL/ffn_shexp_gated-13/ffn_shexp-13,0.0061711960784313746
+1,51,node.MUL/ffn_shexp_gated-2/ffn_shexp-2,0.0033651176470588227
+1,51,node.MUL/ffn_shexp_gated-3/ffn_shexp-3,0.003310862745098039
+1,51,node.MUL/ffn_shexp_gated-4/ffn_shexp-4,0.0034206274509803927
+1,51,node.MUL/ffn_shexp_gated-5/ffn_shexp-5,0.00326364705882353
+1,51,node.MUL/ffn_shexp_gated-6/ffn_shexp-6,0.0032663137254901956
+1,51,node.MUL/ffn_shexp_gated-7/ffn_shexp-7,0.003755843137254903
+1,51,node.MUL/ffn_shexp_gated-8/ffn_shexp-8,0.003861509803921569
+1,51,node.MUL/ffn_shexp_gated-9/ffn_shexp-9,0.0029247843137254906
+1,51,node.MUL/gate-0/a_softplus-0,0.008995411764705885
+1,51,node.MUL/gate-1/a_softplus-1,0.0012315098039215693
+1,51,node.MUL/gate-10/a_softplus-10,0.0010720000000000003
+1,51,node.MUL/gate-12/a_softplus-12,0.002774941176470589
+1,51,node.MUL/gate-13/a_softplus-13,0.0033812156862745102
+1,51,node.MUL/gate-14/a_softplus-14,0.001554843137254902
+1,51,node.MUL/gate-2/a_softplus-2,0.0010277450980392161
+1,51,node.MUL/gate-4/a_softplus-4,0.0007602352941176471
+1,51,node.MUL/gate-5/a_softplus-5,0.0007489019607843137
+1,51,node.MUL/gate-6/a_softplus-6,0.0010431960784313724
+1,51,node.MUL/gate-8/a_softplus-8,0.0007484117647058826
+1,51,node.MUL/gate-9/a_softplus-9,0.0014258823529411761
+1,51,node.MUL/node_1023/CPU#node_1019#0,0.003112196078431372
+1,51,node.MUL/node_1200/CPU#node_1196#0,0.004281372549019608
+1,51,node.MUL/node_1302/CPU#node_1298#0,0.0020629607843137255
+1,51,node.MUL/node_1404/CPU#node_1400#0,0.004275254901960785
+1,51,node.MUL/node_159/CPU#node_155#0,0.0012041372549019607
+1,51,node.MUL/node_261/CPU#node_257#0,0.002409294117647059
+1,51,node.MUL/node_438/CPU#node_434#0,0.0026720392156862746
+1,51,node.MUL/node_540/CPU#node_536#0,0.0022473137254901965
+1,51,node.MUL/node_57/CPU#node_53#0,0.0022112156862745093
+1,51,node.MUL/node_642/CPU#node_638#0,0.003034470588235293
+1,51,node.MUL/node_819/CPU#node_815#0,0.002384705882352942
+1,51,node.MUL/node_921/CPU#node_917#0,0.0016257843137254895
+1,51,node.MUL_MAT/Kcur-11/blk.11.attn_k.weight,0.016975509803921564
+1,51,node.MUL_MAT/Kcur-3/blk.3.attn_k.weight,0.01593309803921569
+1,51,node.MUL_MAT/Kcur-7/blk.7.attn_k.weight,0.01654021568627451
+1,51,node.MUL_MAT/Qcur_full-11/blk.11.attn_q.weight,0.20483623529411768
+1,51,node.MUL_MAT/Qcur_full-3/blk.3.attn_q.weight,0.20821550980392156
+1,51,node.MUL_MAT/Qcur_full-7/blk.7.attn_q.weight,0.20600245098039222
+1,51,node.MUL_MAT/Vcur-11/blk.11.attn_v.weight,0.017702627450980397
+1,51,node.MUL_MAT/Vcur-3/blk.3.attn_v.weight,0.022983803921568634
+1,51,node.MUL_MAT/Vcur-7/blk.7.attn_v.weight,0.021328019607843137
+1,51,node.MUL_MAT/attn_output-11/blk.11.attn_output.weight,0.13253513725490196
+1,51,node.MUL_MAT/attn_output-3/blk.3.attn_output.weight,0.12364349019607838
+1,51,node.MUL_MAT/attn_output-7/blk.7.attn_output.weight,0.12184568627450984
+1,51,node.MUL_MAT/ffn_gate-0/blk.0.ffn_gate_shexp.weight,0.019765803921568625
+1,51,node.MUL_MAT/ffn_gate-1/blk.1.ffn_gate_shexp.weight,0.017683941176470583
+1,51,node.MUL_MAT/ffn_gate-10/blk.10.ffn_gate_shexp.weight,0.016623215686274506
+1,51,node.MUL_MAT/ffn_gate-11/blk.11.ffn_gate_shexp.weight,0.02185107843137254
+1,51,node.MUL_MAT/ffn_gate-12/blk.12.ffn_gate_shexp.weight,0.017275803921568623
+1,51,node.MUL_MAT/ffn_gate-13/blk.13.ffn_gate_shexp.weight,0.01722082352941176
+1,51,node.MUL_MAT/ffn_gate-14/blk.14.ffn_gate_shexp.weight,0.021453980392156853
+1,51,node.MUL_MAT/ffn_gate-2/blk.2.ffn_gate_shexp.weight,0.016988960784313726
+1,51,node.MUL_MAT/ffn_gate-3/blk.3.ffn_gate_shexp.weight,0.022232117647058822
+1,51,node.MUL_MAT/ffn_gate-4/blk.4.ffn_gate_shexp.weight,0.014370215686274508
+1,51,node.MUL_MAT/ffn_gate-5/blk.5.ffn_gate_shexp.weight,0.01688050980392157
+1,51,node.MUL_MAT/ffn_gate-6/blk.6.ffn_gate_shexp.weight,0.016676529411764708
+1,51,node.MUL_MAT/ffn_gate-7/blk.7.ffn_gate_shexp.weight,0.026367784313725485
+1,51,node.MUL_MAT/ffn_gate-8/blk.8.ffn_gate_shexp.weight,0.01656801960784314
+1,51,node.MUL_MAT/ffn_gate-9/blk.9.ffn_gate_shexp.weight,0.022414588235294113
+1,51,node.MUL_MAT/ffn_moe_logits_masked-0/blk.0.ffn_gate_inp.weight,0.04581023529411763
+1,51,node.MUL_MAT/ffn_moe_logits_masked-1/blk.1.ffn_gate_inp.weight,0.04901827450980391
+1,51,node.MUL_MAT/ffn_moe_logits_masked-10/blk.10.ffn_gate_inp.weight,0.03818837254901961
+1,51,node.MUL_MAT/ffn_moe_logits_masked-11/blk.11.ffn_gate_inp.weight,0.04233417647058824
+1,51,node.MUL_MAT/ffn_moe_logits_masked-12/blk.12.ffn_gate_inp.weight,0.038791686274509796
+1,51,node.MUL_MAT/ffn_moe_logits_masked-13/blk.13.ffn_gate_inp.weight,0.03443047058823529
+1,51,node.MUL_MAT/ffn_moe_logits_masked-14/blk.14.ffn_gate_inp.weight,0.03626827450980392
+1,51,node.MUL_MAT/ffn_moe_logits_masked-2/blk.2.ffn_gate_inp.weight,0.048070705882352925
+1,51,node.MUL_MAT/ffn_moe_logits_masked-3/blk.3.ffn_gate_inp.weight,0.040438176470588234
+1,51,node.MUL_MAT/ffn_moe_logits_masked-4/blk.4.ffn_gate_inp.weight,0.04064288235294118
+1,51,node.MUL_MAT/ffn_moe_logits_masked-5/blk.5.ffn_gate_inp.weight,0.04360835294117647
+1,51,node.MUL_MAT/ffn_moe_logits_masked-6/blk.6.ffn_gate_inp.weight,0.03870307843137255
+1,51,node.MUL_MAT/ffn_moe_logits_masked-7/blk.7.ffn_gate_inp.weight,0.0417223725490196
+1,51,node.MUL_MAT/ffn_moe_logits_masked-8/blk.8.ffn_gate_inp.weight,0.03924835294117646
+1,51,node.MUL_MAT/ffn_moe_logits_masked-9/blk.9.ffn_gate_inp.weight,0.044832294117647054
+1,51,node.MUL_MAT/ffn_shexp-0/blk.0.ffn_down_shexp.weight,0.022292450980392158
+1,51,node.MUL_MAT/ffn_shexp-1/blk.1.ffn_down_shexp.weight,0.023710941176470587
+1,51,node.MUL_MAT/ffn_shexp-10/blk.10.ffn_down_shexp.weight,0.02348480392156863
+1,51,node.MUL_MAT/ffn_shexp-11/blk.11.ffn_down_shexp.weight,0.02068578431372549
+1,51,node.MUL_MAT/ffn_shexp-12/blk.12.ffn_down_shexp.weight,0.01989160784313725
+1,51,node.MUL_MAT/ffn_shexp-13/blk.13.ffn_down_shexp.weight,0.023921784313725495
+1,51,node.MUL_MAT/ffn_shexp-14/blk.14.ffn_down_shexp.weight,0.018511058823529408
+1,51,node.MUL_MAT/ffn_shexp-2/blk.2.ffn_down_shexp.weight,0.024888450980392163
+1,51,node.MUL_MAT/ffn_shexp-3/blk.3.ffn_down_shexp.weight,0.022736764705882352
+1,51,node.MUL_MAT/ffn_shexp-4/blk.4.ffn_down_shexp.weight,0.02086198039215686
+1,51,node.MUL_MAT/ffn_shexp-5/blk.5.ffn_down_shexp.weight,0.01601250980392157
+1,51,node.MUL_MAT/ffn_shexp-6/blk.6.ffn_down_shexp.weight,0.015019450980392157
+1,51,node.MUL_MAT/ffn_shexp-7/blk.7.ffn_down_shexp.weight,0.023154333333333332
+1,51,node.MUL_MAT/ffn_shexp-8/blk.8.ffn_down_shexp.weight,0.017750431372549016
+1,51,node.MUL_MAT/ffn_shexp-9/blk.9.ffn_down_shexp.weight,0.023702078431372557
+1,51,node.MUL_MAT/ffn_up-0/blk.0.ffn_up_shexp.weight,0.020066764705882346
+1,51,node.MUL_MAT/ffn_up-1/blk.1.ffn_up_shexp.weight,0.019710921568627447
+1,51,node.MUL_MAT/ffn_up-10/blk.10.ffn_up_shexp.weight,0.017307901960784314
+1,51,node.MUL_MAT/ffn_up-11/blk.11.ffn_up_shexp.weight,0.026440019607843132
+1,51,node.MUL_MAT/ffn_up-12/blk.12.ffn_up_shexp.weight,0.018160137254901964
+1,51,node.MUL_MAT/ffn_up-13/blk.13.ffn_up_shexp.weight,0.016304058823529415
+1,51,node.MUL_MAT/ffn_up-14/blk.14.ffn_up_shexp.weight,0.017899725490196076
+1,51,node.MUL_MAT/ffn_up-2/blk.2.ffn_up_shexp.weight,0.0167764705882353
+1,51,node.MUL_MAT/ffn_up-3/blk.3.ffn_up_shexp.weight,0.016074490196078425
+1,51,node.MUL_MAT/ffn_up-4/blk.4.ffn_up_shexp.weight,0.01488452941176471
+1,51,node.MUL_MAT/ffn_up-5/blk.5.ffn_up_shexp.weight,0.015415862745098043
+1,51,node.MUL_MAT/ffn_up-6/blk.6.ffn_up_shexp.weight,0.01671694117647059
+1,51,node.MUL_MAT/ffn_up-7/blk.7.ffn_up_shexp.weight,0.015899117647058824
+1,51,node.MUL_MAT/ffn_up-8/blk.8.ffn_up_shexp.weight,0.016882490196078428
+1,51,node.MUL_MAT/ffn_up-9/blk.9.ffn_up_shexp.weight,0.021012862745098046
+1,51,node.MUL_MAT/linear_attn_out-0/blk.0.ssm_out.weight,0.11915329411764705
+1,51,node.MUL_MAT/linear_attn_out-1/blk.1.ssm_out.weight,0.11536241176470588
+1,51,node.MUL_MAT/linear_attn_out-10/blk.10.ssm_out.weight,0.11410599999999994
+1,51,node.MUL_MAT/linear_attn_out-12/blk.12.ssm_out.weight,0.11819054901960785
+1,51,node.MUL_MAT/linear_attn_out-13/blk.13.ssm_out.weight,0.11472337254901958
+1,51,node.MUL_MAT/linear_attn_out-14/blk.14.ssm_out.weight,0.1211264509803922
+1,51,node.MUL_MAT/linear_attn_out-2/blk.2.ssm_out.weight,0.11584682352941178
+1,51,node.MUL_MAT/linear_attn_out-4/blk.4.ssm_out.weight,0.10685168627450979
+1,51,node.MUL_MAT/linear_attn_out-5/blk.5.ssm_out.weight,0.10969209803921567
+1,51,node.MUL_MAT/linear_attn_out-6/blk.6.ssm_out.weight,0.11284517647058823
+1,51,node.MUL_MAT/linear_attn_out-8/blk.8.ssm_out.weight,0.11761629411764705
+1,51,node.MUL_MAT/linear_attn_out-9/blk.9.ssm_out.weight,0.11097343137254903
+1,51,node.MUL_MAT/node_1002/blk.10.ssm_alpha.weight,0.00383656862745098
+1,51,node.MUL_MAT/node_1008/blk.10.ssm_beta.weight,0.005639686274509805
+1,51,node.MUL_MAT/node_115/blk.1.attn_qkv.weight,0.3123366862745098
+1,51,node.MUL_MAT/node_1156/blk.12.attn_qkv.weight,0.2085576274509804
+1,51,node.MUL_MAT/node_1179/blk.12.ssm_alpha.weight,0.00661570588235294
+1,51,node.MUL_MAT/node_1185/blk.12.ssm_beta.weight,0.004893294117647058
+1,51,node.MUL_MAT/node_1258/blk.13.attn_qkv.weight,0.3093430980392156
+1,51,node.MUL_MAT/node_1281/blk.13.ssm_alpha.weight,0.004669647058823529
+1,51,node.MUL_MAT/node_1287/blk.13.ssm_beta.weight,0.0031650392156862737
+1,51,node.MUL_MAT/node_13/blk.0.attn_qkv.weight,0.3474483921568627
+1,51,node.MUL_MAT/node_1360/blk.14.attn_qkv.weight,0.2066915294117647
+1,51,node.MUL_MAT/node_138/blk.1.ssm_alpha.weight,0.005818294117647058
+1,51,node.MUL_MAT/node_1383/blk.14.ssm_alpha.weight,0.005885627450980395
+1,51,node.MUL_MAT/node_1389/blk.14.ssm_beta.weight,0.004950039215686275
+1,51,node.MUL_MAT/node_144/blk.1.ssm_beta.weight,0.00262564705882353
+1,51,node.MUL_MAT/node_217/blk.2.attn_qkv.weight,0.3062763921568627
+1,51,node.MUL_MAT/node_240/blk.2.ssm_alpha.weight,0.0029966078431372554
+1,51,node.MUL_MAT/node_246/blk.2.ssm_beta.weight,0.0025490392156862747
+1,51,node.MUL_MAT/node_36/blk.0.ssm_alpha.weight,0.006576176470588236
+1,51,node.MUL_MAT/node_394/blk.4.attn_qkv.weight,0.2943909215686275
+1,51,node.MUL_MAT/node_417/blk.4.ssm_alpha.weight,0.0036064509803921565
+1,51,node.MUL_MAT/node_42/blk.0.ssm_beta.weight,0.0039236666666666664
+1,51,node.MUL_MAT/node_423/blk.4.ssm_beta.weight,0.003317490196078432
+1,51,node.MUL_MAT/node_496/blk.5.attn_qkv.weight,0.20640741176470584
+1,51,node.MUL_MAT/node_519/blk.5.ssm_alpha.weight,0.003960156862745096
+1,51,node.MUL_MAT/node_525/blk.5.ssm_beta.weight,0.0025052745098039213
+1,51,node.MUL_MAT/node_598/blk.6.attn_qkv.weight,0.20234176470588244
+1,51,node.MUL_MAT/node_621/blk.6.ssm_alpha.weight,0.003685509803921569
+1,51,node.MUL_MAT/node_627/blk.6.ssm_beta.weight,0.0030811960784313717
+1,51,node.MUL_MAT/node_775/blk.8.attn_qkv.weight,0.19869703921568624
+1,51,node.MUL_MAT/node_798/blk.8.ssm_alpha.weight,0.0036502549019607855
+1,51,node.MUL_MAT/node_804/blk.8.ssm_beta.weight,0.002417470588235294
+1,51,node.MUL_MAT/node_877/blk.9.attn_qkv.weight,0.20308319607843134
+1,51,node.MUL_MAT/node_900/blk.9.ssm_alpha.weight,0.004435058823529411
+1,51,node.MUL_MAT/node_906/blk.9.ssm_beta.weight,0.002298137254901961
+1,51,node.MUL_MAT/node_979/blk.10.attn_qkv.weight,0.30712960784313736
+1,51,node.MUL_MAT/shared_expert_gate-0/blk.0.ffn_gate_inp_shexp.weight,0.0019771176470588236
+1,51,node.MUL_MAT/shared_expert_gate-1/blk.1.ffn_gate_inp_shexp.weight,0.003315862745098039
+1,51,node.MUL_MAT/shared_expert_gate-10/blk.10.ffn_gate_inp_shexp.weight,0.0034684117647058818
+1,51,node.MUL_MAT/shared_expert_gate-11/blk.11.ffn_gate_inp_shexp.weight,0.026513254901960784
+1,51,node.MUL_MAT/shared_expert_gate-12/blk.12.ffn_gate_inp_shexp.weight,0.004169176470588235
+1,51,node.MUL_MAT/shared_expert_gate-13/blk.13.ffn_gate_inp_shexp.weight,0.003323156862745098
+1,51,node.MUL_MAT/shared_expert_gate-14/blk.14.ffn_gate_inp_shexp.weight,0.002942882352941176
+1,51,node.MUL_MAT/shared_expert_gate-2/blk.2.ffn_gate_inp_shexp.weight,0.005077803921568627
+1,51,node.MUL_MAT/shared_expert_gate-3/blk.3.ffn_gate_inp_shexp.weight,0.002881588235294119
+1,51,node.MUL_MAT/shared_expert_gate-4/blk.4.ffn_gate_inp_shexp.weight,0.002339901960784314
+1,51,node.MUL_MAT/shared_expert_gate-5/blk.5.ffn_gate_inp_shexp.weight,0.0030235882352941178
+1,51,node.MUL_MAT/shared_expert_gate-6/blk.6.ffn_gate_inp_shexp.weight,0.0028476666666666663
+1,51,node.MUL_MAT/shared_expert_gate-7/blk.7.ffn_gate_inp_shexp.weight,0.0037106078431372548
+1,51,node.MUL_MAT/shared_expert_gate-8/blk.8.ffn_gate_inp_shexp.weight,0.004511431372549019
+1,51,node.MUL_MAT/shared_expert_gate-9/blk.9.ffn_gate_inp_shexp.weight,0.00642313725490196
+1,51,node.MUL_MAT/z-0/blk.0.attn_gate.weight,0.12445203921568626
+1,51,node.MUL_MAT/z-1/blk.1.attn_gate.weight,0.12005929411764711
+1,51,node.MUL_MAT/z-10/blk.10.attn_gate.weight,0.12528399999999998
+1,51,node.MUL_MAT/z-12/blk.12.attn_gate.weight,0.12494237254901962
+1,51,node.MUL_MAT/z-13/blk.13.attn_gate.weight,0.11678882352941172
+1,51,node.MUL_MAT/z-14/blk.14.attn_gate.weight,0.11713290196078432
+1,51,node.MUL_MAT/z-2/blk.2.attn_gate.weight,0.12005699999999997
+1,51,node.MUL_MAT/z-4/blk.4.attn_gate.weight,0.10986637254901961
+1,51,node.MUL_MAT/z-5/blk.5.attn_gate.weight,0.1200075098039216
+1,51,node.MUL_MAT/z-6/blk.6.attn_gate.weight,0.11073764705882352
+1,51,node.MUL_MAT/z-8/blk.8.attn_gate.weight,0.10985613725490194
+1,51,node.MUL_MAT/z-9/blk.9.attn_gate.weight,0.11761021568627451
+1,51,node.MUL_MAT_ID/ffn_moe_down-0/blk.0.ffn_down_exps.weight,0.17174649019607843
+1,51,node.MUL_MAT_ID/ffn_moe_down-1/blk.1.ffn_down_exps.weight,0.1714629215686275
+1,51,node.MUL_MAT_ID/ffn_moe_down-10/blk.10.ffn_down_exps.weight,0.16374019607843143
+1,51,node.MUL_MAT_ID/ffn_moe_down-11/blk.11.ffn_down_exps.weight,0.12353635294117649
+1,51,node.MUL_MAT_ID/ffn_moe_down-12/blk.12.ffn_down_exps.weight,0.12178535294117647
+1,51,node.MUL_MAT_ID/ffn_moe_down-13/blk.13.ffn_down_exps.weight,0.16556274509803917
+1,51,node.MUL_MAT_ID/ffn_moe_down-14/blk.14.ffn_down_exps.weight,0.12090547058823528
+1,51,node.MUL_MAT_ID/ffn_moe_down-2/blk.2.ffn_down_exps.weight,0.1629232549019608
+1,51,node.MUL_MAT_ID/ffn_moe_down-3/blk.3.ffn_down_exps.weight,0.16480172549019606
+1,51,node.MUL_MAT_ID/ffn_moe_down-4/blk.4.ffn_down_exps.weight,0.1610105294117647
+1,51,node.MUL_MAT_ID/ffn_moe_down-5/blk.5.ffn_down_exps.weight,0.11557135294117649
+1,51,node.MUL_MAT_ID/ffn_moe_down-6/blk.6.ffn_down_exps.weight,0.11228184313725485
+1,51,node.MUL_MAT_ID/ffn_moe_down-7/blk.7.ffn_down_exps.weight,0.15817754901960787
+1,51,node.MUL_MAT_ID/ffn_moe_down-8/blk.8.ffn_down_exps.weight,0.11592280392156865
+1,51,node.MUL_MAT_ID/ffn_moe_down-9/blk.9.ffn_down_exps.weight,0.12544666666666668
+1,51,node.MUL_MAT_ID/ffn_moe_gate-0/blk.0.ffn_gate_exps.weight,0.12068482352941175
+1,51,node.MUL_MAT_ID/ffn_moe_gate-1/blk.1.ffn_gate_exps.weight,0.12088135294117645
+1,51,node.MUL_MAT_ID/ffn_moe_gate-10/blk.10.ffn_gate_exps.weight,0.11089782352941172
+1,51,node.MUL_MAT_ID/ffn_moe_gate-11/blk.11.ffn_gate_exps.weight,0.1172170980392157
+1,51,node.MUL_MAT_ID/ffn_moe_gate-12/blk.12.ffn_gate_exps.weight,0.11338356862745091
+1,51,node.MUL_MAT_ID/ffn_moe_gate-13/blk.13.ffn_gate_exps.weight,0.11074607843137256
+1,51,node.MUL_MAT_ID/ffn_moe_gate-14/blk.14.ffn_gate_exps.weight,0.12357699999999998
+1,51,node.MUL_MAT_ID/ffn_moe_gate-2/blk.2.ffn_gate_exps.weight,0.11332988235294121
+1,51,node.MUL_MAT_ID/ffn_moe_gate-3/blk.3.ffn_gate_exps.weight,0.11671437254901956
+1,51,node.MUL_MAT_ID/ffn_moe_gate-4/blk.4.ffn_gate_exps.weight,0.11577762745098034
+1,51,node.MUL_MAT_ID/ffn_moe_gate-5/blk.5.ffn_gate_exps.weight,0.1107597058823529
+1,51,node.MUL_MAT_ID/ffn_moe_gate-6/blk.6.ffn_gate_exps.weight,0.11113005882352944
+1,51,node.MUL_MAT_ID/ffn_moe_gate-7/blk.7.ffn_gate_exps.weight,0.11328635294117648
+1,51,node.MUL_MAT_ID/ffn_moe_gate-8/blk.8.ffn_gate_exps.weight,0.11352478431372545
+1,51,node.MUL_MAT_ID/ffn_moe_gate-9/blk.9.ffn_gate_exps.weight,0.12379645098039212
+1,51,node.MUL_MAT_ID/ffn_moe_up-0/blk.0.ffn_up_exps.weight,0.12006676470588232
+1,51,node.MUL_MAT_ID/ffn_moe_up-1/blk.1.ffn_up_exps.weight,0.11366586274509803
+1,51,node.MUL_MAT_ID/ffn_moe_up-10/blk.10.ffn_up_exps.weight,0.11481209803921566
+1,51,node.MUL_MAT_ID/ffn_moe_up-11/blk.11.ffn_up_exps.weight,0.114063
+1,51,node.MUL_MAT_ID/ffn_moe_up-12/blk.12.ffn_up_exps.weight,0.11275607843137254
+1,51,node.MUL_MAT_ID/ffn_moe_up-13/blk.13.ffn_up_exps.weight,0.11843268627450983
+1,51,node.MUL_MAT_ID/ffn_moe_up-14/blk.14.ffn_up_exps.weight,0.119792137254902
+1,51,node.MUL_MAT_ID/ffn_moe_up-2/blk.2.ffn_up_exps.weight,0.11102556862745097
+1,51,node.MUL_MAT_ID/ffn_moe_up-3/blk.3.ffn_up_exps.weight,0.11365352941176468
+1,51,node.MUL_MAT_ID/ffn_moe_up-4/blk.4.ffn_up_exps.weight,0.1182877450980392
+1,51,node.MUL_MAT_ID/ffn_moe_up-5/blk.5.ffn_up_exps.weight,0.11127405882352939
+1,51,node.MUL_MAT_ID/ffn_moe_up-6/blk.6.ffn_up_exps.weight,0.10727874509803924
+1,51,node.MUL_MAT_ID/ffn_moe_up-7/blk.7.ffn_up_exps.weight,0.11509384313725494
+1,51,node.MUL_MAT_ID/ffn_moe_up-8/blk.8.ffn_up_exps.weight,0.11402074509803922
+1,51,node.MUL_MAT_ID/ffn_moe_up-9/blk.9.ffn_up_exps.weight,0.12822196078431372
+1,51,node.RMS_NORM/node_1173/q_conv-12,0.001690392156862746
+1,51,node.RMS_NORM/node_1176/k_conv-12,0.001715372549019608
+1,51,node.RMS_NORM/node_1275/q_conv-13,0.0017403333333333333
+1,51,node.RMS_NORM/node_1278/k_conv-13,0.0016004313725490199
+1,51,node.RMS_NORM/node_132/q_conv-1,0.0014676470588235295
+1,51,node.RMS_NORM/node_135/k_conv-1,0.0018595294117647054
+1,51,node.RMS_NORM/node_1377/q_conv-14,0.0019082745098039226
+1,51,node.RMS_NORM/node_1380/k_conv-14,0.0015515098039215684
+1,51,node.RMS_NORM/node_234/q_conv-2,0.001650607843137255
+1,51,node.RMS_NORM/node_237/k_conv-2,0.0016333921568627452
+1,51,node.RMS_NORM/node_30/q_conv-0,0.0016157843137254895
+1,51,node.RMS_NORM/node_33/k_conv-0,0.0018170392156862743
+1,51,node.RMS_NORM/node_411/q_conv-4,0.0012035098039215686
+1,51,node.RMS_NORM/node_414/k_conv-4,0.0010059411764705884
+1,51,node.RMS_NORM/node_513/q_conv-5,0.0018741960784313726
+1,51,node.RMS_NORM/node_516/k_conv-5,0.0010988627450980392
+1,51,node.RMS_NORM/node_615/q_conv-6,0.0014530588235294117
+1,51,node.RMS_NORM/node_618/k_conv-6,0.0013035294117647058
+1,51,node.RMS_NORM/node_792/q_conv-8,0.003409784313725491
+1,51,node.RMS_NORM/node_795/k_conv-8,0.0021440000000000005
+1,51,node.RMS_NORM/node_894/q_conv-9,0.001405823529411765
+1,51,node.RMS_NORM/node_897/k_conv-9,0.0022968627450980395
+1,51,node.RMS_NORM/node_996/q_conv-10,0.001983470588235294
+1,51,node.RMS_NORM/node_999/k_conv-10,0.0018211372549019609
+1,51,node.RMS_NORM/norm-0/attn_output-0,0.0013089019607843142
+1,51,node.RMS_NORM/norm-0/attn_residual-0,0.003708215686274512
+1,51,node.RMS_NORM/norm-0/model.input_embed,0.005770627450980392
+1,51,node.RMS_NORM/norm-1/attn_output-1,0.0015485294117647058
+1,51,node.RMS_NORM/norm-1/attn_residual-1,0.0026084509803921572
+1,51,node.RMS_NORM/norm-1/l_out-0,0.002388372549019608
+1,51,node.RMS_NORM/norm-10/attn_output-10,0.001090372549019608
+1,51,node.RMS_NORM/norm-10/attn_residual-10,0.0038066862745098047
+1,51,node.RMS_NORM/norm-10/l_out-9,0.004259843137254903
+1,51,node.RMS_NORM/norm-11/Kcur-11 (reshaped),0.0017610784313725487
+1,51,node.RMS_NORM/norm-11/Qcur_reshaped-11,0.0025036862745098044
+1,51,node.RMS_NORM/norm-11/attn_residual-11,0.005155215686274511
+1,51,node.RMS_NORM/norm-11/l_out-10,0.0040775882352941184
+1,51,node.RMS_NORM/norm-12/attn_output-12,0.001170411764705882
+1,51,node.RMS_NORM/norm-12/attn_residual-12,0.005887254901960783
+1,51,node.RMS_NORM/norm-12/l_out-11,0.0050048235294117656
+1,51,node.RMS_NORM/norm-13/attn_output-13,0.0011225882352941172
+1,51,node.RMS_NORM/norm-13/attn_residual-13,0.0029327254901960796
+1,51,node.RMS_NORM/norm-13/l_out-12,0.0034217254901960795
+1,51,node.RMS_NORM/norm-14/attn_output-14,0.0011163529411764705
+1,51,node.RMS_NORM/norm-14/attn_residual-14,0.003451921568627452
+1,51,node.RMS_NORM/norm-14/l_out-13,0.0034999019607843134
+1,51,node.RMS_NORM/norm-2/attn_output-2,0.0011862941176470586
+1,51,node.RMS_NORM/norm-2/attn_residual-2,0.002707294117647058
+1,51,node.RMS_NORM/norm-2/l_out-1,0.0031420980392156874
+1,51,node.RMS_NORM/norm-3/Kcur-3 (reshaped),0.0018961960784313722
+1,51,node.RMS_NORM/norm-3/Qcur_reshaped-3,0.004941372549019608
+1,51,node.RMS_NORM/norm-3/attn_residual-3,0.003991509803921567
+1,51,node.RMS_NORM/norm-3/l_out-2,0.0031648627450980397
+1,51,node.RMS_NORM/norm-4/attn_output-4,0.001486725490196078
+1,51,node.RMS_NORM/norm-4/attn_residual-4,0.002404156862745098
+1,51,node.RMS_NORM/norm-4/l_out-3,0.002761156862745099
+1,51,node.RMS_NORM/norm-5/attn_output-5,0.0011420392156862747
+1,51,node.RMS_NORM/norm-5/attn_residual-5,0.002746529411764706
+1,51,node.RMS_NORM/norm-5/l_out-4,0.003098803921568628
+1,51,node.RMS_NORM/norm-6/attn_output-6,0.0011226274509803923
+1,51,node.RMS_NORM/norm-6/attn_residual-6,0.004808333333333334
+1,51,node.RMS_NORM/norm-6/l_out-5,0.003305509803921568
+1,51,node.RMS_NORM/norm-7/Kcur-7 (reshaped),0.00145643137254902
+1,51,node.RMS_NORM/norm-7/Qcur_reshaped-7,0.0024545882352941186
+1,51,node.RMS_NORM/norm-7/attn_residual-7,0.003418980392156864
+1,51,node.RMS_NORM/norm-7/l_out-6,0.003379137254901961
+1,51,node.RMS_NORM/norm-8/attn_output-8,0.0017863725490196076
+1,51,node.RMS_NORM/norm-8/attn_residual-8,0.00330256862745098
+1,51,node.RMS_NORM/norm-8/l_out-7,0.0026407647058823537
+1,51,node.RMS_NORM/norm-9/attn_output-9,0.0011251176470588233
+1,51,node.RMS_NORM/norm-9/attn_residual-9,0.0029849019607843127
+1,51,node.RMS_NORM/norm-9/l_out-8,0.0034843921568627452
+1,51,node.ROPE/Kcur-11/Kcur_normed-11,0.0025677450980392167
+1,51,node.ROPE/Kcur-3/Kcur_normed-3,0.004980509803921569
+1,51,node.ROPE/Kcur-7/Kcur_normed-7,0.002455490196078431
+1,51,node.ROPE/Qcur-11/Qcur_normed-11,0.004052176470588236
+1,51,node.ROPE/Qcur-3/Qcur_normed-3,0.004925960784313724
+1,51,node.ROPE/Qcur-7/Qcur_normed-7,0.004461235294117647
+1,51,node.SCALE/cache_r_l0 (reshaped) (view) (view)/cache_r_l0 (reshaped) (view),0.001166078431372549
+1,51,node.SCALE/cache_r_l1 (reshaped) (view) (view)/cache_r_l1 (reshaped) (view),0.0008480784313725488
+1,51,node.SCALE/cache_r_l10 (reshaped) (view) (view)/cache_r_l10 (reshaped) (view),0.0028408823529411766
+1,51,node.SCALE/cache_r_l12 (reshaped) (view) (view)/cache_r_l12 (reshaped) (view),0.0030581960784313725
+1,51,node.SCALE/cache_r_l13 (reshaped) (view) (view)/cache_r_l13 (reshaped) (view),0.0022763921568627445
+1,51,node.SCALE/cache_r_l14 (reshaped) (view) (view)/cache_r_l14 (reshaped) (view),0.0013537058823529415
+1,51,node.SCALE/cache_r_l2 (reshaped) (view) (view)/cache_r_l2 (reshaped) (view),0.0009248039215686276
+1,51,node.SCALE/cache_r_l4 (reshaped) (view) (view)/cache_r_l4 (reshaped) (view),0.0007682941176470589
+1,51,node.SCALE/cache_r_l5 (reshaped) (view) (view)/cache_r_l5 (reshaped) (view),0.0007580980392156866
+1,51,node.SCALE/cache_r_l6 (reshaped) (view) (view)/cache_r_l6 (reshaped) (view),0.000920235294117647
+1,51,node.SCALE/cache_r_l8 (reshaped) (view) (view)/cache_r_l8 (reshaped) (view),0.0006029607843137253
+1,51,node.SCALE/cache_r_l9 (reshaped) (view) (view)/cache_r_l9 (reshaped) (view),0.0009401960784313725
+1,51,node.SCALE/cache_s_l0 (reshaped) (view) (view)/cache_s_l0 (reshaped) (view),0.0010320000000000001
+1,51,node.SCALE/cache_s_l1 (reshaped) (view) (view)/cache_s_l1 (reshaped) (view),0.0016199411764705888
+1,51,node.SCALE/cache_s_l10 (reshaped) (view) (view)/cache_s_l10 (reshaped) (view),0.001460333333333333
+1,51,node.SCALE/cache_s_l12 (reshaped) (view) (view)/cache_s_l12 (reshaped) (view),0.00556437254901961
+1,51,node.SCALE/cache_s_l13 (reshaped) (view) (view)/cache_s_l13 (reshaped) (view),0.0020341372549019603
+1,51,node.SCALE/cache_s_l14 (reshaped) (view) (view)/cache_s_l14 (reshaped) (view),0.0008683725490196082
+1,51,node.SCALE/cache_s_l2 (reshaped) (view) (view)/cache_s_l2 (reshaped) (view),0.0011658431372549023
+1,51,node.SCALE/cache_s_l4 (reshaped) (view) (view)/cache_s_l4 (reshaped) (view),0.0014525686274509805
+1,51,node.SCALE/cache_s_l5 (reshaped) (view) (view)/cache_s_l5 (reshaped) (view),0.001968960784313725
+1,51,node.SCALE/cache_s_l6 (reshaped) (view) (view)/cache_s_l6 (reshaped) (view),0.0011929607843137254
+1,51,node.SCALE/cache_s_l8 (reshaped) (view) (view)/cache_s_l8 (reshaped) (view),0.000994450980392157
+1,51,node.SCALE/cache_s_l9 (reshaped) (view) (view)/cache_s_l9 (reshaped) (view),0.0011007450980392156
+1,51,node.SCALE/k_conv_predelta-0/node_33,0.014196549019607846
+1,51,node.SCALE/k_conv_predelta-1/node_135,0.00137643137254902
+1,51,node.SCALE/k_conv_predelta-10/node_999,0.001293549019607843
+1,51,node.SCALE/k_conv_predelta-12/node_1176,0.0013616862745098037
+1,51,node.SCALE/k_conv_predelta-13/node_1278,0.0017594117647058815
+1,51,node.SCALE/k_conv_predelta-14/node_1380,0.0019224705882352944
+1,51,node.SCALE/k_conv_predelta-2/node_237,0.000719235294117647
+1,51,node.SCALE/k_conv_predelta-4/node_414,0.0011527058823529407
+1,51,node.SCALE/k_conv_predelta-5/node_516,0.0006883725490196077
+1,51,node.SCALE/k_conv_predelta-6/node_618,0.0009130588235294118
+1,51,node.SCALE/k_conv_predelta-8/node_795,0.0016712941176470584
+1,51,node.SCALE/k_conv_predelta-9/node_897,0.0025131372549019614
+1,51,node.SCALE/q_conv_predelta-0/node_30,0.003143960784313725
+1,51,node.SCALE/q_conv_predelta-1/node_132,0.0014908235294117658
+1,51,node.SCALE/q_conv_predelta-10/node_996,0.001684411764705882
+1,51,node.SCALE/q_conv_predelta-12/node_1173,0.0021884313725490196
+1,51,node.SCALE/q_conv_predelta-13/node_1275,0.0024917450980392157
+1,51,node.SCALE/q_conv_predelta-14/node_1377,0.0013833529411764705
+1,51,node.SCALE/q_conv_predelta-2/node_234,0.0018552352941176476
+1,51,node.SCALE/q_conv_predelta-4/node_411,0.0010900980392156863
+1,51,node.SCALE/q_conv_predelta-5/node_513,0.0011295686274509806
+1,51,node.SCALE/q_conv_predelta-6/node_615,0.001961509803921569
+1,51,node.SCALE/q_conv_predelta-8/node_792,0.0018406274509803922
+1,51,node.SCALE/q_conv_predelta-9/node_894,0.0012098627450980387
+1,51,node.SET_ROWS/cache_k_l11 (view)/Kcur-11 (view),0.0014105490196078432
+1,51,node.SET_ROWS/cache_k_l3 (view)/Kcur-3 (view),0.001927019607843137
+1,51,node.SET_ROWS/cache_k_l7 (view)/Kcur-7 (view),0.0014154313725490198
+1,51,node.SET_ROWS/cache_v_l11 (view)/Vcur-11 (view),0.0035815882352941177
+1,51,node.SET_ROWS/cache_v_l3 (view)/Vcur-3 (view),0.003685039215686274
+1,51,node.SET_ROWS/cache_v_l7 (view)/Vcur-7 (view),0.0012610784313725496
+1,51,node.SOFT_MAX/ffn_moe_probs-0/ffn_moe_logits_masked-0,0.010449333333333335
+1,51,node.SOFT_MAX/ffn_moe_probs-1/ffn_moe_logits_masked-1,0.0029707058823529413
+1,51,node.SOFT_MAX/ffn_moe_probs-10/ffn_moe_logits_masked-10,0.0026431764705882347
+1,51,node.SOFT_MAX/ffn_moe_probs-11/ffn_moe_logits_masked-11,0.003577137254901961
+1,51,node.SOFT_MAX/ffn_moe_probs-12/ffn_moe_logits_masked-12,0.002898529411764706
+1,51,node.SOFT_MAX/ffn_moe_probs-13/ffn_moe_logits_masked-13,0.0020295098039215683
+1,51,node.SOFT_MAX/ffn_moe_probs-14/ffn_moe_logits_masked-14,0.0028403921568627456
+1,51,node.SOFT_MAX/ffn_moe_probs-2/ffn_moe_logits_masked-2,0.0030735686274509805
+1,51,node.SOFT_MAX/ffn_moe_probs-3/ffn_moe_logits_masked-3,0.0027182745098039223
+1,51,node.SOFT_MAX/ffn_moe_probs-4/ffn_moe_logits_masked-4,0.0032472745098039214
+1,51,node.SOFT_MAX/ffn_moe_probs-5/ffn_moe_logits_masked-5,0.0018555294117647057
+1,51,node.SOFT_MAX/ffn_moe_probs-6/ffn_moe_logits_masked-6,0.0024386078431372555
+1,51,node.SOFT_MAX/ffn_moe_probs-7/ffn_moe_logits_masked-7,0.0023955686274509803
+1,51,node.SOFT_MAX/ffn_moe_probs-8/ffn_moe_logits_masked-8,0.002843490196078431
+1,51,node.SOFT_MAX/ffn_moe_probs-9/ffn_moe_logits_masked-9,0.002854058823529411
+1,51,node.SSM_CONV/conv_output_raw-0/conv_input-0,0.006462882352941176
+1,51,node.SSM_CONV/conv_output_raw-1/conv_input-1,0.00614892156862745
+1,51,node.SSM_CONV/conv_output_raw-10/conv_input-10,0.00859413725490196
+1,51,node.SSM_CONV/conv_output_raw-12/conv_input-12,0.00708841176470588
+1,51,node.SSM_CONV/conv_output_raw-13/conv_input-13,0.008754999999999999
+1,51,node.SSM_CONV/conv_output_raw-14/conv_input-14,0.00717664705882353
+1,51,node.SSM_CONV/conv_output_raw-2/conv_input-2,0.006278843137254903
+1,51,node.SSM_CONV/conv_output_raw-4/conv_input-4,0.009069333333333334
+1,51,node.SSM_CONV/conv_output_raw-5/conv_input-5,0.008540960784313727
+1,51,node.SSM_CONV/conv_output_raw-6/conv_input-6,0.008794
+1,51,node.SSM_CONV/conv_output_raw-8/conv_input-8,0.013043960784313727
+1,51,node.SSM_CONV/conv_output_raw-9/conv_input-9,0.005297588235294116
+1,51,node.SUM_ROWS/ffn_moe_weights_sum-0/ffn_moe_weights-0 (reshaped),0.002314686274509804
+1,51,node.SUM_ROWS/ffn_moe_weights_sum-1/ffn_moe_weights-1 (reshaped),0.0008875098039215687
+1,51,node.SUM_ROWS/ffn_moe_weights_sum-10/ffn_moe_weights-10 (reshaped),0.002122019607843137
+1,51,node.SUM_ROWS/ffn_moe_weights_sum-11/ffn_moe_weights-11 (reshaped),0.0017987058823529412
+1,51,node.SUM_ROWS/ffn_moe_weights_sum-12/ffn_moe_weights-12 (reshaped),0.0008539607843137254
+1,51,node.SUM_ROWS/ffn_moe_weights_sum-13/ffn_moe_weights-13 (reshaped),0.0033244705882352933
+1,51,node.SUM_ROWS/ffn_moe_weights_sum-14/ffn_moe_weights-14 (reshaped),0.0016279607843137259
+1,51,node.SUM_ROWS/ffn_moe_weights_sum-2/ffn_moe_weights-2 (reshaped),0.0011148235294117645
+1,51,node.SUM_ROWS/ffn_moe_weights_sum-3/ffn_moe_weights-3 (reshaped),0.001029686274509804
+1,51,node.SUM_ROWS/ffn_moe_weights_sum-4/ffn_moe_weights-4 (reshaped),0.0013700392156862748
+1,51,node.SUM_ROWS/ffn_moe_weights_sum-5/ffn_moe_weights-5 (reshaped),0.0016745098039215689
+1,51,node.SUM_ROWS/ffn_moe_weights_sum-6/ffn_moe_weights-6 (reshaped),0.0009367647058823527
+1,51,node.SUM_ROWS/ffn_moe_weights_sum-7/ffn_moe_weights-7 (reshaped),0.0006411176470588236
+1,51,node.SUM_ROWS/ffn_moe_weights_sum-8/ffn_moe_weights-8 (reshaped),0.0008568823529411764
+1,51,node.SUM_ROWS/ffn_moe_weights_sum-9/ffn_moe_weights-9 (reshaped),0.0016843333333333333
+1,51,node.UNARY/a_softplus-0/node_38,0.00496027450980392
+1,51,node.UNARY/a_softplus-1/node_140,0.0012782745098039218
+1,51,node.UNARY/a_softplus-10/node_1004,0.0014927254901960776
+1,51,node.UNARY/a_softplus-12/node_1181,0.004693960784313726
+1,51,node.UNARY/a_softplus-13/node_1283,0.0024114117647058824
+1,51,node.UNARY/a_softplus-14/node_1385,0.001417843137254902
+1,51,node.UNARY/a_softplus-2/node_242,0.0009532156862745096
+1,51,node.UNARY/a_softplus-4/node_419,0.0015091176470588233
+1,51,node.UNARY/a_softplus-5/node_521,0.0012262156862745098
+1,51,node.UNARY/a_softplus-6/node_623,0.001864960784313726
+1,51,node.UNARY/a_softplus-8/node_800,0.0014884901960784316
+1,51,node.UNARY/a_softplus-9/node_902,0.0011225686274509803
+1,51,node.UNARY/beta_sigmoid-0/beta-0,0.001487843137254901
+1,51,node.UNARY/beta_sigmoid-1/beta-1,0.0016399215686274508
+1,51,node.UNARY/beta_sigmoid-10/beta-10,0.0021353529411764697
+1,51,node.UNARY/beta_sigmoid-12/beta-12,0.0020448627450980394
+1,51,node.UNARY/beta_sigmoid-13/beta-13,0.0020379411764705887
+1,51,node.UNARY/beta_sigmoid-14/beta-14,0.001918196078431372
+1,51,node.UNARY/beta_sigmoid-2/beta-2,0.001196764705882353
+1,51,node.UNARY/beta_sigmoid-4/beta-4,0.0013212941176470585
+1,51,node.UNARY/beta_sigmoid-5/beta-5,0.001004901960784314
+1,51,node.UNARY/beta_sigmoid-6/beta-6,0.0010894509803921575
+1,51,node.UNARY/beta_sigmoid-8/beta-8,0.0010219607843137254
+1,51,node.UNARY/beta_sigmoid-9/beta-9,0.0026830980392156876
+1,51,node.UNARY/conv_output_silu-0/conv_output_raw-0,0.007275686274509807
+1,51,node.UNARY/conv_output_silu-1/conv_output_raw-1,0.0022997450980392154
+1,51,node.UNARY/conv_output_silu-10/conv_output_raw-10,0.0037362549019607848
+1,51,node.UNARY/conv_output_silu-12/conv_output_raw-12,0.0032675686274509803
+1,51,node.UNARY/conv_output_silu-13/conv_output_raw-13,0.003104490196078431
+1,51,node.UNARY/conv_output_silu-14/conv_output_raw-14,0.003970666666666668
+1,51,node.UNARY/conv_output_silu-2/conv_output_raw-2,0.0023899019607843135
+1,51,node.UNARY/conv_output_silu-4/conv_output_raw-4,0.002621137254901962
+1,51,node.UNARY/conv_output_silu-5/conv_output_raw-5,0.0031614705882352934
+1,51,node.UNARY/conv_output_silu-6/conv_output_raw-6,0.003274294117647059
+1,51,node.UNARY/conv_output_silu-8/conv_output_raw-8,0.005153647058823528
+1,51,node.UNARY/conv_output_silu-9/conv_output_raw-9,0.005644901960784313
+1,51,node.UNARY/gate_sigmoid-11/gate_reshaped-11,0.011760705882352944
+1,51,node.UNARY/gate_sigmoid-3/gate_reshaped-3,0.011253392156862746
+1,51,node.UNARY/gate_sigmoid-7/gate_reshaped-7,0.012075705882352943
+1,51,node.UNARY/node_1022/z-10 (reshaped),0.005464901960784314
+1,51,node.UNARY/node_1199/z-12 (reshaped),0.004164686274509805
+1,51,node.UNARY/node_1301/z-13 (reshaped),0.006504666666666667
+1,51,node.UNARY/node_1403/z-14 (reshaped),0.0040217254901960785
+1,51,node.UNARY/node_158/z-1 (reshaped),0.002600431372549019
+1,51,node.UNARY/node_260/z-2 (reshaped),0.003624549019607843
+1,51,node.UNARY/node_437/z-4 (reshaped),0.0021677843137254903
+1,51,node.UNARY/node_539/z-5 (reshaped),0.0034817843137254904
+1,51,node.UNARY/node_56/z-0 (reshaped),0.006260372549019609
+1,51,node.UNARY/node_641/z-6 (reshaped),0.0020289019607843133
+1,51,node.UNARY/node_818/z-8 (reshaped),0.0021457843137254904
+1,51,node.UNARY/node_920/z-9 (reshaped),0.002589450980392156
+1,51,node.UNARY/shared_expert_gate_sigmoid-0/shared_expert_gate-0,0.0008884313725490195
+1,51,node.UNARY/shared_expert_gate_sigmoid-1/shared_expert_gate-1,0.002870137254901961
+1,51,node.UNARY/shared_expert_gate_sigmoid-10/shared_expert_gate-10,0.0022527843137254903
+1,51,node.UNARY/shared_expert_gate_sigmoid-11/shared_expert_gate-11,0.0013423333333333334
+1,51,node.UNARY/shared_expert_gate_sigmoid-12/shared_expert_gate-12,0.0025306666666666667
+1,51,node.UNARY/shared_expert_gate_sigmoid-13/shared_expert_gate-13,0.0015911372549019605
+1,51,node.UNARY/shared_expert_gate_sigmoid-2/shared_expert_gate-2,0.0009868039215686275
+1,51,node.UNARY/shared_expert_gate_sigmoid-3/shared_expert_gate-3,0.0007393333333333334
+1,51,node.UNARY/shared_expert_gate_sigmoid-4/shared_expert_gate-4,0.0008318431372549024
+1,51,node.UNARY/shared_expert_gate_sigmoid-5/shared_expert_gate-5,0.0010380392156862745
+1,51,node.UNARY/shared_expert_gate_sigmoid-6/shared_expert_gate-6,0.0016339019607843138
+1,51,node.UNARY/shared_expert_gate_sigmoid-7/shared_expert_gate-7,0.0018896862745098034
+1,51,node.UNARY/shared_expert_gate_sigmoid-8/shared_expert_gate-8,0.0018153921568627447
+1,51,node.UNARY/shared_expert_gate_sigmoid-9/shared_expert_gate-9,0.0028077450980392156
+1,51,op.ADD,0.33904407843137024
+1,51,op.ARGSORT,0.10963756862745105
+1,51,op.CLAMP,0.017659490196078428
+1,51,op.CONCAT,0.4199197058823526
+1,51,op.CONT,0.007040098039215685
+1,51,op.CPY,0.9531665098039208
+1,51,op.DIV,0.018846607843137252
+1,51,op.FLASH_ATTN_EXT,0.2610707450980393
+1,51,op.GATED_DELTA_NET,0.8567375490196074
+1,51,op.GET_ROWS,1.5238348823529424
+1,51,op.GLU,0.08254674509803919
+1,51,op.MUL,0.20896407843137277
+1,51,op.MUL_MAT,8.670812784313718
+1,51,op.MUL_MAT_ID,5.623027058823531
+1,51,op.RMS_NORM,0.17878452941176476
+1,51,op.ROPE,0.023443117647058812
+1,51,op.SCALE,0.08795013725490206
+1,51,op.SET_ROWS,0.013280705882352944
+1,51,op.SOFT_MAX,0.048835156862745054
+1,51,op.SSM_CONV,0.09525068627450975
+1,51,op.SUM_ROWS,0.022237470588235265
+1,51,op.UNARY,0.1932634901960783
+1,51,sys_us,476.15686274509807
+1,51,team_ms,20.24205360784313
+1,51,user_us,184778.1568627451
+2,51,cs_invol,0.4117647058823529
+2,51,cs_vol,9907.098039215687
+2,51,major,0.8823529411764706
+2,51,minor,252.64705882352942
+2,51,node.ADD/attn_residual-0/linear_attn_out-0 (reshaped),0.15092750980392153
+2,51,node.ADD/attn_residual-1/linear_attn_out-1 (reshaped),0.14037839215686274
+2,51,node.ADD/attn_residual-10/linear_attn_out-10 (reshaped),0.15406870588235294
+2,51,node.ADD/attn_residual-11/attn_output-11,0.1531179607843137
+2,51,node.ADD/attn_residual-12/linear_attn_out-12 (reshaped),0.15250843137254905
+2,51,node.ADD/attn_residual-13/linear_attn_out-13 (reshaped),0.15264739215686277
+2,51,node.ADD/attn_residual-14/linear_attn_out-14 (reshaped),0.15544039215686276
+2,51,node.ADD/attn_residual-2/linear_attn_out-2 (reshaped),0.15811107843137256
+2,51,node.ADD/attn_residual-3/attn_output-3,0.15523937254901965
+2,51,node.ADD/attn_residual-4/linear_attn_out-4 (reshaped),0.14858670588235287
+2,51,node.ADD/attn_residual-5/linear_attn_out-5 (reshaped),0.1453858235294117
+2,51,node.ADD/attn_residual-6/linear_attn_out-6 (reshaped),0.15472141176470586
+2,51,node.ADD/attn_residual-7/attn_output-7,0.15295839215686277
+2,51,node.ADD/attn_residual-8/linear_attn_out-8 (reshaped),0.1562700392156863
+2,51,node.ADD/attn_residual-9/linear_attn_out-9 (reshaped),0.1563417450980392
+2,51,node.ADD/ffn_moe_out-0/node_94,0.15114429411764704
+2,51,node.ADD/ffn_moe_out-1/node_196,0.15320107843137254
+2,51,node.ADD/ffn_moe_out-10/node_1060,0.15900119607843138
+2,51,node.ADD/ffn_moe_out-11/node_1135,0.15298284313725494
+2,51,node.ADD/ffn_moe_out-12/node_1237,0.15071272549019601
+2,51,node.ADD/ffn_moe_out-13/node_1339,0.1526384509803921
+2,51,node.ADD/ffn_moe_out-14/node_1441,0.15332443137254903
+2,51,node.ADD/ffn_moe_out-2/node_298,0.1509387058823529
+2,51,node.ADD/ffn_moe_out-3/node_373,0.1499073137254902
+2,51,node.ADD/ffn_moe_out-4/node_475,0.15415364705882356
+2,51,node.ADD/ffn_moe_out-5/node_577,0.1531997254901961
+2,51,node.ADD/ffn_moe_out-6/node_679,0.15687405882352945
+2,51,node.ADD/ffn_moe_out-7/node_754,0.15443170588235297
+2,51,node.ADD/ffn_moe_out-8/node_856,0.15077982352941177
+2,51,node.ADD/ffn_moe_out-9/node_958,0.1486116666666667
+2,51,node.ADD/ffn_out-0/ffn_moe_out-0,0.15123754901960784
+2,51,node.ADD/ffn_out-1/ffn_moe_out-1,0.1511344901960784
+2,51,node.ADD/ffn_out-10/ffn_moe_out-10,0.15294274509803918
+2,51,node.ADD/ffn_out-11/ffn_moe_out-11,0.15564470588235296
+2,51,node.ADD/ffn_out-12/ffn_moe_out-12,0.15396917647058822
+2,51,node.ADD/ffn_out-13/ffn_moe_out-13,0.1556534509803922
+2,51,node.ADD/ffn_out-2/ffn_moe_out-2,0.1515258823529412
+2,51,node.ADD/ffn_out-3/ffn_moe_out-3,0.1519113333333333
+2,51,node.ADD/ffn_out-4/ffn_moe_out-4,0.1552286274509804
+2,51,node.ADD/ffn_out-5/ffn_moe_out-5,0.15161543137254904
+2,51,node.ADD/ffn_out-6/ffn_moe_out-6,0.14965249019607843
+2,51,node.ADD/ffn_out-7/ffn_moe_out-7,0.1487116666666667
+2,51,node.ADD/ffn_out-8/ffn_moe_out-8,0.15862719607843134
+2,51,node.ADD/ffn_out-9/ffn_moe_out-9,0.15056749019607843
+2,51,node.ADD/l_out-0/ffn_out-0,0.15850247058823527
+2,51,node.ADD/l_out-1/ffn_out-1,0.15277601960784312
+2,51,node.ADD/l_out-10/ffn_out-10,0.1570808039215686
+2,51,node.ADD/l_out-11/ffn_out-11,0.1536729411764706
+2,51,node.ADD/l_out-12/ffn_out-12,0.15787801960784315
+2,51,node.ADD/l_out-13/ffn_out-13,0.14733221568627447
+2,51,node.ADD/l_out-2/ffn_out-2,0.1565756862745098
+2,51,node.ADD/l_out-3/ffn_out-3,0.15006074509803924
+2,51,node.ADD/l_out-4/ffn_out-4,0.1521139215686275
+2,51,node.ADD/l_out-5/ffn_out-5,0.15240725490196078
+2,51,node.ADD/l_out-6/ffn_out-6,0.15401084313725488
+2,51,node.ADD/l_out-7/ffn_out-7,0.15256784313725494
+2,51,node.ADD/l_out-8/ffn_out-8,0.15766841176470592
+2,51,node.ADD/l_out-9/ffn_out-9,0.15792249019607849
+2,51,node.ADD/node_1004/alpha-10,0.15377309803921566
+2,51,node.ADD/node_1055/ffn_moe_weighted-10 (view),0.16071586274509805
+2,51,node.ADD/node_1056/node_1055,0.15308972549019614
+2,51,node.ADD/node_1057/node_1056,0.15420927450980393
+2,51,node.ADD/node_1058/node_1057,0.15401366666666666
+2,51,node.ADD/node_1059/node_1058,0.150328137254902
+2,51,node.ADD/node_1060/node_1059,0.149333
+2,51,node.ADD/node_1130/ffn_moe_weighted-11 (view),0.1552363921568628
+2,51,node.ADD/node_1131/node_1130,0.15499117647058824
+2,51,node.ADD/node_1132/node_1131,0.15529686274509802
+2,51,node.ADD/node_1133/node_1132,0.15586780392156857
+2,51,node.ADD/node_1134/node_1133,0.15193252941176472
+2,51,node.ADD/node_1135/node_1134,0.15362107843137257
+2,51,node.ADD/node_1181/alpha-12,0.15981188235294114
+2,51,node.ADD/node_1232/ffn_moe_weighted-12 (view),0.15873939215686278
+2,51,node.ADD/node_1233/node_1232,0.14991154901960788
+2,51,node.ADD/node_1234/node_1233,0.152015862745098
+2,51,node.ADD/node_1235/node_1234,0.15276849019607838
+2,51,node.ADD/node_1236/node_1235,0.1461040196078431
+2,51,node.ADD/node_1237/node_1236,0.149649
+2,51,node.ADD/node_1283/alpha-13,0.15105756862745096
+2,51,node.ADD/node_1334/ffn_moe_weighted-13 (view),0.15706964705882354
+2,51,node.ADD/node_1335/node_1334,0.15460670588235295
+2,51,node.ADD/node_1336/node_1335,0.1524479019607843
+2,51,node.ADD/node_1337/node_1336,0.15307205882352945
+2,51,node.ADD/node_1338/node_1337,0.1522992941176471
+2,51,node.ADD/node_1339/node_1338,0.1546565294117647
+2,51,node.ADD/node_1385/alpha-14,0.15118939215686275
+2,51,node.ADD/node_140/alpha-1,0.156776137254902
+2,51,node.ADD/node_1436/ffn_moe_weighted-14 (view),0.14957149019607843
+2,51,node.ADD/node_1437/node_1436,0.15242798039215688
+2,51,node.ADD/node_1438/node_1437,0.1540560588235294
+2,51,node.ADD/node_1439/node_1438,0.15350805882352941
+2,51,node.ADD/node_1440/node_1439,0.1503442745098039
+2,51,node.ADD/node_1441/node_1440,0.15414592156862747
+2,51,node.ADD/node_191/ffn_moe_weighted-1 (view),0.15084749019607843
+2,51,node.ADD/node_192/node_191,0.14817560784313727
+2,51,node.ADD/node_193/node_192,0.1488616862745098
+2,51,node.ADD/node_194/node_193,0.1546361568627451
+2,51,node.ADD/node_195/node_194,0.14907382352941181
+2,51,node.ADD/node_196/node_195,0.15418831372549022
+2,51,node.ADD/node_242/alpha-2,0.1616526078431372
+2,51,node.ADD/node_293/ffn_moe_weighted-2 (view),0.152253137254902
+2,51,node.ADD/node_294/node_293,0.1506215294117647
+2,51,node.ADD/node_295/node_294,0.15283341176470588
+2,51,node.ADD/node_296/node_295,0.1550709411764706
+2,51,node.ADD/node_297/node_296,0.15952196078431372
+2,51,node.ADD/node_298/node_297,0.1516261960784314
+2,51,node.ADD/node_368/ffn_moe_weighted-3 (view),0.15071762745098038
+2,51,node.ADD/node_369/node_368,0.15085315686274509
+2,51,node.ADD/node_370/node_369,0.14703688235294116
+2,51,node.ADD/node_371/node_370,0.15983041176470586
+2,51,node.ADD/node_372/node_371,0.15283176470588233
+2,51,node.ADD/node_373/node_372,0.15393390196078435
+2,51,node.ADD/node_38/alpha-0,0.15705707843137257
+2,51,node.ADD/node_419/alpha-4,0.15384121568627454
+2,51,node.ADD/node_470/ffn_moe_weighted-4 (view),0.14841
+2,51,node.ADD/node_471/node_470,0.14835900000000002
+2,51,node.ADD/node_472/node_471,0.1524583921568627
+2,51,node.ADD/node_473/node_472,0.15174856862745098
+2,51,node.ADD/node_474/node_473,0.14875743137254907
+2,51,node.ADD/node_475/node_474,0.15770590196078432
+2,51,node.ADD/node_521/alpha-5,0.1550068039215686
+2,51,node.ADD/node_572/ffn_moe_weighted-5 (view),0.14823362745098037
+2,51,node.ADD/node_573/node_572,0.1486135294117647
+2,51,node.ADD/node_574/node_573,0.15016394117647058
+2,51,node.ADD/node_575/node_574,0.14753913725490192
+2,51,node.ADD/node_576/node_575,0.15471994117647064
+2,51,node.ADD/node_577/node_576,0.15115266666666669
+2,51,node.ADD/node_623/alpha-6,0.1573281176470588
+2,51,node.ADD/node_674/ffn_moe_weighted-6 (view),0.16221835294117642
+2,51,node.ADD/node_675/node_674,0.15596643137254904
+2,51,node.ADD/node_676/node_675,0.1556016862745098
+2,51,node.ADD/node_677/node_676,0.15248982352941176
+2,51,node.ADD/node_678/node_677,0.15053907843137254
+2,51,node.ADD/node_679/node_678,0.1511891176470588
+2,51,node.ADD/node_749/ffn_moe_weighted-7 (view),0.15974086274509805
+2,51,node.ADD/node_750/node_749,0.15739241176470586
+2,51,node.ADD/node_751/node_750,0.15634319607843136
+2,51,node.ADD/node_752/node_751,0.15411166666666665
+2,51,node.ADD/node_753/node_752,0.15029817647058824
+2,51,node.ADD/node_754/node_753,0.15661707843137257
+2,51,node.ADD/node_800/alpha-8,0.15187437254901962
+2,51,node.ADD/node_851/ffn_moe_weighted-8 (view),0.14816298039215683
+2,51,node.ADD/node_852/node_851,0.15487429411764708
+2,51,node.ADD/node_853/node_852,0.1498291568627451
+2,51,node.ADD/node_854/node_853,0.15263872549019608
+2,51,node.ADD/node_855/node_854,0.15163433333333334
+2,51,node.ADD/node_856/node_855,0.1437325294117648
+2,51,node.ADD/node_89/ffn_moe_weighted-0 (view),0.15187307843137257
+2,51,node.ADD/node_90/node_89,0.15077856862745107
+2,51,node.ADD/node_902/alpha-9,0.16008507843137254
+2,51,node.ADD/node_91/node_90,0.1506843529411765
+2,51,node.ADD/node_92/node_91,0.14392656862745096
+2,51,node.ADD/node_93/node_92,0.15232996078431368
+2,51,node.ADD/node_94/node_93,0.15040776470588238
+2,51,node.ADD/node_953/ffn_moe_weighted-9 (view),0.1518117058823529
+2,51,node.ADD/node_954/node_953,0.15102180392156866
+2,51,node.ADD/node_955/node_954,0.15537009803921573
+2,51,node.ADD/node_956/node_955,0.15316837254901966
+2,51,node.ADD/node_957/node_956,0.15525064705882355
+2,51,node.ADD/node_958/node_957,0.15097437254901963
+2,51,node.ARGSORT/ffn_moe_argsort-0/ffn_moe_probs-0,0.14664186274509802
+2,51,node.ARGSORT/ffn_moe_argsort-1/ffn_moe_probs-1,0.13886262745098038
+2,51,node.ARGSORT/ffn_moe_argsort-10/ffn_moe_probs-10,0.14918913725490193
+2,51,node.ARGSORT/ffn_moe_argsort-11/ffn_moe_probs-11,0.15093325490196077
+2,51,node.ARGSORT/ffn_moe_argsort-12/ffn_moe_probs-12,0.14768784313725494
+2,51,node.ARGSORT/ffn_moe_argsort-13/ffn_moe_probs-13,0.14278523529411757
+2,51,node.ARGSORT/ffn_moe_argsort-14/ffn_moe_probs-14,0.15088296078431374
+2,51,node.ARGSORT/ffn_moe_argsort-2/ffn_moe_probs-2,0.1233154705882353
+2,51,node.ARGSORT/ffn_moe_argsort-3/ffn_moe_probs-3,0.15041113725490196
+2,51,node.ARGSORT/ffn_moe_argsort-4/ffn_moe_probs-4,0.1532538431372549
+2,51,node.ARGSORT/ffn_moe_argsort-5/ffn_moe_probs-5,0.1469385490196079
+2,51,node.ARGSORT/ffn_moe_argsort-6/ffn_moe_probs-6,0.13931821568627448
+2,51,node.ARGSORT/ffn_moe_argsort-7/ffn_moe_probs-7,0.151445431372549
+2,51,node.ARGSORT/ffn_moe_argsort-8/ffn_moe_probs-8,0.14763080392156863
+2,51,node.ARGSORT/ffn_moe_argsort-9/ffn_moe_probs-9,0.15429599999999996
+2,51,node.CLAMP/ffn_moe_weights_sum_clamped-0/ffn_moe_weights_sum-0,0.15384215686274508
+2,51,node.CLAMP/ffn_moe_weights_sum_clamped-1/ffn_moe_weights_sum-1,0.14405429411764709
+2,51,node.CLAMP/ffn_moe_weights_sum_clamped-10/ffn_moe_weights_sum-10,0.1522869411764706
+2,51,node.CLAMP/ffn_moe_weights_sum_clamped-11/ffn_moe_weights_sum-11,0.1544499607843137
+2,51,node.CLAMP/ffn_moe_weights_sum_clamped-12/ffn_moe_weights_sum-12,0.14828378431372546
+2,51,node.CLAMP/ffn_moe_weights_sum_clamped-13/ffn_moe_weights_sum-13,0.15014982352941175
+2,51,node.CLAMP/ffn_moe_weights_sum_clamped-14/ffn_moe_weights_sum-14,0.1538244117647059
+2,51,node.CLAMP/ffn_moe_weights_sum_clamped-2/ffn_moe_weights_sum-2,0.1501800196078432
+2,51,node.CLAMP/ffn_moe_weights_sum_clamped-3/ffn_moe_weights_sum-3,0.1546054901960785
+2,51,node.CLAMP/ffn_moe_weights_sum_clamped-4/ffn_moe_weights_sum-4,0.1509863725490196
+2,51,node.CLAMP/ffn_moe_weights_sum_clamped-5/ffn_moe_weights_sum-5,0.15263770588235298
+2,51,node.CLAMP/ffn_moe_weights_sum_clamped-6/ffn_moe_weights_sum-6,0.16034331372549024
+2,51,node.CLAMP/ffn_moe_weights_sum_clamped-7/ffn_moe_weights_sum-7,0.15517064705882355
+2,51,node.CLAMP/ffn_moe_weights_sum_clamped-8/ffn_moe_weights_sum-8,0.15202537254901963
+2,51,node.CLAMP/ffn_moe_weights_sum_clamped-9/ffn_moe_weights_sum-9,0.1535705490196078
+2,51,node.CONCAT/conv_input-0/conv_states_reshaped-0,0.21895335294117646
+2,51,node.CONCAT/conv_input-1/conv_states_reshaped-1,0.17937956862745097
+2,51,node.CONCAT/conv_input-10/conv_states_reshaped-10,0.1806545294117647
+2,51,node.CONCAT/conv_input-12/conv_states_reshaped-12,0.18310937254901966
+2,51,node.CONCAT/conv_input-13/conv_states_reshaped-13,0.18377025490196075
+2,51,node.CONCAT/conv_input-14/conv_states_reshaped-14,0.17530652941176475
+2,51,node.CONCAT/conv_input-2/conv_states_reshaped-2,0.17342903921568625
+2,51,node.CONCAT/conv_input-4/conv_states_reshaped-4,0.1789914705882353
+2,51,node.CONCAT/conv_input-5/conv_states_reshaped-5,0.18073276470588234
+2,51,node.CONCAT/conv_input-6/conv_states_reshaped-6,0.17708254901960785
+2,51,node.CONCAT/conv_input-8/conv_states_reshaped-8,0.17920649019607843
+2,51,node.CONCAT/conv_input-9/conv_states_reshaped-9,0.17127213725490195
+2,51,node.CONT/gate_reshaped-11/Qcur_full-11 (view),0.15824676470588234
+2,51,node.CONT/gate_reshaped-3/Qcur_full-3 (view),0.15983366666666673
+2,51,node.CONT/gate_reshaped-7/Qcur_full-7 (view),0.15361629411764707
+2,51,node.CPY/cache_r_l0 (view) (copy of )/node_9,0.1664781764705882
+2,51,node.CPY/cache_r_l1 (view) (copy of )/node_111,0.14851990196078427
+2,51,node.CPY/cache_r_l10 (view) (copy of )/node_975,0.15253423529411764
+2,51,node.CPY/cache_r_l12 (view) (copy of )/node_1152,0.15759780392156864
+2,51,node.CPY/cache_r_l13 (view) (copy of )/node_1254,0.15444854901960786
+2,51,node.CPY/cache_r_l14 (view) (copy of )/node_1356,0.1505634901960784
+2,51,node.CPY/cache_r_l2 (view) (copy of )/node_213,0.15013190196078424
+2,51,node.CPY/cache_r_l4 (view) (copy of )/node_390,0.15130917647058825
+2,51,node.CPY/cache_r_l5 (view) (copy of )/node_492,0.14554839215686274
+2,51,node.CPY/cache_r_l6 (view) (copy of )/node_594,0.1512198039215686
+2,51,node.CPY/cache_r_l8 (view) (copy of )/node_771,0.1511136274509804
+2,51,node.CPY/cache_r_l9 (view) (copy of )/node_873,0.14586252941176472
+2,51,node.CPY/cache_s_l0 (view) (copy of )/node_24,0.14611584313725492
+2,51,node.CPY/cache_s_l0 (view) (copy of new_state-0)/new_state-0,0.1806968431372549
+2,51,node.CPY/cache_s_l1 (view) (copy of )/node_126,0.1413706078431373
+2,51,node.CPY/cache_s_l1 (view) (copy of new_state-1)/new_state-1,0.16900086274509812
+2,51,node.CPY/cache_s_l10 (view) (copy of )/node_990,0.14457598039215688
+2,51,node.CPY/cache_s_l10 (view) (copy of new_state-10)/new_state-10,0.17024445098039215
+2,51,node.CPY/cache_s_l12 (view) (copy of )/node_1167,0.14486615686274507
+2,51,node.CPY/cache_s_l12 (view) (copy of new_state-12)/new_state-12,0.16630501960784314
+2,51,node.CPY/cache_s_l13 (view) (copy of )/node_1269,0.14279050980392158
+2,51,node.CPY/cache_s_l13 (view) (copy of new_state-13)/new_state-13,0.16453988235294117
+2,51,node.CPY/cache_s_l14 (view) (copy of )/node_1371,0.1459454705882353
+2,51,node.CPY/cache_s_l14 (view) (copy of new_state-14)/new_state-14,0.16995990196078434
+2,51,node.CPY/cache_s_l2 (view) (copy of )/node_228,0.1430613137254902
+2,51,node.CPY/cache_s_l2 (view) (copy of new_state-2)/new_state-2,0.16550741176470585
+2,51,node.CPY/cache_s_l4 (view) (copy of )/node_405,0.14037907843137254
+2,51,node.CPY/cache_s_l4 (view) (copy of new_state-4)/new_state-4,0.16487692156862746
+2,51,node.CPY/cache_s_l5 (view) (copy of )/node_507,0.14269833333333326
+2,51,node.CPY/cache_s_l5 (view) (copy of new_state-5)/new_state-5,0.16810960784313725
+2,51,node.CPY/cache_s_l6 (view) (copy of )/node_609,0.14190056862745098
+2,51,node.CPY/cache_s_l6 (view) (copy of new_state-6)/new_state-6,0.167102
+2,51,node.CPY/cache_s_l8 (view) (copy of )/node_786,0.14149258823529412
+2,51,node.CPY/cache_s_l8 (view) (copy of new_state-8)/new_state-8,0.17114384313725484
+2,51,node.CPY/cache_s_l9 (view) (copy of )/node_888,0.14551023529411763
+2,51,node.CPY/cache_s_l9 (view) (copy of new_state-9)/new_state-9,0.16972870588235295
+2,51,node.CPY/conv_state_update-0 (copy of conv_state_last-0)/conv_state_last-0,0.21372700000000008
+2,51,node.CPY/conv_state_update-1 (copy of conv_state_last-1)/conv_state_last-1,0.16000564705882353
+2,51,node.CPY/conv_state_update-10 (copy of conv_state_last-10)/conv_state_last-10,0.15938429411764704
+2,51,node.CPY/conv_state_update-12 (copy of conv_state_last-12)/conv_state_last-12,0.15748623529411768
+2,51,node.CPY/conv_state_update-13 (copy of conv_state_last-13)/conv_state_last-13,0.15934101960784308
+2,51,node.CPY/conv_state_update-14 (copy of conv_state_last-14)/conv_state_last-14,0.15447078431372546
+2,51,node.CPY/conv_state_update-2 (copy of conv_state_last-2)/conv_state_last-2,0.16663411764705888
+2,51,node.CPY/conv_state_update-4 (copy of conv_state_last-4)/conv_state_last-4,0.15688627450980397
+2,51,node.CPY/conv_state_update-5 (copy of conv_state_last-5)/conv_state_last-5,0.1528716470588235
+2,51,node.CPY/conv_state_update-6 (copy of conv_state_last-6)/conv_state_last-6,0.16079788235294118
+2,51,node.CPY/conv_state_update-8 (copy of conv_state_last-8)/conv_state_last-8,0.15751907843137256
+2,51,node.CPY/conv_state_update-9 (copy of conv_state_last-9)/conv_state_last-9,0.14941756862745104
+2,51,node.DIV/ffn_moe_weights_norm-0/ffn_moe_weights-0 (reshaped),0.15095729411764705
+2,51,node.DIV/ffn_moe_weights_norm-1/ffn_moe_weights-1 (reshaped),0.14897603921568628
+2,51,node.DIV/ffn_moe_weights_norm-10/ffn_moe_weights-10 (reshaped),0.14962556862745097
+2,51,node.DIV/ffn_moe_weights_norm-11/ffn_moe_weights-11 (reshaped),0.1529203725490196
+2,51,node.DIV/ffn_moe_weights_norm-12/ffn_moe_weights-12 (reshaped),0.15515641176470593
+2,51,node.DIV/ffn_moe_weights_norm-13/ffn_moe_weights-13 (reshaped),0.14899092156862745
+2,51,node.DIV/ffn_moe_weights_norm-14/ffn_moe_weights-14 (reshaped),0.1514312352941177
+2,51,node.DIV/ffn_moe_weights_norm-2/ffn_moe_weights-2 (reshaped),0.14854470588235294
+2,51,node.DIV/ffn_moe_weights_norm-3/ffn_moe_weights-3 (reshaped),0.1568155490196078
+2,51,node.DIV/ffn_moe_weights_norm-4/ffn_moe_weights-4 (reshaped),0.1582915294117647
+2,51,node.DIV/ffn_moe_weights_norm-5/ffn_moe_weights-5 (reshaped),0.1516235490196078
+2,51,node.DIV/ffn_moe_weights_norm-6/ffn_moe_weights-6 (reshaped),0.15408476470588234
+2,51,node.DIV/ffn_moe_weights_norm-7/ffn_moe_weights-7 (reshaped),0.15174931372549025
+2,51,node.DIV/ffn_moe_weights_norm-8/ffn_moe_weights-8 (reshaped),0.1520518627450981
+2,51,node.DIV/ffn_moe_weights_norm-9/ffn_moe_weights-9 (reshaped),0.14839313725490194
+2,51,node.FLASH_ATTN_EXT/__fattn__-11/Qcur-11 (view) (permuted),0.36584521568627437
+2,51,node.FLASH_ATTN_EXT/__fattn__-3/Qcur-3 (view) (permuted),0.3586991568627451
+2,51,node.FLASH_ATTN_EXT/__fattn__-7/Qcur-7 (view) (permuted),0.35359219607843145
+2,51,node.GATED_DELTA_NET/__fgdn_ar__-0/q_conv_predelta-0,0.33851358823529415
+2,51,node.GATED_DELTA_NET/__fgdn_ar__-1/q_conv_predelta-1,0.32307599999999986
+2,51,node.GATED_DELTA_NET/__fgdn_ar__-10/q_conv_predelta-10,0.33423915686274513
+2,51,node.GATED_DELTA_NET/__fgdn_ar__-12/q_conv_predelta-12,0.3214322352941175
+2,51,node.GATED_DELTA_NET/__fgdn_ar__-13/q_conv_predelta-13,0.32057500000000005
+2,51,node.GATED_DELTA_NET/__fgdn_ar__-14/q_conv_predelta-14,0.33547937254901966
+2,51,node.GATED_DELTA_NET/__fgdn_ar__-2/q_conv_predelta-2,0.3267255098039216
+2,51,node.GATED_DELTA_NET/__fgdn_ar__-4/q_conv_predelta-4,0.326972274509804
+2,51,node.GATED_DELTA_NET/__fgdn_ar__-5/q_conv_predelta-5,0.32218196078431366
+2,51,node.GATED_DELTA_NET/__fgdn_ar__-6/q_conv_predelta-6,0.33279198039215685
+2,51,node.GATED_DELTA_NET/__fgdn_ar__-8/q_conv_predelta-8,0.3316371176470589
+2,51,node.GATED_DELTA_NET/__fgdn_ar__-9/q_conv_predelta-9,0.33008235294117644
+2,51,node.GET_ROWS/conv_states-0/cache_r_l0 (reshaped),0.17456052941176467
+2,51,node.GET_ROWS/conv_states-1/cache_r_l1 (reshaped),0.1394138823529412
+2,51,node.GET_ROWS/conv_states-10/cache_r_l10 (reshaped),0.1433168235294118
+2,51,node.GET_ROWS/conv_states-12/cache_r_l12 (reshaped),0.15548658823529413
+2,51,node.GET_ROWS/conv_states-13/cache_r_l13 (reshaped),0.15470990196078432
+2,51,node.GET_ROWS/conv_states-14/cache_r_l14 (reshaped),0.15091407843137256
+2,51,node.GET_ROWS/conv_states-2/cache_r_l2 (reshaped),0.14405290196078427
+2,51,node.GET_ROWS/conv_states-4/cache_r_l4 (reshaped),0.1549756862745098
+2,51,node.GET_ROWS/conv_states-5/cache_r_l5 (reshaped),0.13999303921568632
+2,51,node.GET_ROWS/conv_states-6/cache_r_l6 (reshaped),0.1554773137254902
+2,51,node.GET_ROWS/conv_states-8/cache_r_l8 (reshaped),0.14887611764705883
+2,51,node.GET_ROWS/conv_states-9/cache_r_l9 (reshaped),0.14533998039215687
+2,51,node.GET_ROWS/ffn_moe_weights-0/ffn_moe_probs-0 (reshaped),0.1532545098039216
+2,51,node.GET_ROWS/ffn_moe_weights-1/ffn_moe_probs-1 (reshaped),0.15238456862745098
+2,51,node.GET_ROWS/ffn_moe_weights-10/ffn_moe_probs-10 (reshaped),0.14627362745098035
+2,51,node.GET_ROWS/ffn_moe_weights-11/ffn_moe_probs-11 (reshaped),0.15293547058823528
+2,51,node.GET_ROWS/ffn_moe_weights-12/ffn_moe_probs-12 (reshaped),0.1474123725490196
+2,51,node.GET_ROWS/ffn_moe_weights-13/ffn_moe_probs-13 (reshaped),0.15287964705882354
+2,51,node.GET_ROWS/ffn_moe_weights-14/ffn_moe_probs-14 (reshaped),0.15469992156862744
+2,51,node.GET_ROWS/ffn_moe_weights-2/ffn_moe_probs-2 (reshaped),0.1590790392156863
+2,51,node.GET_ROWS/ffn_moe_weights-3/ffn_moe_probs-3 (reshaped),0.15867933333333326
+2,51,node.GET_ROWS/ffn_moe_weights-4/ffn_moe_probs-4 (reshaped),0.14994315686274504
+2,51,node.GET_ROWS/ffn_moe_weights-5/ffn_moe_probs-5 (reshaped),0.15289313725490197
+2,51,node.GET_ROWS/ffn_moe_weights-6/ffn_moe_probs-6 (reshaped),0.15199796078431368
+2,51,node.GET_ROWS/ffn_moe_weights-7/ffn_moe_probs-7 (reshaped),0.1522066862745098
+2,51,node.GET_ROWS/ffn_moe_weights-8/ffn_moe_probs-8 (reshaped),0.15284039215686274
+2,51,node.GET_ROWS/ffn_moe_weights-9/ffn_moe_probs-9 (reshaped),0.15501498039215686
+2,51,node.GET_ROWS/model.input_embed/token_embd.weight,0.19117037254901958
+2,51,node.GET_ROWS/node_111/cache_r_l1 (reshaped),0.15244601960784315
+2,51,node.GET_ROWS/node_1152/cache_r_l12 (reshaped),0.15284217647058826
+2,51,node.GET_ROWS/node_1166/cache_s_l12 (reshaped),0.2570591764705882
+2,51,node.GET_ROWS/node_1167/cache_s_l12 (reshaped),0.16449111764705882
+2,51,node.GET_ROWS/node_125/cache_s_l1 (reshaped),0.2497361960784313
+2,51,node.GET_ROWS/node_1254/cache_r_l13 (reshaped),0.1510390588235294
+2,51,node.GET_ROWS/node_126/cache_s_l1 (reshaped),0.161742
+2,51,node.GET_ROWS/node_1268/cache_s_l13 (reshaped),0.24861558823529406
+2,51,node.GET_ROWS/node_1269/cache_s_l13 (reshaped),0.16172619607843136
+2,51,node.GET_ROWS/node_1356/cache_r_l14 (reshaped),0.1531261568627451
+2,51,node.GET_ROWS/node_1370/cache_s_l14 (reshaped),0.2503669411764705
+2,51,node.GET_ROWS/node_1371/cache_s_l14 (reshaped),0.15614899999999998
+2,51,node.GET_ROWS/node_213/cache_r_l2 (reshaped),0.14901352941176468
+2,51,node.GET_ROWS/node_227/cache_s_l2 (reshaped),0.24309898039215683
+2,51,node.GET_ROWS/node_228/cache_s_l2 (reshaped),0.16208476470588237
+2,51,node.GET_ROWS/node_23/cache_s_l0 (reshaped),0.33595068627450975
+2,51,node.GET_ROWS/node_24/cache_s_l0 (reshaped),0.16822066666666668
+2,51,node.GET_ROWS/node_390/cache_r_l4 (reshaped),0.15061117647058828
+2,51,node.GET_ROWS/node_404/cache_s_l4 (reshaped),0.25458494117647057
+2,51,node.GET_ROWS/node_405/cache_s_l4 (reshaped),0.15886023529411766
+2,51,node.GET_ROWS/node_492/cache_r_l5 (reshaped),0.15114074509803924
+2,51,node.GET_ROWS/node_506/cache_s_l5 (reshaped),0.24959441176470584
+2,51,node.GET_ROWS/node_507/cache_s_l5 (reshaped),0.1615301764705882
+2,51,node.GET_ROWS/node_594/cache_r_l6 (reshaped),0.15135980392156864
+2,51,node.GET_ROWS/node_608/cache_s_l6 (reshaped),0.25243856862745095
+2,51,node.GET_ROWS/node_609/cache_s_l6 (reshaped),0.15325323529411763
+2,51,node.GET_ROWS/node_771/cache_r_l8 (reshaped),0.15266413725490197
+2,51,node.GET_ROWS/node_785/cache_s_l8 (reshaped),0.2604603529411765
+2,51,node.GET_ROWS/node_786/cache_s_l8 (reshaped),0.16054076470588238
+2,51,node.GET_ROWS/node_873/cache_r_l9 (reshaped),0.15107407843137258
+2,51,node.GET_ROWS/node_887/cache_s_l9 (reshaped),0.24680435294117645
+2,51,node.GET_ROWS/node_888/cache_s_l9 (reshaped),0.16329674509803926
+2,51,node.GET_ROWS/node_9/cache_r_l0 (reshaped),0.2013565098039216
+2,51,node.GET_ROWS/node_975/cache_r_l10 (reshaped),0.15636176470588237
+2,51,node.GET_ROWS/node_989/cache_s_l10 (reshaped),0.25234490196078435
+2,51,node.GET_ROWS/node_990/cache_s_l10 (reshaped),0.1624849215686274
+2,51,node.GLU/ffn_moe_swiglu-0/ffn_moe_gate-0,0.15570072549019606
+2,51,node.GLU/ffn_moe_swiglu-1/ffn_moe_gate-1,0.1542505882352941
+2,51,node.GLU/ffn_moe_swiglu-10/ffn_moe_gate-10,0.15877682352941172
+2,51,node.GLU/ffn_moe_swiglu-11/ffn_moe_gate-11,0.1553210980392157
+2,51,node.GLU/ffn_moe_swiglu-12/ffn_moe_gate-12,0.15892005882352944
+2,51,node.GLU/ffn_moe_swiglu-13/ffn_moe_gate-13,0.15444464705882352
+2,51,node.GLU/ffn_moe_swiglu-14/ffn_moe_gate-14,0.1558276078431373
+2,51,node.GLU/ffn_moe_swiglu-2/ffn_moe_gate-2,0.15647794117647057
+2,51,node.GLU/ffn_moe_swiglu-3/ffn_moe_gate-3,0.1569752156862745
+2,51,node.GLU/ffn_moe_swiglu-4/ffn_moe_gate-4,0.1552790588235294
+2,51,node.GLU/ffn_moe_swiglu-5/ffn_moe_gate-5,0.1564938235294118
+2,51,node.GLU/ffn_moe_swiglu-6/ffn_moe_gate-6,0.16329178431372549
+2,51,node.GLU/ffn_moe_swiglu-7/ffn_moe_gate-7,0.15422247058823527
+2,51,node.GLU/ffn_moe_swiglu-8/ffn_moe_gate-8,0.15716219607843138
+2,51,node.GLU/ffn_moe_swiglu-9/ffn_moe_gate-9,0.15501576470588238
+2,51,node.GLU/ffn_swiglu-0/ffn_gate-0,0.1508600392156863
+2,51,node.GLU/ffn_swiglu-1/ffn_gate-1,0.15053194117647056
+2,51,node.GLU/ffn_swiglu-10/ffn_gate-10,0.14882556862745097
+2,51,node.GLU/ffn_swiglu-11/ffn_gate-11,0.15230843137254899
+2,51,node.GLU/ffn_swiglu-12/ffn_gate-12,0.1516281568627451
+2,51,node.GLU/ffn_swiglu-13/ffn_gate-13,0.1525890980392157
+2,51,node.GLU/ffn_swiglu-14/ffn_gate-14,0.15505601960784307
+2,51,node.GLU/ffn_swiglu-2/ffn_gate-2,0.15294470588235293
+2,51,node.GLU/ffn_swiglu-3/ffn_gate-3,0.151861862745098
+2,51,node.GLU/ffn_swiglu-4/ffn_gate-4,0.15146790196078436
+2,51,node.GLU/ffn_swiglu-5/ffn_gate-5,0.14916135294117647
+2,51,node.GLU/ffn_swiglu-6/ffn_gate-6,0.1543357450980392
+2,51,node.GLU/ffn_swiglu-7/ffn_gate-7,0.15303374509803927
+2,51,node.GLU/ffn_swiglu-8/ffn_gate-8,0.15424847058823526
+2,51,node.GLU/ffn_swiglu-9/ffn_gate-9,0.15338221568627441
+2,51,node.MUL/attn_gated-11/attn_pregate-11,0.15718305882352943
+2,51,node.MUL/attn_gated-3/attn_pregate-3,0.15319672549019608
+2,51,node.MUL/attn_gated-7/attn_pregate-7,0.15383747058823527
+2,51,node.MUL/ffn_moe_weighted-0/ffn_moe_down-0,0.1648478823529412
+2,51,node.MUL/ffn_moe_weighted-1/ffn_moe_down-1,0.15789586274509806
+2,51,node.MUL/ffn_moe_weighted-10/ffn_moe_down-10,0.15512817647058824
+2,51,node.MUL/ffn_moe_weighted-11/ffn_moe_down-11,0.15464694117647057
+2,51,node.MUL/ffn_moe_weighted-12/ffn_moe_down-12,0.15932315686274512
+2,51,node.MUL/ffn_moe_weighted-13/ffn_moe_down-13,0.15971450980392163
+2,51,node.MUL/ffn_moe_weighted-14/ffn_moe_down-14,0.16123264705882354
+2,51,node.MUL/ffn_moe_weighted-2/ffn_moe_down-2,0.1548896470588236
+2,51,node.MUL/ffn_moe_weighted-3/ffn_moe_down-3,0.15968186274509805
+2,51,node.MUL/ffn_moe_weighted-4/ffn_moe_down-4,0.1600763725490196
+2,51,node.MUL/ffn_moe_weighted-5/ffn_moe_down-5,0.150861
+2,51,node.MUL/ffn_moe_weighted-6/ffn_moe_down-6,0.15656480392156863
+2,51,node.MUL/ffn_moe_weighted-7/ffn_moe_down-7,0.15763286274509805
+2,51,node.MUL/ffn_moe_weighted-8/ffn_moe_down-8,0.1595601568627451
+2,51,node.MUL/ffn_moe_weighted-9/ffn_moe_down-9,0.1565633921568627
+2,51,node.MUL/ffn_shexp_gated-0/ffn_shexp-0,0.1474642549019608
+2,51,node.MUL/ffn_shexp_gated-1/ffn_shexp-1,0.15024260784313725
+2,51,node.MUL/ffn_shexp_gated-10/ffn_shexp-10,0.15486431372549017
+2,51,node.MUL/ffn_shexp_gated-11/ffn_shexp-11,0.15469621568627448
+2,51,node.MUL/ffn_shexp_gated-12/ffn_shexp-12,0.15480749019607842
+2,51,node.MUL/ffn_shexp_gated-13/ffn_shexp-13,0.1493339019607843
+2,51,node.MUL/ffn_shexp_gated-2/ffn_shexp-2,0.15939343137254902
+2,51,node.MUL/ffn_shexp_gated-3/ffn_shexp-3,0.15096415686274509
+2,51,node.MUL/ffn_shexp_gated-4/ffn_shexp-4,0.15442039215686273
+2,51,node.MUL/ffn_shexp_gated-5/ffn_shexp-5,0.1558854705882353
+2,51,node.MUL/ffn_shexp_gated-6/ffn_shexp-6,0.1582178039215686
+2,51,node.MUL/ffn_shexp_gated-7/ffn_shexp-7,0.1473822156862745
+2,51,node.MUL/ffn_shexp_gated-8/ffn_shexp-8,0.15300125490196076
+2,51,node.MUL/ffn_shexp_gated-9/ffn_shexp-9,0.15655109803921569
+2,51,node.MUL/gate-0/a_softplus-0,0.15947568627450984
+2,51,node.MUL/gate-1/a_softplus-1,0.15649052941176467
+2,51,node.MUL/gate-10/a_softplus-10,0.16170101960784314
+2,51,node.MUL/gate-12/a_softplus-12,0.15622354901960786
+2,51,node.MUL/gate-13/a_softplus-13,0.15616115686274515
+2,51,node.MUL/gate-14/a_softplus-14,0.15808213725490197
+2,51,node.MUL/gate-2/a_softplus-2,0.15768237254901962
+2,51,node.MUL/gate-4/a_softplus-4,0.15164011764705881
+2,51,node.MUL/gate-5/a_softplus-5,0.16249180392156867
+2,51,node.MUL/gate-6/a_softplus-6,0.16657280392156865
+2,51,node.MUL/gate-8/a_softplus-8,0.1577892352941176
+2,51,node.MUL/gate-9/a_softplus-9,0.15448945098039218
+2,51,node.MUL/node_1023/CPU#node_1019#0,0.15054392156862748
+2,51,node.MUL/node_1200/CPU#node_1196#0,0.15787576470588235
+2,51,node.MUL/node_1302/CPU#node_1298#0,0.1525021176470588
+2,51,node.MUL/node_1404/CPU#node_1400#0,0.1586543137254902
+2,51,node.MUL/node_159/CPU#node_155#0,0.15565715686274512
+2,51,node.MUL/node_261/CPU#node_257#0,0.15307329411764709
+2,51,node.MUL/node_438/CPU#node_434#0,0.1548082352941177
+2,51,node.MUL/node_540/CPU#node_536#0,0.15858750980392153
+2,51,node.MUL/node_57/CPU#node_53#0,0.15553503921568626
+2,51,node.MUL/node_642/CPU#node_638#0,0.158571862745098
+2,51,node.MUL/node_819/CPU#node_815#0,0.15427327450980394
+2,51,node.MUL/node_921/CPU#node_917#0,0.15859835294117652
+2,51,node.MUL_MAT/Kcur-11/blk.11.attn_k.weight,0.30730886274509805
+2,51,node.MUL_MAT/Kcur-3/blk.3.attn_k.weight,0.3146629803921568
+2,51,node.MUL_MAT/Kcur-7/blk.7.attn_k.weight,0.318671274509804
+2,51,node.MUL_MAT/Qcur_full-11/blk.11.attn_q.weight,0.3948221372549019
+2,51,node.MUL_MAT/Qcur_full-3/blk.3.attn_q.weight,0.41020227450980373
+2,51,node.MUL_MAT/Qcur_full-7/blk.7.attn_q.weight,0.37227849019607856
+2,51,node.MUL_MAT/Vcur-11/blk.11.attn_v.weight,0.3151996862745097
+2,51,node.MUL_MAT/Vcur-3/blk.3.attn_v.weight,0.3193127843137255
+2,51,node.MUL_MAT/Vcur-7/blk.7.attn_v.weight,0.31453778431372553
+2,51,node.MUL_MAT/attn_output-11/blk.11.attn_output.weight,0.3418832549019608
+2,51,node.MUL_MAT/attn_output-3/blk.3.attn_output.weight,0.3420049607843137
+2,51,node.MUL_MAT/attn_output-7/blk.7.attn_output.weight,0.3423713333333333
+2,51,node.MUL_MAT/ffn_gate-0/blk.0.ffn_gate_shexp.weight,0.31110549019607847
+2,51,node.MUL_MAT/ffn_gate-1/blk.1.ffn_gate_shexp.weight,0.3095240392156863
+2,51,node.MUL_MAT/ffn_gate-10/blk.10.ffn_gate_shexp.weight,0.3167962549019607
+2,51,node.MUL_MAT/ffn_gate-11/blk.11.ffn_gate_shexp.weight,0.31073458823529415
+2,51,node.MUL_MAT/ffn_gate-12/blk.12.ffn_gate_shexp.weight,0.3177574313725491
+2,51,node.MUL_MAT/ffn_gate-13/blk.13.ffn_gate_shexp.weight,0.31730135294117645
+2,51,node.MUL_MAT/ffn_gate-14/blk.14.ffn_gate_shexp.weight,0.31226254901960776
+2,51,node.MUL_MAT/ffn_gate-2/blk.2.ffn_gate_shexp.weight,0.3141937058823529
+2,51,node.MUL_MAT/ffn_gate-3/blk.3.ffn_gate_shexp.weight,0.31137717647058827
+2,51,node.MUL_MAT/ffn_gate-4/blk.4.ffn_gate_shexp.weight,0.31265623529411757
+2,51,node.MUL_MAT/ffn_gate-5/blk.5.ffn_gate_shexp.weight,0.31624574509803915
+2,51,node.MUL_MAT/ffn_gate-6/blk.6.ffn_gate_shexp.weight,0.30964082352941186
+2,51,node.MUL_MAT/ffn_gate-7/blk.7.ffn_gate_shexp.weight,0.3183291764705881
+2,51,node.MUL_MAT/ffn_gate-8/blk.8.ffn_gate_shexp.weight,0.31510884313725496
+2,51,node.MUL_MAT/ffn_gate-9/blk.9.ffn_gate_shexp.weight,0.30818494117647055
+2,51,node.MUL_MAT/ffn_moe_logits_masked-0/blk.0.ffn_gate_inp.weight,0.31219162745098045
+2,51,node.MUL_MAT/ffn_moe_logits_masked-1/blk.1.ffn_gate_inp.weight,0.30989031372549025
+2,51,node.MUL_MAT/ffn_moe_logits_masked-10/blk.10.ffn_gate_inp.weight,0.3124859411764706
+2,51,node.MUL_MAT/ffn_moe_logits_masked-11/blk.11.ffn_gate_inp.weight,0.31605541176470586
+2,51,node.MUL_MAT/ffn_moe_logits_masked-12/blk.12.ffn_gate_inp.weight,0.31722233333333333
+2,51,node.MUL_MAT/ffn_moe_logits_masked-13/blk.13.ffn_gate_inp.weight,0.3136503333333333
+2,51,node.MUL_MAT/ffn_moe_logits_masked-14/blk.14.ffn_gate_inp.weight,0.31110501960784315
+2,51,node.MUL_MAT/ffn_moe_logits_masked-2/blk.2.ffn_gate_inp.weight,0.3116146274509804
+2,51,node.MUL_MAT/ffn_moe_logits_masked-3/blk.3.ffn_gate_inp.weight,0.314918705882353
+2,51,node.MUL_MAT/ffn_moe_logits_masked-4/blk.4.ffn_gate_inp.weight,0.31164735294117646
+2,51,node.MUL_MAT/ffn_moe_logits_masked-5/blk.5.ffn_gate_inp.weight,0.30984243137254897
+2,51,node.MUL_MAT/ffn_moe_logits_masked-6/blk.6.ffn_gate_inp.weight,0.3138575294117646
+2,51,node.MUL_MAT/ffn_moe_logits_masked-7/blk.7.ffn_gate_inp.weight,0.31946858823529406
+2,51,node.MUL_MAT/ffn_moe_logits_masked-8/blk.8.ffn_gate_inp.weight,0.3113640784313726
+2,51,node.MUL_MAT/ffn_moe_logits_masked-9/blk.9.ffn_gate_inp.weight,0.31527052941176464
+2,51,node.MUL_MAT/ffn_shexp-0/blk.0.ffn_down_shexp.weight,0.30130278431372554
+2,51,node.MUL_MAT/ffn_shexp-1/blk.1.ffn_down_shexp.weight,0.3165553725490196
+2,51,node.MUL_MAT/ffn_shexp-10/blk.10.ffn_down_shexp.weight,0.3207144901960784
+2,51,node.MUL_MAT/ffn_shexp-11/blk.11.ffn_down_shexp.weight,0.3127243725490196
+2,51,node.MUL_MAT/ffn_shexp-12/blk.12.ffn_down_shexp.weight,0.3120930784313726
+2,51,node.MUL_MAT/ffn_shexp-13/blk.13.ffn_down_shexp.weight,0.305434862745098
+2,51,node.MUL_MAT/ffn_shexp-14/blk.14.ffn_down_shexp.weight,0.3098536862745099
+2,51,node.MUL_MAT/ffn_shexp-2/blk.2.ffn_down_shexp.weight,0.3090546666666667
+2,51,node.MUL_MAT/ffn_shexp-3/blk.3.ffn_down_shexp.weight,0.3146108235294118
+2,51,node.MUL_MAT/ffn_shexp-4/blk.4.ffn_down_shexp.weight,0.3126860392156863
+2,51,node.MUL_MAT/ffn_shexp-5/blk.5.ffn_down_shexp.weight,0.30974313725490193
+2,51,node.MUL_MAT/ffn_shexp-6/blk.6.ffn_down_shexp.weight,0.31982670588235285
+2,51,node.MUL_MAT/ffn_shexp-7/blk.7.ffn_down_shexp.weight,0.31368360784313726
+2,51,node.MUL_MAT/ffn_shexp-8/blk.8.ffn_down_shexp.weight,0.3137456078431373
+2,51,node.MUL_MAT/ffn_shexp-9/blk.9.ffn_down_shexp.weight,0.31101813725490196
+2,51,node.MUL_MAT/ffn_up-0/blk.0.ffn_up_shexp.weight,0.3044308235294117
+2,51,node.MUL_MAT/ffn_up-1/blk.1.ffn_up_shexp.weight,0.3016881568627451
+2,51,node.MUL_MAT/ffn_up-10/blk.10.ffn_up_shexp.weight,0.3203898039215686
+2,51,node.MUL_MAT/ffn_up-11/blk.11.ffn_up_shexp.weight,0.30506168627450975
+2,51,node.MUL_MAT/ffn_up-12/blk.12.ffn_up_shexp.weight,0.30754119607843133
+2,51,node.MUL_MAT/ffn_up-13/blk.13.ffn_up_shexp.weight,0.3097069607843137
+2,51,node.MUL_MAT/ffn_up-14/blk.14.ffn_up_shexp.weight,0.3054137254901961
+2,51,node.MUL_MAT/ffn_up-2/blk.2.ffn_up_shexp.weight,0.31782956862745093
+2,51,node.MUL_MAT/ffn_up-3/blk.3.ffn_up_shexp.weight,0.30938749019607853
+2,51,node.MUL_MAT/ffn_up-4/blk.4.ffn_up_shexp.weight,0.3098263333333332
+2,51,node.MUL_MAT/ffn_up-5/blk.5.ffn_up_shexp.weight,0.31286670588235294
+2,51,node.MUL_MAT/ffn_up-6/blk.6.ffn_up_shexp.weight,0.3106506470588235
+2,51,node.MUL_MAT/ffn_up-7/blk.7.ffn_up_shexp.weight,0.311359725490196
+2,51,node.MUL_MAT/ffn_up-8/blk.8.ffn_up_shexp.weight,0.3109539411764706
+2,51,node.MUL_MAT/ffn_up-9/blk.9.ffn_up_shexp.weight,0.31626839215686275
+2,51,node.MUL_MAT/linear_attn_out-0/blk.0.ssm_out.weight,0.3222868039215686
+2,51,node.MUL_MAT/linear_attn_out-1/blk.1.ssm_out.weight,0.3329191568627451
+2,51,node.MUL_MAT/linear_attn_out-10/blk.10.ssm_out.weight,0.33868345098039215
+2,51,node.MUL_MAT/linear_attn_out-12/blk.12.ssm_out.weight,0.32808927450980385
+2,51,node.MUL_MAT/linear_attn_out-13/blk.13.ssm_out.weight,0.3277399803921567
+2,51,node.MUL_MAT/linear_attn_out-14/blk.14.ssm_out.weight,0.32916499999999993
+2,51,node.MUL_MAT/linear_attn_out-2/blk.2.ssm_out.weight,0.33196654901960776
+2,51,node.MUL_MAT/linear_attn_out-4/blk.4.ssm_out.weight,0.33424780392156866
+2,51,node.MUL_MAT/linear_attn_out-5/blk.5.ssm_out.weight,0.32960072549019603
+2,51,node.MUL_MAT/linear_attn_out-6/blk.6.ssm_out.weight,0.3414180588235294
+2,51,node.MUL_MAT/linear_attn_out-8/blk.8.ssm_out.weight,0.33324750980392154
+2,51,node.MUL_MAT/linear_attn_out-9/blk.9.ssm_out.weight,0.3474221372549021
+2,51,node.MUL_MAT/node_1002/blk.10.ssm_alpha.weight,0.3053964705882352
+2,51,node.MUL_MAT/node_1008/blk.10.ssm_beta.weight,0.3089763137254903
+2,51,node.MUL_MAT/node_115/blk.1.attn_qkv.weight,0.4997168039215684
+2,51,node.MUL_MAT/node_1156/blk.12.attn_qkv.weight,0.3990434705882353
+2,51,node.MUL_MAT/node_1179/blk.12.ssm_alpha.weight,0.3084049019607843
+2,51,node.MUL_MAT/node_1185/blk.12.ssm_beta.weight,0.30283376470588236
+2,51,node.MUL_MAT/node_1258/blk.13.attn_qkv.weight,0.48337084313725515
+2,51,node.MUL_MAT/node_1281/blk.13.ssm_alpha.weight,0.30398588235294105
+2,51,node.MUL_MAT/node_1287/blk.13.ssm_beta.weight,0.30019817647058816
+2,51,node.MUL_MAT/node_13/blk.0.attn_qkv.weight,0.5059660392156864
+2,51,node.MUL_MAT/node_1360/blk.14.attn_qkv.weight,0.39650515686274496
+2,51,node.MUL_MAT/node_138/blk.1.ssm_alpha.weight,0.3074544705882353
+2,51,node.MUL_MAT/node_1383/blk.14.ssm_alpha.weight,0.30306717647058823
+2,51,node.MUL_MAT/node_1389/blk.14.ssm_beta.weight,0.30302490196078435
+2,51,node.MUL_MAT/node_144/blk.1.ssm_beta.weight,0.31095719607843136
+2,51,node.MUL_MAT/node_217/blk.2.attn_qkv.weight,0.474971431372549
+2,51,node.MUL_MAT/node_240/blk.2.ssm_alpha.weight,0.3084856862745098
+2,51,node.MUL_MAT/node_246/blk.2.ssm_beta.weight,0.310161862745098
+2,51,node.MUL_MAT/node_36/blk.0.ssm_alpha.weight,0.32248370588235303
+2,51,node.MUL_MAT/node_394/blk.4.attn_qkv.weight,0.46573235294117665
+2,51,node.MUL_MAT/node_417/blk.4.ssm_alpha.weight,0.34045211764705874
+2,51,node.MUL_MAT/node_42/blk.0.ssm_beta.weight,0.30890190196078426
+2,51,node.MUL_MAT/node_423/blk.4.ssm_beta.weight,0.3116483529411765
+2,51,node.MUL_MAT/node_496/blk.5.attn_qkv.weight,0.38741660784313725
+2,51,node.MUL_MAT/node_519/blk.5.ssm_alpha.weight,0.30361282352941177
+2,51,node.MUL_MAT/node_525/blk.5.ssm_beta.weight,0.31890843137254904
+2,51,node.MUL_MAT/node_598/blk.6.attn_qkv.weight,0.3821719019607843
+2,51,node.MUL_MAT/node_621/blk.6.ssm_alpha.weight,0.3056100784313725
+2,51,node.MUL_MAT/node_627/blk.6.ssm_beta.weight,0.31067337254901956
+2,51,node.MUL_MAT/node_775/blk.8.attn_qkv.weight,0.3854148039215685
+2,51,node.MUL_MAT/node_798/blk.8.ssm_alpha.weight,0.3044964901960785
+2,51,node.MUL_MAT/node_804/blk.8.ssm_beta.weight,0.30446364705882356
+2,51,node.MUL_MAT/node_877/blk.9.attn_qkv.weight,0.3773271960784314
+2,51,node.MUL_MAT/node_900/blk.9.ssm_alpha.weight,0.308313156862745
+2,51,node.MUL_MAT/node_906/blk.9.ssm_beta.weight,0.30573927450980387
+2,51,node.MUL_MAT/node_979/blk.10.attn_qkv.weight,0.4631335686274512
+2,51,node.MUL_MAT/shared_expert_gate-0/blk.0.ffn_gate_inp_shexp.weight,0.300801843137255
+2,51,node.MUL_MAT/shared_expert_gate-1/blk.1.ffn_gate_inp_shexp.weight,0.29853305882352943
+2,51,node.MUL_MAT/shared_expert_gate-10/blk.10.ffn_gate_inp_shexp.weight,0.31689180392156857
+2,51,node.MUL_MAT/shared_expert_gate-11/blk.11.ffn_gate_inp_shexp.weight,0.30177786274509805
+2,51,node.MUL_MAT/shared_expert_gate-12/blk.12.ffn_gate_inp_shexp.weight,0.302626
+2,51,node.MUL_MAT/shared_expert_gate-13/blk.13.ffn_gate_inp_shexp.weight,0.307367568627451
+2,51,node.MUL_MAT/shared_expert_gate-14/blk.14.ffn_gate_inp_shexp.weight,0.15110035294117646
+2,51,node.MUL_MAT/shared_expert_gate-2/blk.2.ffn_gate_inp_shexp.weight,0.30348615686274505
+2,51,node.MUL_MAT/shared_expert_gate-3/blk.3.ffn_gate_inp_shexp.weight,0.3038491568627452
+2,51,node.MUL_MAT/shared_expert_gate-4/blk.4.ffn_gate_inp_shexp.weight,0.30721580392156866
+2,51,node.MUL_MAT/shared_expert_gate-5/blk.5.ffn_gate_inp_shexp.weight,0.31338560784313724
+2,51,node.MUL_MAT/shared_expert_gate-6/blk.6.ffn_gate_inp_shexp.weight,0.30878752941176474
+2,51,node.MUL_MAT/shared_expert_gate-7/blk.7.ffn_gate_inp_shexp.weight,0.3074049019607844
+2,51,node.MUL_MAT/shared_expert_gate-8/blk.8.ffn_gate_inp_shexp.weight,0.29930931372549013
+2,51,node.MUL_MAT/shared_expert_gate-9/blk.9.ffn_gate_inp_shexp.weight,0.3082110784313726
+2,51,node.MUL_MAT/z-0/blk.0.attn_gate.weight,0.3344192745098039
+2,51,node.MUL_MAT/z-1/blk.1.attn_gate.weight,0.3396266274509803
+2,51,node.MUL_MAT/z-10/blk.10.attn_gate.weight,0.32208919607843134
+2,51,node.MUL_MAT/z-12/blk.12.attn_gate.weight,0.32792252941176464
+2,51,node.MUL_MAT/z-13/blk.13.attn_gate.weight,0.32728445098039216
+2,51,node.MUL_MAT/z-14/blk.14.attn_gate.weight,0.3274571960784312
+2,51,node.MUL_MAT/z-2/blk.2.attn_gate.weight,0.32778147058823537
+2,51,node.MUL_MAT/z-4/blk.4.attn_gate.weight,0.3279406666666668
+2,51,node.MUL_MAT/z-5/blk.5.attn_gate.weight,0.3222798431372549
+2,51,node.MUL_MAT/z-6/blk.6.attn_gate.weight,0.34250443137254905
+2,51,node.MUL_MAT/z-8/blk.8.attn_gate.weight,0.3189969411764706
+2,51,node.MUL_MAT/z-9/blk.9.attn_gate.weight,0.33506629411764705
+2,51,node.MUL_MAT_ID/ffn_moe_down-0/blk.0.ffn_down_exps.weight,0.37550582352941186
+2,51,node.MUL_MAT_ID/ffn_moe_down-1/blk.1.ffn_down_exps.weight,0.3572046274509806
+2,51,node.MUL_MAT_ID/ffn_moe_down-10/blk.10.ffn_down_exps.weight,0.3553199215686273
+2,51,node.MUL_MAT_ID/ffn_moe_down-11/blk.11.ffn_down_exps.weight,0.34435019607843137
+2,51,node.MUL_MAT_ID/ffn_moe_down-12/blk.12.ffn_down_exps.weight,0.330717431372549
+2,51,node.MUL_MAT_ID/ffn_moe_down-13/blk.13.ffn_down_exps.weight,0.358519274509804
+2,51,node.MUL_MAT_ID/ffn_moe_down-14/blk.14.ffn_down_exps.weight,0.3544512156862744
+2,51,node.MUL_MAT_ID/ffn_moe_down-2/blk.2.ffn_down_exps.weight,0.354353588235294
+2,51,node.MUL_MAT_ID/ffn_moe_down-3/blk.3.ffn_down_exps.weight,0.3608332156862745
+2,51,node.MUL_MAT_ID/ffn_moe_down-4/blk.4.ffn_down_exps.weight,0.3586405294117648
+2,51,node.MUL_MAT_ID/ffn_moe_down-5/blk.5.ffn_down_exps.weight,0.3373051960784315
+2,51,node.MUL_MAT_ID/ffn_moe_down-6/blk.6.ffn_down_exps.weight,0.34274856862745107
+2,51,node.MUL_MAT_ID/ffn_moe_down-7/blk.7.ffn_down_exps.weight,0.37554119607843134
+2,51,node.MUL_MAT_ID/ffn_moe_down-8/blk.8.ffn_down_exps.weight,0.351394294117647
+2,51,node.MUL_MAT_ID/ffn_moe_down-9/blk.9.ffn_down_exps.weight,0.34808988235294114
+2,51,node.MUL_MAT_ID/ffn_moe_gate-0/blk.0.ffn_gate_exps.weight,0.33924078431372545
+2,51,node.MUL_MAT_ID/ffn_moe_gate-1/blk.1.ffn_gate_exps.weight,0.33487472549019603
+2,51,node.MUL_MAT_ID/ffn_moe_gate-10/blk.10.ffn_gate_exps.weight,0.33885462745098033
+2,51,node.MUL_MAT_ID/ffn_moe_gate-11/blk.11.ffn_gate_exps.weight,0.34020847058823533
+2,51,node.MUL_MAT_ID/ffn_moe_gate-12/blk.12.ffn_gate_exps.weight,0.3308917450980391
+2,51,node.MUL_MAT_ID/ffn_moe_gate-13/blk.13.ffn_gate_exps.weight,0.33602666666666664
+2,51,node.MUL_MAT_ID/ffn_moe_gate-14/blk.14.ffn_gate_exps.weight,0.32677858823529415
+2,51,node.MUL_MAT_ID/ffn_moe_gate-2/blk.2.ffn_gate_exps.weight,0.3449522941176471
+2,51,node.MUL_MAT_ID/ffn_moe_gate-3/blk.3.ffn_gate_exps.weight,0.3476553333333332
+2,51,node.MUL_MAT_ID/ffn_moe_gate-4/blk.4.ffn_gate_exps.weight,0.3346725882352941
+2,51,node.MUL_MAT_ID/ffn_moe_gate-5/blk.5.ffn_gate_exps.weight,0.33852135294117647
+2,51,node.MUL_MAT_ID/ffn_moe_gate-6/blk.6.ffn_gate_exps.weight,0.35914380392156864
+2,51,node.MUL_MAT_ID/ffn_moe_gate-7/blk.7.ffn_gate_exps.weight,0.33150439215686267
+2,51,node.MUL_MAT_ID/ffn_moe_gate-8/blk.8.ffn_gate_exps.weight,0.35407943137254905
+2,51,node.MUL_MAT_ID/ffn_moe_gate-9/blk.9.ffn_gate_exps.weight,0.3436453137254901
+2,51,node.MUL_MAT_ID/ffn_moe_up-0/blk.0.ffn_up_exps.weight,0.33322070588235286
+2,51,node.MUL_MAT_ID/ffn_moe_up-1/blk.1.ffn_up_exps.weight,0.3485650784313725
+2,51,node.MUL_MAT_ID/ffn_moe_up-10/blk.10.ffn_up_exps.weight,0.3448456470588236
+2,51,node.MUL_MAT_ID/ffn_moe_up-11/blk.11.ffn_up_exps.weight,0.3496837843137255
+2,51,node.MUL_MAT_ID/ffn_moe_up-12/blk.12.ffn_up_exps.weight,0.33972421568627453
+2,51,node.MUL_MAT_ID/ffn_moe_up-13/blk.13.ffn_up_exps.weight,0.33357600000000004
+2,51,node.MUL_MAT_ID/ffn_moe_up-14/blk.14.ffn_up_exps.weight,0.34500801960784305
+2,51,node.MUL_MAT_ID/ffn_moe_up-2/blk.2.ffn_up_exps.weight,0.3574601764705883
+2,51,node.MUL_MAT_ID/ffn_moe_up-3/blk.3.ffn_up_exps.weight,0.3387820392156863
+2,51,node.MUL_MAT_ID/ffn_moe_up-4/blk.4.ffn_up_exps.weight,0.331282705882353
+2,51,node.MUL_MAT_ID/ffn_moe_up-5/blk.5.ffn_up_exps.weight,0.3409443725490197
+2,51,node.MUL_MAT_ID/ffn_moe_up-6/blk.6.ffn_up_exps.weight,0.3499058823529411
+2,51,node.MUL_MAT_ID/ffn_moe_up-7/blk.7.ffn_up_exps.weight,0.34842827450980396
+2,51,node.MUL_MAT_ID/ffn_moe_up-8/blk.8.ffn_up_exps.weight,0.3443520196078431
+2,51,node.MUL_MAT_ID/ffn_moe_up-9/blk.9.ffn_up_exps.weight,0.35266709803921564
+2,51,node.RMS_NORM/node_1173/q_conv-12,0.1596702156862745
+2,51,node.RMS_NORM/node_1176/k_conv-12,0.15661686274509803
+2,51,node.RMS_NORM/node_1275/q_conv-13,0.1607979019607843
+2,51,node.RMS_NORM/node_1278/k_conv-13,0.16384407843137253
+2,51,node.RMS_NORM/node_132/q_conv-1,0.16037111764705886
+2,51,node.RMS_NORM/node_135/k_conv-1,0.16165243137254903
+2,51,node.RMS_NORM/node_1377/q_conv-14,0.15721488235294112
+2,51,node.RMS_NORM/node_1380/k_conv-14,0.15689529411764702
+2,51,node.RMS_NORM/node_234/q_conv-2,0.15993196078431368
+2,51,node.RMS_NORM/node_237/k_conv-2,0.1610004509803922
+2,51,node.RMS_NORM/node_30/q_conv-0,0.18007519607843145
+2,51,node.RMS_NORM/node_33/k_conv-0,0.16444156862745105
+2,51,node.RMS_NORM/node_411/q_conv-4,0.1598190784313726
+2,51,node.RMS_NORM/node_414/k_conv-4,0.1606326862745098
+2,51,node.RMS_NORM/node_513/q_conv-5,0.15922290196078429
+2,51,node.RMS_NORM/node_516/k_conv-5,0.15539456862745096
+2,51,node.RMS_NORM/node_615/q_conv-6,0.16238160784313724
+2,51,node.RMS_NORM/node_618/k_conv-6,0.1552864705882353
+2,51,node.RMS_NORM/node_792/q_conv-8,0.1611583529411765
+2,51,node.RMS_NORM/node_795/k_conv-8,0.1699458039215686
+2,51,node.RMS_NORM/node_894/q_conv-9,0.15975739215686277
+2,51,node.RMS_NORM/node_897/k_conv-9,0.1620151176470588
+2,51,node.RMS_NORM/node_996/q_conv-10,0.15608113725490194
+2,51,node.RMS_NORM/node_999/k_conv-10,0.1586667254901961
+2,51,node.RMS_NORM/norm-0/attn_output-0,0.0014730784313725495
+2,51,node.RMS_NORM/norm-0/attn_residual-0,0.15068476470588235
+2,51,node.RMS_NORM/norm-0/model.input_embed,0.17301301960784318
+2,51,node.RMS_NORM/norm-1/attn_output-1,0.0020944313725490193
+2,51,node.RMS_NORM/norm-1/attn_residual-1,0.15354952941176472
+2,51,node.RMS_NORM/norm-1/l_out-0,0.1505559411764706
+2,51,node.RMS_NORM/norm-10/attn_output-10,0.001573705882352941
+2,51,node.RMS_NORM/norm-10/attn_residual-10,0.14654837254901962
+2,51,node.RMS_NORM/norm-10/l_out-9,0.15102260784313726
+2,51,node.RMS_NORM/norm-11/Kcur-11 (reshaped),0.15479643137254903
+2,51,node.RMS_NORM/norm-11/Qcur_reshaped-11,0.17709633333333333
+2,51,node.RMS_NORM/norm-11/attn_residual-11,0.15085378431372554
+2,51,node.RMS_NORM/norm-11/l_out-10,0.15666639215686273
+2,51,node.RMS_NORM/norm-12/attn_output-12,0.0014989803921568626
+2,51,node.RMS_NORM/norm-12/attn_residual-12,0.16238523529411766
+2,51,node.RMS_NORM/norm-12/l_out-11,0.15222876470588234
+2,51,node.RMS_NORM/norm-13/attn_output-13,0.001461549019607843
+2,51,node.RMS_NORM/norm-13/attn_residual-13,0.15109064705882352
+2,51,node.RMS_NORM/norm-13/l_out-12,0.15637217647058824
+2,51,node.RMS_NORM/norm-14/attn_output-14,0.001505823529411765
+2,51,node.RMS_NORM/norm-14/attn_residual-14,0.15031301960784313
+2,51,node.RMS_NORM/norm-14/l_out-13,0.14528762745098042
+2,51,node.RMS_NORM/norm-2/attn_output-2,0.0015046862745098036
+2,51,node.RMS_NORM/norm-2/attn_residual-2,0.1495097058823529
+2,51,node.RMS_NORM/norm-2/l_out-1,0.15181801960784316
+2,51,node.RMS_NORM/norm-3/Kcur-3 (reshaped),0.15651007843137255
+2,51,node.RMS_NORM/norm-3/Qcur_reshaped-3,0.16202125490196082
+2,51,node.RMS_NORM/norm-3/attn_residual-3,0.14719439215686275
+2,51,node.RMS_NORM/norm-3/l_out-2,0.14704023529411772
+2,51,node.RMS_NORM/norm-4/attn_output-4,0.0019243137254901957
+2,51,node.RMS_NORM/norm-4/attn_residual-4,0.1550537058823529
+2,51,node.RMS_NORM/norm-4/l_out-3,0.1530808235294117
+2,51,node.RMS_NORM/norm-5/attn_output-5,0.001467470588235294
+2,51,node.RMS_NORM/norm-5/attn_residual-5,0.14679611764705883
+2,51,node.RMS_NORM/norm-5/l_out-4,0.14877111764705878
+2,51,node.RMS_NORM/norm-6/attn_output-6,0.0014920588235294116
+2,51,node.RMS_NORM/norm-6/attn_residual-6,0.15450917647058826
+2,51,node.RMS_NORM/norm-6/l_out-5,0.15128831372549023
+2,51,node.RMS_NORM/norm-7/Kcur-7 (reshaped),0.1548949215686275
+2,51,node.RMS_NORM/norm-7/Qcur_reshaped-7,0.16769886274509802
+2,51,node.RMS_NORM/norm-7/attn_residual-7,0.15699550980392155
+2,51,node.RMS_NORM/norm-7/l_out-6,0.14931568627450986
+2,51,node.RMS_NORM/norm-8/attn_output-8,0.0015603137254901957
+2,51,node.RMS_NORM/norm-8/attn_residual-8,0.14813190196078432
+2,51,node.RMS_NORM/norm-8/l_out-7,0.1547237450980392
+2,51,node.RMS_NORM/norm-9/attn_output-9,0.0016866078431372554
+2,51,node.RMS_NORM/norm-9/attn_residual-9,0.1572280784313726
+2,51,node.RMS_NORM/norm-9/l_out-8,0.15084903921568626
+2,51,node.ROPE/Kcur-11/Kcur_normed-11,0.15442096078431375
+2,51,node.ROPE/Kcur-3/Kcur_normed-3,0.1510846274509803
+2,51,node.ROPE/Kcur-7/Kcur_normed-7,0.15424921568627456
+2,51,node.ROPE/Qcur-11/Qcur_normed-11,0.1584550980392157
+2,51,node.ROPE/Qcur-3/Qcur_normed-3,0.15869519607843136
+2,51,node.ROPE/Qcur-7/Qcur_normed-7,0.15667192156862741
+2,51,node.SCALE/cache_r_l0 (reshaped) (view) (view)/cache_r_l0 (reshaped) (view),0.18980935294117657
+2,51,node.SCALE/cache_r_l1 (reshaped) (view) (view)/cache_r_l1 (reshaped) (view),0.1495793529411765
+2,51,node.SCALE/cache_r_l10 (reshaped) (view) (view)/cache_r_l10 (reshaped) (view),0.15338660784313726
+2,51,node.SCALE/cache_r_l12 (reshaped) (view) (view)/cache_r_l12 (reshaped) (view),0.15462245098039215
+2,51,node.SCALE/cache_r_l13 (reshaped) (view) (view)/cache_r_l13 (reshaped) (view),0.1535953333333333
+2,51,node.SCALE/cache_r_l14 (reshaped) (view) (view)/cache_r_l14 (reshaped) (view),0.15412309803921567
+2,51,node.SCALE/cache_r_l2 (reshaped) (view) (view)/cache_r_l2 (reshaped) (view),0.15076192156862742
+2,51,node.SCALE/cache_r_l4 (reshaped) (view) (view)/cache_r_l4 (reshaped) (view),0.14923968627450976
+2,51,node.SCALE/cache_r_l5 (reshaped) (view) (view)/cache_r_l5 (reshaped) (view),0.14965772549019607
+2,51,node.SCALE/cache_r_l6 (reshaped) (view) (view)/cache_r_l6 (reshaped) (view),0.15456039215686274
+2,51,node.SCALE/cache_r_l8 (reshaped) (view) (view)/cache_r_l8 (reshaped) (view),0.1595255294117647
+2,51,node.SCALE/cache_r_l9 (reshaped) (view) (view)/cache_r_l9 (reshaped) (view),0.15377317647058822
+2,51,node.SCALE/cache_s_l0 (reshaped) (view) (view)/cache_s_l0 (reshaped) (view),0.18082631372549016
+2,51,node.SCALE/cache_s_l1 (reshaped) (view) (view)/cache_s_l1 (reshaped) (view),0.1497104117647059
+2,51,node.SCALE/cache_s_l10 (reshaped) (view) (view)/cache_s_l10 (reshaped) (view),0.14919680392156862
+2,51,node.SCALE/cache_s_l12 (reshaped) (view) (view)/cache_s_l12 (reshaped) (view),0.15155501960784315
+2,51,node.SCALE/cache_s_l13 (reshaped) (view) (view)/cache_s_l13 (reshaped) (view),0.15348064705882355
+2,51,node.SCALE/cache_s_l14 (reshaped) (view) (view)/cache_s_l14 (reshaped) (view),0.15309554901960787
+2,51,node.SCALE/cache_s_l2 (reshaped) (view) (view)/cache_s_l2 (reshaped) (view),0.15358137254901957
+2,51,node.SCALE/cache_s_l4 (reshaped) (view) (view)/cache_s_l4 (reshaped) (view),0.15255260784313723
+2,51,node.SCALE/cache_s_l5 (reshaped) (view) (view)/cache_s_l5 (reshaped) (view),0.14900617647058823
+2,51,node.SCALE/cache_s_l6 (reshaped) (view) (view)/cache_s_l6 (reshaped) (view),0.1479610392156863
+2,51,node.SCALE/cache_s_l8 (reshaped) (view) (view)/cache_s_l8 (reshaped) (view),0.14477111764705886
+2,51,node.SCALE/cache_s_l9 (reshaped) (view) (view)/cache_s_l9 (reshaped) (view),0.15053472549019611
+2,51,node.SCALE/k_conv_predelta-0/node_33,0.17072476470588235
+2,51,node.SCALE/k_conv_predelta-1/node_135,0.15222268627450977
+2,51,node.SCALE/k_conv_predelta-10/node_999,0.14766556862745103
+2,51,node.SCALE/k_conv_predelta-12/node_1176,0.15186254901960777
+2,51,node.SCALE/k_conv_predelta-13/node_1278,0.1499089411764706
+2,51,node.SCALE/k_conv_predelta-14/node_1380,0.14995556862745094
+2,51,node.SCALE/k_conv_predelta-2/node_237,0.14351394117647062
+2,51,node.SCALE/k_conv_predelta-4/node_414,0.15566562745098045
+2,51,node.SCALE/k_conv_predelta-5/node_516,0.15030192156862746
+2,51,node.SCALE/k_conv_predelta-6/node_618,0.14403664705882355
+2,51,node.SCALE/k_conv_predelta-8/node_795,0.1512292156862745
+2,51,node.SCALE/k_conv_predelta-9/node_897,0.15242635294117646
+2,51,node.SCALE/q_conv_predelta-0/node_30,0.1446057254901961
+2,51,node.SCALE/q_conv_predelta-1/node_132,0.1428049215686275
+2,51,node.SCALE/q_conv_predelta-10/node_996,0.1415782156862745
+2,51,node.SCALE/q_conv_predelta-12/node_1173,0.15387762745098038
+2,51,node.SCALE/q_conv_predelta-13/node_1275,0.14431643137254901
+2,51,node.SCALE/q_conv_predelta-14/node_1377,0.1466694509803922
+2,51,node.SCALE/q_conv_predelta-2/node_234,0.14147484313725492
+2,51,node.SCALE/q_conv_predelta-4/node_411,0.14907205882352936
+2,51,node.SCALE/q_conv_predelta-5/node_513,0.14447090196078435
+2,51,node.SCALE/q_conv_predelta-6/node_615,0.1459414901960784
+2,51,node.SCALE/q_conv_predelta-8/node_792,0.1430231960784314
+2,51,node.SCALE/q_conv_predelta-9/node_894,0.14677705882352948
+2,51,node.SET_ROWS/cache_k_l11 (view)/Kcur-11 (view),0.15358947058823527
+2,51,node.SET_ROWS/cache_k_l3 (view)/Kcur-3 (view),0.15614792156862747
+2,51,node.SET_ROWS/cache_k_l7 (view)/Kcur-7 (view),0.15787741176470588
+2,51,node.SET_ROWS/cache_v_l11 (view)/Vcur-11 (view),0.15523676470588235
+2,51,node.SET_ROWS/cache_v_l3 (view)/Vcur-3 (view),0.156474
+2,51,node.SET_ROWS/cache_v_l7 (view)/Vcur-7 (view),0.1530115294117647
+2,51,node.SOFT_MAX/ffn_moe_probs-0/ffn_moe_logits_masked-0,0.15030184313725484
+2,51,node.SOFT_MAX/ffn_moe_probs-1/ffn_moe_logits_masked-1,0.15044043137254903
+2,51,node.SOFT_MAX/ffn_moe_probs-10/ffn_moe_logits_masked-10,0.14983203921568622
+2,51,node.SOFT_MAX/ffn_moe_probs-11/ffn_moe_logits_masked-11,0.1550372352941177
+2,51,node.SOFT_MAX/ffn_moe_probs-12/ffn_moe_logits_masked-12,0.15331837254901962
+2,51,node.SOFT_MAX/ffn_moe_probs-13/ffn_moe_logits_masked-13,0.14810209803921576
+2,51,node.SOFT_MAX/ffn_moe_probs-14/ffn_moe_logits_masked-14,0.15640349019607844
+2,51,node.SOFT_MAX/ffn_moe_probs-2/ffn_moe_logits_masked-2,0.1583565294117647
+2,51,node.SOFT_MAX/ffn_moe_probs-3/ffn_moe_logits_masked-3,0.15041594117647059
+2,51,node.SOFT_MAX/ffn_moe_probs-4/ffn_moe_logits_masked-4,0.14498833333333336
+2,51,node.SOFT_MAX/ffn_moe_probs-5/ffn_moe_logits_masked-5,0.14696529411764703
+2,51,node.SOFT_MAX/ffn_moe_probs-6/ffn_moe_logits_masked-6,0.15337121568627451
+2,51,node.SOFT_MAX/ffn_moe_probs-7/ffn_moe_logits_masked-7,0.15473982352941174
+2,51,node.SOFT_MAX/ffn_moe_probs-8/ffn_moe_logits_masked-8,0.15325229411764707
+2,51,node.SOFT_MAX/ffn_moe_probs-9/ffn_moe_logits_masked-9,0.15109927450980393
+2,51,node.SSM_CONV/conv_output_raw-0/conv_input-0,0.16770380392156867
+2,51,node.SSM_CONV/conv_output_raw-1/conv_input-1,0.1580329215686274
+2,51,node.SSM_CONV/conv_output_raw-10/conv_input-10,0.16985790196078432
+2,51,node.SSM_CONV/conv_output_raw-12/conv_input-12,0.17192199999999996
+2,51,node.SSM_CONV/conv_output_raw-13/conv_input-13,0.16591394117647054
+2,51,node.SSM_CONV/conv_output_raw-14/conv_input-14,0.16104866666666665
+2,51,node.SSM_CONV/conv_output_raw-2/conv_input-2,0.1699514509803922
+2,51,node.SSM_CONV/conv_output_raw-4/conv_input-4,0.162779568627451
+2,51,node.SSM_CONV/conv_output_raw-5/conv_input-5,0.16324974509803922
+2,51,node.SSM_CONV/conv_output_raw-6/conv_input-6,0.16695064705882354
+2,51,node.SSM_CONV/conv_output_raw-8/conv_input-8,0.16104007843137255
+2,51,node.SSM_CONV/conv_output_raw-9/conv_input-9,0.1628758431372549
+2,51,node.SUM_ROWS/ffn_moe_weights_sum-0/ffn_moe_weights-0 (reshaped),0.1528074705882353
+2,51,node.SUM_ROWS/ffn_moe_weights_sum-1/ffn_moe_weights-1 (reshaped),0.14837817647058824
+2,51,node.SUM_ROWS/ffn_moe_weights_sum-10/ffn_moe_weights-10 (reshaped),0.15977109803921571
+2,51,node.SUM_ROWS/ffn_moe_weights_sum-11/ffn_moe_weights-11 (reshaped),0.14804545098039215
+2,51,node.SUM_ROWS/ffn_moe_weights_sum-12/ffn_moe_weights-12 (reshaped),0.14843460784313725
+2,51,node.SUM_ROWS/ffn_moe_weights_sum-13/ffn_moe_weights-13 (reshaped),0.15094772549019614
+2,51,node.SUM_ROWS/ffn_moe_weights_sum-14/ffn_moe_weights-14 (reshaped),0.1563388431372549
+2,51,node.SUM_ROWS/ffn_moe_weights_sum-2/ffn_moe_weights-2 (reshaped),0.151039
+2,51,node.SUM_ROWS/ffn_moe_weights_sum-3/ffn_moe_weights-3 (reshaped),0.15079015686274505
+2,51,node.SUM_ROWS/ffn_moe_weights_sum-4/ffn_moe_weights-4 (reshaped),0.1520859411764706
+2,51,node.SUM_ROWS/ffn_moe_weights_sum-5/ffn_moe_weights-5 (reshaped),0.14724698039215686
+2,51,node.SUM_ROWS/ffn_moe_weights_sum-6/ffn_moe_weights-6 (reshaped),0.15526172549019612
+2,51,node.SUM_ROWS/ffn_moe_weights_sum-7/ffn_moe_weights-7 (reshaped),0.15362205882352942
+2,51,node.SUM_ROWS/ffn_moe_weights_sum-8/ffn_moe_weights-8 (reshaped),0.14975721568627448
+2,51,node.SUM_ROWS/ffn_moe_weights_sum-9/ffn_moe_weights-9 (reshaped),0.15255194117647058
+2,51,node.UNARY/a_softplus-0/node_38,0.15946823529411766
+2,51,node.UNARY/a_softplus-1/node_140,0.14775727450980394
+2,51,node.UNARY/a_softplus-10/node_1004,0.15018164705882356
+2,51,node.UNARY/a_softplus-12/node_1181,0.14819121568627452
+2,51,node.UNARY/a_softplus-13/node_1283,0.14774529411764706
+2,51,node.UNARY/a_softplus-14/node_1385,0.15009360784313727
+2,51,node.UNARY/a_softplus-2/node_242,0.1463521764705882
+2,51,node.UNARY/a_softplus-4/node_419,0.1470954509803922
+2,51,node.UNARY/a_softplus-5/node_521,0.15429188235294117
+2,51,node.UNARY/a_softplus-6/node_623,0.16346194117647062
+2,51,node.UNARY/a_softplus-8/node_800,0.14739843137254907
+2,51,node.UNARY/a_softplus-9/node_902,0.14726268627450984
+2,51,node.UNARY/beta_sigmoid-0/beta-0,0.1443737843137255
+2,51,node.UNARY/beta_sigmoid-1/beta-1,0.14955552941176473
+2,51,node.UNARY/beta_sigmoid-10/beta-10,0.1463219803921569
+2,51,node.UNARY/beta_sigmoid-12/beta-12,0.1489196274509804
+2,51,node.UNARY/beta_sigmoid-13/beta-13,0.15162954901960785
+2,51,node.UNARY/beta_sigmoid-14/beta-14,0.14602588235294123
+2,51,node.UNARY/beta_sigmoid-2/beta-2,0.14548986274509804
+2,51,node.UNARY/beta_sigmoid-4/beta-4,0.15119917647058823
+2,51,node.UNARY/beta_sigmoid-5/beta-5,0.1486915882352941
+2,51,node.UNARY/beta_sigmoid-6/beta-6,0.15071468627450982
+2,51,node.UNARY/beta_sigmoid-8/beta-8,0.14978560784313724
+2,51,node.UNARY/beta_sigmoid-9/beta-9,0.1497539019607843
+2,51,node.UNARY/conv_output_silu-0/conv_output_raw-0,0.15321876470588233
+2,51,node.UNARY/conv_output_silu-1/conv_output_raw-1,0.14210758823529415
+2,51,node.UNARY/conv_output_silu-10/conv_output_raw-10,0.1465281568627451
+2,51,node.UNARY/conv_output_silu-12/conv_output_raw-12,0.14708931372549025
+2,51,node.UNARY/conv_output_silu-13/conv_output_raw-13,0.1489112352941177
+2,51,node.UNARY/conv_output_silu-14/conv_output_raw-14,0.14620760784313724
+2,51,node.UNARY/conv_output_silu-2/conv_output_raw-2,0.14071837254901962
+2,51,node.UNARY/conv_output_silu-4/conv_output_raw-4,0.14468625490196077
+2,51,node.UNARY/conv_output_silu-5/conv_output_raw-5,0.14917335294117648
+2,51,node.UNARY/conv_output_silu-6/conv_output_raw-6,0.14612792156862742
+2,51,node.UNARY/conv_output_silu-8/conv_output_raw-8,0.14664778431372544
+2,51,node.UNARY/conv_output_silu-9/conv_output_raw-9,0.14629182352941178
+2,51,node.UNARY/gate_sigmoid-11/gate_reshaped-11,0.14743154901960784
+2,51,node.UNARY/gate_sigmoid-3/gate_reshaped-3,0.1495871960784314
+2,51,node.UNARY/gate_sigmoid-7/gate_reshaped-7,0.15424019607843134
+2,51,node.UNARY/node_1022/z-10 (reshaped),0.16056466666666663
+2,51,node.UNARY/node_1199/z-12 (reshaped),0.15967001960784316
+2,51,node.UNARY/node_1301/z-13 (reshaped),0.15736878431372545
+2,51,node.UNARY/node_1403/z-14 (reshaped),0.15641768627450983
+2,51,node.UNARY/node_158/z-1 (reshaped),0.15848845098039213
+2,51,node.UNARY/node_260/z-2 (reshaped),0.15269719607843138
+2,51,node.UNARY/node_437/z-4 (reshaped),0.1556330980392157
+2,51,node.UNARY/node_539/z-5 (reshaped),0.15174021568627452
+2,51,node.UNARY/node_56/z-0 (reshaped),0.15336590196078428
+2,51,node.UNARY/node_641/z-6 (reshaped),0.15709494117647055
+2,51,node.UNARY/node_818/z-8 (reshaped),0.15961605882352942
+2,51,node.UNARY/node_920/z-9 (reshaped),0.15385701960784312
+2,51,node.UNARY/shared_expert_gate_sigmoid-0/shared_expert_gate-0,0.14788723529411762
+2,51,node.UNARY/shared_expert_gate_sigmoid-1/shared_expert_gate-1,0.14777082352941182
+2,51,node.UNARY/shared_expert_gate_sigmoid-10/shared_expert_gate-10,0.15655964705882358
+2,51,node.UNARY/shared_expert_gate_sigmoid-11/shared_expert_gate-11,0.1494736862745098
+2,51,node.UNARY/shared_expert_gate_sigmoid-12/shared_expert_gate-12,0.15586831372549023
+2,51,node.UNARY/shared_expert_gate_sigmoid-13/shared_expert_gate-13,0.14877392156862745
+2,51,node.UNARY/shared_expert_gate_sigmoid-2/shared_expert_gate-2,0.15430215686274504
+2,51,node.UNARY/shared_expert_gate_sigmoid-3/shared_expert_gate-3,0.1514249607843137
+2,51,node.UNARY/shared_expert_gate_sigmoid-4/shared_expert_gate-4,0.15220527450980395
+2,51,node.UNARY/shared_expert_gate_sigmoid-5/shared_expert_gate-5,0.1462591568627451
+2,51,node.UNARY/shared_expert_gate_sigmoid-6/shared_expert_gate-6,0.15224290196078433
+2,51,node.UNARY/shared_expert_gate_sigmoid-7/shared_expert_gate-7,0.15517576470588235
+2,51,node.UNARY/shared_expert_gate_sigmoid-8/shared_expert_gate-8,0.1522066470588235
+2,51,node.UNARY/shared_expert_gate_sigmoid-9/shared_expert_gate-9,0.1517035098039216
+2,51,op.ADD,24.474833352941168
+2,51,op.ARGSORT,2.193592372549021
+2,51,op.CLAMP,2.2864108431372556
+2,51,op.CONCAT,2.1818880588235325
+2,51,op.CONT,0.471696725490196
+2,51,op.CPY,7.521791274509799
+2,51,op.DIV,2.279612254901958
+2,51,op.FLASH_ATTN_EXT,1.0781365686274507
+2,51,op.GATED_DELTA_NET,3.9437065490196064
+2,51,op.GET_ROWS,11.19925209803922
+2,51,op.GLU,4.6303950588235185
+2,51,op.MUL,8.747541843137249
+2,51,op.MUL_MAT,47.8514052745099
+2,51,op.MUL_MAT_ID,15.56447109803923
+2,51,op.RMS_NORM,9.428012156862751
+2,51,op.ROPE,0.9335770196078429
+2,51,op.SCALE,7.273032117647059
+2,51,op.SET_ROWS,0.932337098039215
+2,51,op.SOFT_MAX,2.2766242156862733
+2,51,op.SSM_CONV,1.9813265686274486
+2,51,op.SUM_ROWS,2.2770783921568625
+2,51,op.UNARY,9.79909617647059
+2,51,sys_us,200604.98039215687
+2,51,team_ms,172.9872407058824
+2,51,user_us,120548.74509803922
