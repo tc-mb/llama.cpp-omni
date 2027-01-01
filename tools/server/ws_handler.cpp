@@ -1048,7 +1048,7 @@ static void apply_o5_duplex_defaults(common_params & params, omni_context * octx
     octx->force_listen_count = 0;
     octx->force_listen_used = 0;
 
-    std::string sys_text = "Streaming Omni Conversation.";
+    std::string sys_text = "Streaming Duplex Conversation! You are a helpful assistant.";
     if (init.has_system_prompt && !init.system_prompt.empty()) {
         sys_text = init.system_prompt;
     } else if (init.has_instructions && !init.instructions.empty()) {
@@ -1709,6 +1709,10 @@ static void fc_normalize_upstream_message(json & msg, std::string & msg_type) {
         if (fc_is_upstream_event(bare)) {
             msg_type = bare;
             msg["type"] = bare;
+            if ((!msg.contains("payload") || !msg.at("payload").is_object()) &&
+                msg.contains("input") && msg.at("input").is_object()) {
+                msg["payload"] = msg.at("input");
+            }
             return;
         }
     }
