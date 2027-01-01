@@ -1,0 +1,293 @@
+
+decode/embd/81 n=6. Medians in milliseconds:
+llama_decode                        196.672 n=6
+next same-thread sync delay           0.144 n=6
+next same-thread sync duration       62.102 n=6
+wall through next sync              259.234 n=6
+distance to next call on thread     259.946 n=6
+Mean per call, correlated activity (do not add overlapping entries)
+api.final.cuKernelGetFunction                                        21.00    0.013 ms
+api.final.cuLaunchKernel                                             21.00    0.147 ms
+api.final.cudaEventRecord                                            21.00    0.036 ms
+api.final.cudaLaunchKernel                                         1337.00   15.256 ms
+api.final.cudaMemcpyAsync                                            15.00    0.166 ms
+api.final.cudaStreamGetCaptureInfo                                  126.00    0.033 ms
+api.front.cuKernelGetFunction                                        19.00    0.055 ms
+api.front.cuLaunchKernel                                             19.00    0.245 ms
+api.front.cudaEventRecord                                            19.00    0.138 ms
+api.front.cudaLaunchKernel                                          997.00   11.966 ms
+api.front.cudaMemcpyAsync                                            15.00    0.429 ms
+api.front.cudaStreamGetCaptureInfo                                  114.00    0.081 ms
+api.outside.cudaMemcpyAsync                                          65.00    2.556 ms
+api.outside.cudaStreamSynchronize                                   150.00   30.649 ms
+copy.final.D2D.2097152B.2-2                                          15.00    0.116 ms
+copy.front.D2D.2097152B.2-2                                          15.00    0.105 ms
+copy.outside.D2H.45152B.2-1                                           1.00    0.005 ms
+copy.outside.D2H.47072B.2-1                                           1.00    0.005 ms
+copy.outside.D2H.47712B.2-1                                           1.00    0.005 ms
+copy.outside.D2H.49312B.2-1                                           1.00    0.005 ms
+copy.outside.D2H.49632B.2-1                                           1.00    0.005 ms
+copy.outside.D2H.54752B.2-1                                           1.00    0.005 ms
+copy.outside.D2H.55072B.2-1                                           1.00    0.005 ms
+copy.outside.D2H.59552B.2-1                                           1.00    0.006 ms
+copy.outside.D2H.59872B.2-1                                           2.00    0.011 ms
+copy.outside.D2H.60832B.2-1                                           1.00    0.006 ms
+copy.outside.D2H.63392B.2-1                                           1.00    0.006 ms
+copy.outside.D2H.64032B.2-1                                           1.00    0.006 ms
+copy.outside.D2H.64352B.2-1                                           1.00    0.006 ms
+copy.outside.D2H.64992B.2-1                                           1.00    0.006 ms
+copy.outside.D2H.663552B.2-1                                         19.00    0.979 ms
+copy.outside.D2H.67872B.2-1                                           1.00    0.006 ms
+copy.outside.D2H.69152B.2-1                                           1.00    0.006 ms
+copy.outside.D2H.74592B.2-1                                           1.00    0.007 ms
+copy.outside.D2H.75872B.2-1                                           1.00    0.007 ms
+copy.outside.D2H.992672B.2-1                                          1.00    0.078 ms
+copy.outside.H2D.124416B.1-2                                          0.50    0.005 ms
+copy.outside.H2D.1296B.1-2                                            1.00    0.002 ms
+copy.outside.H2D.4B.1-2                                               2.00    0.003 ms
+copy.outside.H2D.5308416B.1-2                                        19.00    7.621 ms
+copy.outside.H2D.648B.1-2                                             2.00    0.003 ms
+copy.outside.H2D.663552B.1-2                                          1.00    0.051 ms
+copy.outside.H2D.82944B.1-2                                           0.50    0.004 ms
+gpu.final.Kernel2                                                    21.00    0.599 ms
+gpu.final.concat_f32_non_cont                                        15.00    0.801 ms
+gpu.final.cpy_scalar                                                 21.00    0.357 ms
+gpu.final.flash_attn_ext_f16                                          6.00    0.430 ms
+gpu.final.flash_attn_stream_k_fixup_uniform                           6.00    0.120 ms
+gpu.final.gated_delta_net_cuda                                       15.00    8.927 ms
+gpu.final.k_argsort_f32_i32                                          21.00    0.532 ms
+gpu.final.k_bin_bcast                                               160.00    1.579 ms
+gpu.final.k_get_rows_float                                           52.00    0.871 ms
+gpu.final.k_set_rows                                                 12.00    0.046 ms
+gpu.final.kernel                                                     22.00    0.133 ms
+gpu.final.minicpm_mmq                                                63.00   38.753 ms
+gpu.final.mm_ids_helper                                              63.00    0.500 ms
+gpu.final.mul_mat_q                                                 165.00   11.639 ms
+gpu.final.mul_mat_q_stream_k_fixup                                  129.00    2.130 ms
+gpu.final.mul_mat_vec_q                                               1.00    4.154 ms
+gpu.final.op_clamp_kernel                                            21.00    0.050 ms
+gpu.final.quantize_mmq_q8_1                                         228.00    1.905 ms
+gpu.final.quantize_q8_1                                               1.00    0.003 ms
+gpu.final.reduce_rows_f32                                            21.00    0.057 ms
+gpu.final.rms_norm                                                  100.00    2.204 ms
+gpu.final.rope_multi                                                 12.00    0.115 ms
+gpu.final.scale_f32                                                  30.00    0.227 ms
+gpu.final.soft_max_f32                                               21.00    0.104 ms
+gpu.final.splitKreduce_kernel                                        21.00    0.102 ms
+gpu.final.ssm_conv_long_token_f32                                    15.00    0.463 ms
+gpu.final.unary_gated_op_kernel                                      64.00    0.652 ms
+gpu.final.unary_op_kernel                                            52.00    0.119 ms
+gpu.front.Kernel2                                                    19.00    0.363 ms
+gpu.front.concat_f32_non_cont                                        15.00    0.723 ms
+gpu.front.cpy_scalar                                                 19.00    0.193 ms
+gpu.front.flash_attn_ext_f16                                          4.00    0.258 ms
+gpu.front.flash_attn_stream_k_fixup_uniform                           4.00    0.071 ms
+gpu.front.gated_delta_net_cuda                                       15.00    8.331 ms
+gpu.front.k_argsort_f32_i32                                          19.00    0.443 ms
+gpu.front.k_bin_bcast                                               140.00    1.260 ms
+gpu.front.k_get_rows_float                                           49.00    0.765 ms
+gpu.front.k_set_rows                                                  8.00    0.028 ms
+gpu.front.kernel                                                     18.00    0.098 ms
+gpu.front.mul_mat_q                                                 145.00    8.784 ms
+gpu.front.mul_mat_q_stream_k_fixup                                  111.00    1.554 ms
+gpu.front.op_clamp_kernel                                            19.00    0.042 ms
+gpu.front.quantize_mmq_q8_1                                         145.00    0.671 ms
+gpu.front.reduce_rows_f32                                            19.00    0.047 ms
+gpu.front.rms_norm                                                   91.00    1.804 ms
+gpu.front.rope_multi                                                  8.00    0.069 ms
+gpu.front.scale_f32                                                  30.00    0.206 ms
+gpu.front.soft_max_f32                                               19.00    0.086 ms
+gpu.front.splitKreduce_kernel                                        19.00    0.081 ms
+gpu.front.ssm_conv_long_token_f32                                    15.00    0.423 ms
+gpu.front.unary_gated_op_kernel                                      37.00    0.257 ms
+gpu.front.unary_op_kernel                                            48.00    0.100 ms
+host.graph/CPU/1                                                      1.00    0.011 ms
+host.graph/CPU/4                                                     19.00  121.249 ms
+host.graph/CUDA0/2009                                                 1.00   18.163 ms
+host.graph/CUDA0/71                                                   4.00    3.191 ms
+host.graph/CUDA0/75                                                   1.00    0.647 ms
+host.graph/CUDA0/98                                                  14.00   15.148 ms
+front first 58 kernels rms_norm k_get_rows_float quantize_mmq_q8_1 mul_mat_q concat_f32_non_cont cpy_scalar k_get_rows_float ssm_conv_long_token_f32 rms_norm scale_f32 rms_norm scale_f32 quantize_mmq_q8_1 mul_mat_q mul_mat_q_stream_k_fixup k_bin_bcast unary_op_kernel k_bin_bcast quantize_mmq_q8_1 mul_mat_q mul_mat_q_stream_k_fixup unary_op_kernel gated_delta_net_cuda rms_norm quantize_mmq_q8_1 mul_mat_q unary_gated_op_kernel quantize_mmq_q8_1 mul_mat_q mul_mat_q_stream_k_fixup k_bin_bcast rms_norm Kernel2 splitKreduce_kernel soft_max_f32 k_argsort_f32_i32 k_get_rows_float reduce_rows_f32 op_clamp_kernel k_bin_bcast k_bin_bcast k_bin_bcast quantize_mmq_q8_1 mul_mat_q mul_mat_q_stream_k_fixup quantize_mmq_q8_1 mul_mat_q mul_mat_q_stream_k_fixup unary_gated_op_kernel quantize_mmq_q8_1 mul_mat_q mul_mat_q_stream_k_fixup kernel unary_op_kernel k_bin_bcast k_bin_bcast rms_norm k_get_rows_float
+front recurrent 3-grams [(('quantize_mmq_q8_1', 'mul_mat_q', 'mul_mat_q_stream_k_fixup'), 111), (('unary_gated_op_kernel', 'quantize_mmq_q8_1', 'mul_mat_q'), 37), (('mul_mat_q', 'mul_mat_q_stream_k_fixup', 'k_bin_bcast'), 34), (('k_bin_bcast', 'quantize_mmq_q8_1', 'mul_mat_q'), 33), (('mul_mat_q', 'mul_mat_q_stream_k_fixup', 'quantize_mmq_q8_1'), 22)]
+D2D sample D2D.2097152B.2-2 ['mul_mat_q_stream_k_fixup', 'unary_op_kernel', 'gated_delta_net_cuda'] ['rms_norm', 'quantize_mmq_q8_1', 'mul_mat_q']
+final first 58 kernels k_bin_bcast k_bin_bcast quantize_mmq_q8_1 mul_mat_q mul_mat_q_stream_k_fixup quantize_mmq_q8_1 mul_mat_q mul_mat_q_stream_k_fixup unary_gated_op_kernel quantize_mmq_q8_1 mul_mat_q mul_mat_q_stream_k_fixup kernel unary_op_kernel k_bin_bcast k_bin_bcast rms_norm quantize_mmq_q8_1 mul_mat_q rms_norm rope_multi quantize_mmq_q8_1 mul_mat_q mul_mat_q_stream_k_fixup quantize_mmq_q8_1 mul_mat_q mul_mat_q_stream_k_fixup rms_norm rope_multi k_set_rows k_set_rows flash_attn_ext_f16 flash_attn_stream_k_fixup_uniform cpy_scalar unary_gated_op_kernel quantize_mmq_q8_1 mul_mat_q mul_mat_q_stream_k_fixup k_bin_bcast rms_norm Kernel2 splitKreduce_kernel soft_max_f32 k_argsort_f32_i32 k_get_rows_float reduce_rows_f32 op_clamp_kernel k_bin_bcast mm_ids_helper quantize_mmq_q8_1 minicpm_mmq mm_ids_helper quantize_mmq_q8_1 minicpm_mmq unary_gated_op_kernel mm_ids_helper quantize_mmq_q8_1 minicpm_mmq
+final recurrent 3-grams [(('quantize_mmq_q8_1', 'mul_mat_q', 'mul_mat_q_stream_k_fixup'), 129), (('mm_ids_helper', 'quantize_mmq_q8_1', 'minicpm_mmq'), 63), (('unary_gated_op_kernel', 'quantize_mmq_q8_1', 'mul_mat_q'), 43), (('k_bin_bcast', 'quantize_mmq_q8_1', 'mul_mat_q'), 37), (('mul_mat_q', 'mul_mat_q_stream_k_fixup', 'k_bin_bcast'), 36)]
+D2D sample D2D.2097152B.2-2 ['mul_mat_q_stream_k_fixup', 'unary_op_kernel', 'gated_delta_net_cuda'] ['rms_norm', 'quantize_mmq_q8_1', 'mul_mat_q']
+
+decode/tokens/3 n=9. Medians in milliseconds:
+llama_decode                         41.598 n=9
+next same-thread sync delay           0.212 n=6
+next same-thread sync duration       16.774 n=6
+wall through next sync               58.417 n=6
+distance to next call on thread      58.870 n=6
+Mean per call, correlated activity (do not add overlapping entries)
+api.final.cudaLaunchKernel                                         1145.00    5.391 ms
+api.final.cudaMemcpyAsync                                            15.00    0.133 ms
+api.front.cudaLaunchKernel                                          886.00    5.781 ms
+api.front.cudaMemcpyAsync                                            15.00    0.188 ms
+api.outside.cudaMemcpyAsync                                          65.00    1.062 ms
+api.outside.cudaStreamSynchronize                                   151.00   10.508 ms
+copy.final.D2D.2097152B.2-2                                          15.00    0.118 ms
+copy.front.D2D.2097152B.2-2                                          15.00    0.118 ms
+copy.outside.D2H.1160B.2-1                                            1.00    0.001 ms
+copy.outside.D2H.1208B.2-1                                            1.00    0.001 ms
+copy.outside.D2H.1224B.2-1                                            1.00    0.001 ms
+copy.outside.D2H.1264B.2-1                                            1.00    0.001 ms
+copy.outside.D2H.1272B.2-1                                            1.00    0.001 ms
+copy.outside.D2H.1400B.2-1                                            1.00    0.001 ms
+copy.outside.D2H.1408B.2-1                                            1.00    0.001 ms
+copy.outside.D2H.1520B.2-1                                            1.00    0.001 ms
+copy.outside.D2H.1528B.2-1                                            2.00    0.002 ms
+copy.outside.D2H.1552B.2-1                                            1.00    0.001 ms
+copy.outside.D2H.1616B.2-1                                            1.00    0.001 ms
+copy.outside.D2H.1632B.2-1                                            1.00    0.001 ms
+copy.outside.D2H.1640B.2-1                                            1.00    0.001 ms
+copy.outside.D2H.1656B.2-1                                            1.00    0.001 ms
+copy.outside.D2H.1728B.2-1                                            1.00    0.001 ms
+copy.outside.D2H.1760B.2-1                                            1.00    0.001 ms
+copy.outside.D2H.1896B.2-1                                            1.00    0.001 ms
+copy.outside.D2H.1928B.2-1                                            1.00    0.001 ms
+copy.outside.D2H.24576B.2-1                                          19.00    0.049 ms
+copy.outside.D2H.992672B.2-1                                          1.00    0.077 ms
+copy.outside.H2D.196608B.1-2                                         19.00    0.308 ms
+copy.outside.H2D.24576B.1-2                                           1.00    0.006 ms
+copy.outside.H2D.24B.1-2                                              2.00    0.003 ms
+copy.outside.H2D.3072B.1-2                                            0.33    0.001 ms
+copy.outside.H2D.4608B.1-2                                            0.67    0.001 ms
+copy.outside.H2D.48B.1-2                                              1.00    0.001 ms
+copy.outside.H2D.4B.1-2                                               2.00    0.004 ms
+gpu.final.concat_f32_non_cont                                        15.00    0.677 ms
+gpu.final.cpy_scalar                                                 21.00    0.107 ms
+gpu.final.flash_attn_ext_f16                                          6.00    0.164 ms
+gpu.final.flash_attn_stream_k_fixup_uniform                           6.00    0.041 ms
+gpu.final.gated_delta_net_cuda                                       15.00    0.411 ms
+gpu.final.k_argsort_f32_i32                                          21.00    0.517 ms
+gpu.final.k_bin_bcast                                               160.00    0.512 ms
+gpu.final.k_get_rows_float                                           52.00    0.652 ms
+gpu.final.k_set_rows                                                 12.00    0.034 ms
+gpu.final.mul_mat_vec_f                                              43.00    0.450 ms
+gpu.final.mul_mat_vec_q                                             166.00    8.413 ms
+gpu.final.mul_mat_vec_q_moe                                          63.00    5.303 ms
+gpu.final.op_clamp_kernel                                            21.00    0.051 ms
+gpu.final.quantize_q8_1                                             229.00    0.644 ms
+gpu.final.reduce_rows_f32                                            21.00    0.063 ms
+gpu.final.rms_norm                                                  100.00    0.490 ms
+gpu.final.rope_multi                                                 12.00    0.040 ms
+gpu.final.scale_f32                                                  30.00    0.076 ms
+gpu.final.soft_max_f32                                               21.00    0.090 ms
+gpu.final.ssm_conv_f32                                               15.00    0.062 ms
+gpu.final.unary_gated_op_kernel                                      64.00    0.176 ms
+gpu.final.unary_op_kernel                                            52.00    0.120 ms
+gpu.front.concat_f32_non_cont                                        15.00    0.678 ms
+gpu.front.cpy_scalar                                                 19.00    0.098 ms
+gpu.front.flash_attn_ext_f16                                          4.00    0.120 ms
+gpu.front.flash_attn_stream_k_fixup_uniform                           4.00    0.027 ms
+gpu.front.gated_delta_net_cuda                                       15.00    0.411 ms
+gpu.front.k_argsort_f32_i32                                          19.00    0.437 ms
+gpu.front.k_bin_bcast                                               140.00    0.442 ms
+gpu.front.k_get_rows_float                                           49.00    0.647 ms
+gpu.front.k_set_rows                                                  8.00    0.022 ms
+gpu.front.mul_mat_vec_f                                              37.00    0.426 ms
+gpu.front.mul_mat_vec_q                                             145.00    4.610 ms
+gpu.front.op_clamp_kernel                                            19.00    0.046 ms
+gpu.front.quantize_q8_1                                             145.00    0.406 ms
+gpu.front.reduce_rows_f32                                            19.00    0.057 ms
+gpu.front.rms_norm                                                   91.00    0.443 ms
+gpu.front.rope_multi                                                  8.00    0.026 ms
+gpu.front.scale_f32                                                  30.00    0.076 ms
+gpu.front.soft_max_f32                                               19.00    0.082 ms
+gpu.front.ssm_conv_f32                                               15.00    0.067 ms
+gpu.front.unary_gated_op_kernel                                      37.00    0.101 ms
+gpu.front.unary_op_kernel                                            48.00    0.110 ms
+host.graph/CPU/1                                                      1.00    0.017 ms
+host.graph/CPU/4                                                     19.00   13.150 ms
+host.graph/CUDA0/2009                                                 1.00    7.639 ms
+host.graph/CUDA0/71                                                   4.00    2.425 ms
+host.graph/CUDA0/75                                                   1.00    0.366 ms
+host.graph/CUDA0/98                                                  14.00    5.695 ms
+front first 58 kernels rms_norm k_get_rows_float quantize_q8_1 mul_mat_vec_q concat_f32_non_cont cpy_scalar k_get_rows_float ssm_conv_f32 rms_norm scale_f32 rms_norm scale_f32 quantize_q8_1 mul_mat_vec_q k_bin_bcast unary_op_kernel k_bin_bcast quantize_q8_1 mul_mat_vec_q unary_op_kernel gated_delta_net_cuda rms_norm quantize_q8_1 mul_mat_vec_q unary_gated_op_kernel quantize_q8_1 mul_mat_vec_q k_bin_bcast rms_norm mul_mat_vec_f soft_max_f32 k_argsort_f32_i32 k_get_rows_float reduce_rows_f32 op_clamp_kernel k_bin_bcast k_bin_bcast k_bin_bcast quantize_q8_1 mul_mat_vec_q quantize_q8_1 mul_mat_vec_q unary_gated_op_kernel quantize_q8_1 mul_mat_vec_q mul_mat_vec_f unary_op_kernel k_bin_bcast k_bin_bcast rms_norm k_get_rows_float quantize_q8_1 mul_mat_vec_q concat_f32_non_cont cpy_scalar k_get_rows_float ssm_conv_f32 rms_norm
+front recurrent 3-grams [(('unary_gated_op_kernel', 'quantize_q8_1', 'mul_mat_vec_q'), 37), (('quantize_q8_1', 'mul_mat_vec_q', 'k_bin_bcast'), 34), (('k_bin_bcast', 'quantize_q8_1', 'mul_mat_vec_q'), 33), (('quantize_q8_1', 'mul_mat_vec_q', 'unary_gated_op_kernel'), 33), (('mul_mat_vec_q', 'unary_gated_op_kernel', 'quantize_q8_1'), 33)]
+D2D sample D2D.2097152B.2-2 ['mul_mat_vec_q', 'unary_op_kernel', 'gated_delta_net_cuda'] ['rms_norm', 'quantize_q8_1', 'mul_mat_vec_q']
+final first 58 kernels k_bin_bcast k_bin_bcast quantize_q8_1 mul_mat_vec_q quantize_q8_1 mul_mat_vec_q unary_gated_op_kernel quantize_q8_1 mul_mat_vec_q mul_mat_vec_f unary_op_kernel k_bin_bcast k_bin_bcast rms_norm quantize_q8_1 mul_mat_vec_q rms_norm rope_multi quantize_q8_1 mul_mat_vec_q quantize_q8_1 mul_mat_vec_q rms_norm rope_multi k_set_rows k_set_rows flash_attn_ext_f16 flash_attn_stream_k_fixup_uniform cpy_scalar unary_gated_op_kernel quantize_q8_1 mul_mat_vec_q k_bin_bcast rms_norm mul_mat_vec_f soft_max_f32 k_argsort_f32_i32 k_get_rows_float reduce_rows_f32 op_clamp_kernel k_bin_bcast quantize_q8_1 mul_mat_vec_q_moe quantize_q8_1 mul_mat_vec_q_moe unary_gated_op_kernel quantize_q8_1 mul_mat_vec_q_moe k_bin_bcast k_bin_bcast quantize_q8_1 mul_mat_vec_q quantize_q8_1 mul_mat_vec_q unary_gated_op_kernel quantize_q8_1 mul_mat_vec_q mul_mat_vec_f
+final recurrent 3-grams [(('unary_gated_op_kernel', 'quantize_q8_1', 'mul_mat_vec_q'), 43), (('k_bin_bcast', 'quantize_q8_1', 'mul_mat_vec_q'), 37), (('quantize_q8_1', 'mul_mat_vec_q', 'unary_gated_op_kernel'), 37), (('mul_mat_vec_q', 'unary_gated_op_kernel', 'quantize_q8_1'), 37), (('quantize_q8_1', 'mul_mat_vec_q', 'k_bin_bcast'), 36)]
+D2D sample D2D.2097152B.2-2 ['mul_mat_vec_q', 'unary_op_kernel', 'gated_delta_net_cuda'] ['rms_norm', 'quantize_q8_1', 'mul_mat_vec_q']
+
+decode/tokens/1 n=126. Medians in milliseconds:
+llama_decode                         33.387 n=126
+next same-thread sync delay           0.073 n=114
+next same-thread sync duration       11.662 n=114
+wall through next sync               45.823 n=114
+distance to next call on thread      45.863 n=126
+Mean per call, correlated activity (do not add overlapping entries)
+api.final.cudaLaunchKernel                                          995.00    6.867 ms
+api.final.cudaMemcpyAsync                                            15.00    0.171 ms
+api.front.cudaLaunchKernel                                          813.00    9.519 ms
+api.front.cudaMemcpyAsync                                            15.00    0.275 ms
+api.outside.cudaMemcpyAsync                                          65.00    1.141 ms
+api.outside.cudaStreamSynchronize                                   151.00    8.419 ms
+copy.final.D2D.2097152B.2-2                                          15.00    0.111 ms
+copy.front.D2D.2097152B.2-2                                          15.00    0.111 ms
+copy.outside.D2H.32B.2-1                                             19.00    0.020 ms
+copy.outside.D2H.8192B.2-1                                           19.00    0.025 ms
+copy.outside.D2H.992672B.2-1                                          1.00    0.077 ms
+copy.outside.H2D.1024B.1-2                                            0.17    0.000 ms
+copy.outside.H2D.1536B.1-2                                            0.83    0.001 ms
+copy.outside.H2D.16B.1-2                                              1.00    0.001 ms
+copy.outside.H2D.4B.1-2                                               2.00    0.003 ms
+copy.outside.H2D.65536B.1-2                                          19.00    0.122 ms
+copy.outside.H2D.8192B.1-2                                            1.00    0.004 ms
+copy.outside.H2D.8B.1-2                                               2.00    0.003 ms
+gpu.final.concat_f32_cont                                            15.00    0.064 ms
+gpu.final.cpy_scalar                                                 21.00    0.098 ms
+gpu.final.flash_attn_combine_results                                  6.00    0.021 ms
+gpu.final.flash_attn_ext_vec                                          6.00    0.177 ms
+gpu.final.gated_delta_net_cuda                                       15.00    0.191 ms
+gpu.final.k_argsort_f32_i32                                          21.00    0.447 ms
+gpu.final.k_bin_bcast                                               139.00    0.403 ms
+gpu.final.k_get_rows_float                                           52.00    0.633 ms
+gpu.final.k_set_rows                                                 12.00    0.034 ms
+gpu.final.mul_mat_vec_f                                              43.00    0.351 ms
+gpu.final.mul_mat_vec_q                                             186.00    9.646 ms
+gpu.final.op_clamp_kernel                                            21.00    0.049 ms
+gpu.final.quantize_q8_1                                             186.00    0.487 ms
+gpu.final.reduce_rows_f32                                            21.00    0.060 ms
+gpu.final.rms_norm                                                  100.00    0.461 ms
+gpu.final.rope_multi                                                 12.00    0.037 ms
+gpu.final.scale_f32                                                  30.00    0.070 ms
+gpu.final.soft_max_f32                                               21.00    0.086 ms
+gpu.final.ssm_conv_f32                                               15.00    0.054 ms
+gpu.final.unary_gated_op_kernel                                      36.00    0.093 ms
+gpu.final.unary_op_kernel                                            37.00    0.082 ms
+gpu.front.concat_f32_cont                                            15.00    0.064 ms
+gpu.front.cpy_scalar                                                 19.00    0.090 ms
+gpu.front.flash_attn_combine_results                                  4.00    0.014 ms
+gpu.front.flash_attn_ext_vec                                          4.00    0.117 ms
+gpu.front.gated_delta_net_cuda                                       15.00    0.192 ms
+gpu.front.k_argsort_f32_i32                                          19.00    0.411 ms
+gpu.front.k_bin_bcast                                               121.00    0.351 ms
+gpu.front.k_get_rows_float                                           49.00    0.616 ms
+gpu.front.k_set_rows                                                  8.00    0.022 ms
+gpu.front.mul_mat_vec_f                                              37.00    0.338 ms
+gpu.front.mul_mat_vec_q                                             127.00    3.477 ms
+gpu.front.op_clamp_kernel                                            19.00    0.044 ms
+gpu.front.quantize_q8_1                                             127.00    0.334 ms
+gpu.front.reduce_rows_f32                                            19.00    0.054 ms
+gpu.front.rms_norm                                                   91.00    0.416 ms
+gpu.front.rope_multi                                                  8.00    0.025 ms
+gpu.front.scale_f32                                                  30.00    0.071 ms
+gpu.front.soft_max_f32                                               19.00    0.078 ms
+gpu.front.ssm_conv_f32                                               15.00    0.059 ms
+gpu.front.unary_gated_op_kernel                                      34.00    0.088 ms
+gpu.front.unary_op_kernel                                            33.00    0.071 ms
+host.graph/CPU/1                                                      1.00    0.010 ms
+host.graph/CPU/4                                                     19.00    8.200 ms
+host.graph/CUDA0/2009                                                 1.00    9.173 ms
+host.graph/CUDA0/71                                                   4.00    2.294 ms
+host.graph/CUDA0/75                                                   1.00    0.591 ms
+host.graph/CUDA0/98                                                  14.00    9.694 ms
+front first 58 kernels rms_norm k_get_rows_float quantize_q8_1 mul_mat_vec_q concat_f32_cont cpy_scalar k_get_rows_float ssm_conv_f32 rms_norm scale_f32 rms_norm scale_f32 quantize_q8_1 mul_mat_vec_q k_bin_bcast unary_gated_op_kernel quantize_q8_1 mul_mat_vec_q unary_op_kernel gated_delta_net_cuda rms_norm quantize_q8_1 mul_mat_vec_q unary_gated_op_kernel quantize_q8_1 mul_mat_vec_q k_bin_bcast rms_norm mul_mat_vec_f soft_max_f32 k_argsort_f32_i32 k_get_rows_float reduce_rows_f32 op_clamp_kernel k_bin_bcast k_bin_bcast k_bin_bcast quantize_q8_1 mul_mat_vec_q quantize_q8_1 mul_mat_vec_q mul_mat_vec_f unary_op_kernel k_bin_bcast k_bin_bcast rms_norm k_get_rows_float quantize_q8_1 mul_mat_vec_q concat_f32_cont cpy_scalar k_get_rows_float ssm_conv_f32 rms_norm scale_f32 rms_norm scale_f32 quantize_q8_1
+front recurrent 3-grams [(('unary_gated_op_kernel', 'quantize_q8_1', 'mul_mat_vec_q'), 34), (('quantize_q8_1', 'mul_mat_vec_q', 'k_bin_bcast'), 30), (('quantize_q8_1', 'mul_mat_vec_q', 'quantize_q8_1'), 22), (('mul_mat_vec_q', 'quantize_q8_1', 'mul_mat_vec_q'), 22), (('rms_norm', 'quantize_q8_1', 'mul_mat_vec_q'), 19)]
+D2D sample D2D.2097152B.2-2 ['mul_mat_vec_q', 'unary_op_kernel', 'gated_delta_net_cuda'] ['rms_norm', 'quantize_q8_1', 'mul_mat_vec_q']
+final first 58 kernels k_bin_bcast k_bin_bcast quantize_q8_1 mul_mat_vec_q quantize_q8_1 mul_mat_vec_q mul_mat_vec_f unary_op_kernel k_bin_bcast k_bin_bcast rms_norm quantize_q8_1 mul_mat_vec_q rms_norm rope_multi quantize_q8_1 mul_mat_vec_q quantize_q8_1 mul_mat_vec_q rms_norm rope_multi k_set_rows k_set_rows flash_attn_ext_vec flash_attn_combine_results cpy_scalar unary_gated_op_kernel quantize_q8_1 mul_mat_vec_q rms_norm mul_mat_vec_f soft_max_f32 k_argsort_f32_i32 k_get_rows_float reduce_rows_f32 op_clamp_kernel k_bin_bcast quantize_q8_1 mul_mat_vec_q quantize_q8_1 mul_mat_vec_q k_bin_bcast k_bin_bcast quantize_q8_1 mul_mat_vec_q quantize_q8_1 mul_mat_vec_q mul_mat_vec_f unary_op_kernel k_bin_bcast k_bin_bcast rms_norm k_get_rows_float quantize_q8_1 mul_mat_vec_q concat_f32_cont cpy_scalar k_get_rows_float
+final recurrent 3-grams [(('quantize_q8_1', 'mul_mat_vec_q', 'k_bin_bcast'), 51), (('quantize_q8_1', 'mul_mat_vec_q', 'quantize_q8_1'), 49), (('mul_mat_vec_q', 'quantize_q8_1', 'mul_mat_vec_q'), 49), (('k_bin_bcast', 'quantize_q8_1', 'mul_mat_vec_q'), 43), (('unary_gated_op_kernel', 'quantize_q8_1', 'mul_mat_vec_q'), 36)]
+D2D sample D2D.2097152B.2-2 ['mul_mat_vec_q', 'unary_op_kernel', 'gated_delta_net_cuda'] ['rms_norm', 'quantize_q8_1', 'mul_mat_vec_q']

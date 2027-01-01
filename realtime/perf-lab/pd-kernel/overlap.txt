@@ -1,0 +1,3 @@
+largest same-stream overlap 2085 ns, minimum counted overlap 3000 ns
+streams 13/14, all kernel overlaps 241, sum of intersections 3556.960 us, MMQ + CUTLASS pairs 80, median 38.407 us, total 2477.099 us
+streams 13/15, all kernel overlaps 443, sum of intersections 10372.335 us, MMQ + CUTLASS pairs 235, median 38.712 us, total 8940.351 us
