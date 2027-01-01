@@ -1,0 +1,6 @@
+run,implementation,cpu_fusion,graph_cache,verify_argmax,expanded_xml,spaces,frames
+base1,v7,0,128,0,none,0,70
+try1,early,1,128,1,all,1,70
+tuned1,early,1,128,1,all,0,70
+cache1,early,1,256,1,all,0,70
+safe1,v8,1,128,1,single-tool,0,70
