@@ -1,4 +1,4 @@
-# MiniCPM-o 5.5 实时推理 · v10
+# MiniCPM-o 5.5 实时推理 · v11
 
 本目录是 [llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omni/tree/de250a94fbeb31711891e702b12963002bf676a7) 的下游实验。目标是每秒连续接收一段语音和一帧视频，返回文字或工具调用。测试机使用 Ryzen 9 9900X、RTX 4060 Ti 16 GiB、Windows 与 WSL Ubuntu。
 
@@ -18,6 +18,7 @@
 | [v8](https://github.com/TriDefender/llama.cpp-omni/tree/v8/realtime) | 实时单步解码与工具候选验证，保留未采用的对照实验 | [记录](perf-lab/decode-v8/README.md) |
 | [v9](https://github.com/TriDefender/llama.cpp-omni/tree/v9/realtime) | 跨设备交接、异步传输与等待测量，实验入口独立 | [记录](perf-lab/handoff-v9/README.md) |
 | [v10](https://github.com/TriDefender/llama.cpp-omni/tree/v10/realtime) | 静止视频帧复用与跳帧保护，保留语音输入及定期刷新 | [记录](perf-lab/still-v10/README.md) |
+| [v11](https://github.com/TriDefender/llama.cpp-omni/tree/v11/realtime) | 单 token GDN 状态直读、双行 CUDA 热专家对照 | [记录](perf-lab/sm-v11/README.md) |
 
 ## 复现范围
 

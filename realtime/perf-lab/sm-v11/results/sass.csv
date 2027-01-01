@@ -1,0 +1,9 @@
+kernel,IDP.4A,LDG,IMMA,HMMA
+void last_group<2_false>,32,63,0,0
+void last_group<2_true>,32,87,0,0
+void first_group<2>,32,39,0,0
+pack_hot,0,20,0,0
+void final_layer<false>,16,37,0,0
+void final_layer<true>,16,67,0,0
+first_layer,32,48,0,0
+quant,2,9,0,0

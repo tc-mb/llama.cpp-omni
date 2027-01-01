@@ -1,0 +1,1249 @@
+group,calls,category,count,ms_total,ms_per_call,mean_us,median_us,grid_x,grid_y,grid_z,block_x,block_y,block_z,registers,symbol
+prefill,12,gdn,360,56.292008,4.6910007,156.3666889,157.823,4,32,1,32,4,1,69,"void gdn5::gdn<(int)8, (int)2>"
+prefill,12,mul_mat_q,1694,38.890962,3.2409135,22.9580649,13.664,34,1,1,32,8,1,201,"void mul_mat_q<(ggml_type)12, (int)96, (bool)0>"
+prefill,12,minicpm_mmq,154,38.747096,3.2289247,251.6045195,239.039,4,298,1,32,8,1,125,"void minicpm_mmq<(ggml_type)12, (int)16>"
+prefill,12,mul_mat_q,286,26.67597,2.2229975,93.2726224,89.8395,64,1,1,32,8,1,201,"void mul_mat_q<(ggml_type)12, (int)96, (bool)0>"
+prefill,12,minicpm_mmq,88,21.744663,1.8120553,247.0984432,251.79,4,296,1,32,8,1,125,"void minicpm_mmq<(ggml_type)12, (int)16>"
+prefill,12,mul_mat_q,154,17.478553,1.4565461,113.4970974,107.039,64,1,1,32,8,1,238,"void mul_mat_q<(ggml_type)14, (int)96, (bool)0>"
+prefill,12,minicpm_mmq,49,16.660661,1.3883884,340.0134898,321.982,16,298,1,32,8,1,120,"void minicpm_mmq<(ggml_type)14, (int)16>"
+prefill,12,mul_mat_q,330,16.415263,1.3679386,49.7432212,47.36,32,1,1,32,8,1,201,"void mul_mat_q<(ggml_type)12, (int)96, (bool)0>"
+prefill,12,mul_mat_q_stream_k_fixup,1694,12.581835,1.0484863,7.4272934,7.104,34,4,1,32,4,1,64,"void mul_mat_q_stream_k_fixup<(ggml_type)12, (int)96, (bool)0>"
+prefill,12,concat_f32_non_cont,360,10.101469,0.8417891,28.0596361,27.504,8192,1,1,256,1,1,26,void concat_f32_non_cont<(int)0>
+prefill,12,minicpm_mmq,28,9.17393,0.7644942,327.6403571,345.518,16,296,1,32,8,1,120,"void minicpm_mmq<(ggml_type)14, (int)16>"
+prefill,12,mul_mat_q,660,8.410032,0.700836,12.7424727,12.8475,34,1,1,32,8,1,251,"void mul_mat_q<(ggml_type)12, (int)96, (bool)1>"
+prefill,12,minicpm_mmq,28,7.769356,0.6474463,277.477,270.014,16,298,1,32,8,1,125,"void minicpm_mmq<(ggml_type)12, (int)16>"
+prefill,12,mul_mat_q_stream_k_fixup,660,6.684919,0.5570766,10.1286652,10.096,34,4,1,32,4,1,64,"void mul_mat_q_stream_k_fixup<(ggml_type)12, (int)96, (bool)1>"
+prefill,12,minicpm_mmq,22,5.996604,0.499717,272.5729091,274.2385,4,306,1,32,8,1,125,"void minicpm_mmq<(ggml_type)12, (int)16>"
+prefill,12,get_rows_large,360,5.960026,0.4966688,16.5556278,15.552,1,2048,1,256,1,1,40,"void k_get_rows_float<float, float>"
+prefill,12,Kernel2,480,5.929817,0.4941514,12.3537854,10.528,8,1,4,128,1,1,88,void cutlass::Kernel2<cutlass_80_tensorop_s1688gemm_64x64_16x6_tn_align4>
+prefill,12,mul_mat_q,286,5.911903,0.4926586,20.6709895,19.2955,34,1,1,32,8,1,238,"void mul_mat_q<(ggml_type)14, (int)96, (bool)0>"
+prefill,12,ssm_conv_long_token_f32,330,5.564927,0.4637439,16.8634152,16.608,1,64,3,128,1,1,40,"void ssm_conv_long_token_f32<(bool)1, (unsigned long)128, (unsigned long)4, (long)32>"
+prefill,12,rms_norm,210,4.67738,0.3897817,22.2732381,22.368,32,84,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+prefill,12,rms_norm,560,4.456706,0.3713922,7.9584036,7.968,84,1,1,1024,1,1,48,"void rms_norm<(int)1024, (bool)1, (bool)0, float>"
+prefill,12,quantize_mmq_q8_1,1470,4.367663,0.3639719,2.9711993,2.656,84,4,1,128,1,1,22,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)1>
+prefill,12,rms_norm,420,4.352741,0.3627284,10.363669,10.559,16,84,1,256,1,1,48,"void rms_norm<(int)256, (bool)0, (bool)0, float>"
+prefill,12,minicpm_mmq,16,4.238697,0.3532248,264.9185625,272.75,16,296,1,32,8,1,125,"void minicpm_mmq<(ggml_type)12, (int)16>"
+prefill,12,k_argsort_f32_i32,280,3.711972,0.309331,13.2570429,13.552,84,1,1,256,1,1,17,void k_argsort_f32_i32<(ggml_sort_order)1>
+prefill,12,mul_mat_q,154,3.58622,0.2988517,23.2871429,16.544,34,1,1,32,8,1,211,"void mul_mat_q<(ggml_type)12, (int)112, (bool)0>"
+prefill,12,soft_max_f32,30,3.232877,0.2694064,107.7625667,99.568,84,16,1,1024,1,1,22,"void soft_max_f32<(bool)1, (int)0, (int)0, float>"
+prefill,12,hot_first_layer,5,2.724399,0.2270332,544.8798,583.1,32,305,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,minicpm_mmq,7,2.57048,0.2142067,367.2114286,369.31,16,306,1,32,8,1,120,"void minicpm_mmq<(ggml_type)14, (int)16>"
+prefill,12,cpy_scalar,140,2.449809,0.2041508,17.4986357,17.92,5376,1,1,64,1,1,32,"void cpy_scalar<&cpy_1_scalar<float, float>>"
+prefill,12,mul_mat_q,26,2.349585,0.1957987,90.3686538,90.4315,64,1,1,32,8,1,211,"void mul_mat_q<(ggml_type)12, (int)112, (bool)0>"
+prefill,12,rms_norm,120,2.231569,0.1859641,18.5964083,18.08,32,81,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+prefill,12,quantize_mmq_q8_1,840,2.225781,0.1854818,2.6497393,2.272,81,4,1,128,1,1,22,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)1>
+prefill,12,rms_norm,320,2.217017,0.1847514,6.9281781,6.832,81,1,1,1024,1,1,48,"void rms_norm<(int)1024, (bool)1, (bool)0, float>"
+prefill,12,get_rows_other,280,2.175924,0.181327,7.7711571,7.872,8,1,84,256,1,1,40,"void k_get_rows_float<float, float>"
+prefill,12,rms_norm,240,2.096143,0.1746786,8.7339292,8.496,16,81,1,256,1,1,48,"void rms_norm<(int)256, (bool)0, (bool)0, float>"
+prefill,12,unary_gated_op_kernel,287,2.072667,0.1727222,7.2218362,6.72,1344,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_silu, float>"
+prefill,12,k_bin_bcast,280,1.912595,0.1593829,6.8306964,6.096,672,1,1,128,1,1,19,"void k_bin_bcast<&op_add, float, float, float, const float *, const float *>"
+prefill,12,hot_first_layer,4,1.844596,0.1537163,461.149,456.141,32,348,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,mul_mat_q_stream_k_fixup,286,1.842704,0.1535587,6.443021,6.16,34,4,1,32,4,1,64,"void mul_mat_q_stream_k_fixup<(ggml_type)14, (int)96, (bool)0>"
+prefill,12,k_argsort_f32_i32,160,1.811798,0.1509832,11.3237375,11.024,81,1,1,256,1,1,17,void k_argsort_f32_i32<(ggml_sort_order)1>
+prefill,12,ampere_h16816gemm_64x128_ldg8_stages_64x3_tn,70,1.764053,0.1470044,25.2007571,23.7755,4,1,16,128,1,1,126,ampere_h16816gemm_64x128_ldg8_stages_64x3_tn
+prefill,12,scale_f32,420,1.720498,0.1433748,4.0964238,4.096,672,1,1,256,1,1,28,scale_f32
+prefill,12,soft_max_f32,20,1.715224,0.1429353,85.7612,81.648,84,16,1,1024,1,1,22,"void soft_max_f32<(bool)1, (int)1024, (int)1024, float>"
+prefill,12,mm_ids_helper,396,1.714617,0.1428848,4.3298409,4.32,256,1,1,32,1,1,38,void mm_ids_helper<(int)8>
+prefill,12,hot_first_layer,5,1.672502,0.1393752,334.5004,337.598,32,270,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,quantize_mmq_q8_1,154,1.648978,0.1374148,10.7076494,10.912,672,4,1,128,1,1,22,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)1>
+prefill,12,hot_first_layer,3,1.57679,0.1313992,525.5966667,493.277,32,389,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,3,1.505239,0.1254366,501.7463333,494.141,32,319,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,mul_mat_q,14,1.499096,0.1249247,107.0782857,106.8795,64,1,1,32,8,1,242,"void mul_mat_q<(ggml_type)14, (int)112, (bool)0>"
+prefill,12,Kernel2,40,1.486456,0.1238713,37.1614,35.264,24,3,16,128,1,1,64,void cutlass::Kernel2<cutlass_80_wmma_tensorop_s161616gemm_f16_32x32_64x1_tn_align8>
+prefill,12,hot_first_layer,3,1.456344,0.121362,485.448,449.277,32,332,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,mul_mat_q,30,1.43615,0.1196792,47.8716667,47.8235,32,1,1,32,8,1,211,"void mul_mat_q<(ggml_type)12, (int)112, (bool)0>"
+prefill,12,hot_first_layer,4,1.408696,0.1173913,352.174,366.062,32,182,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,k_bin_bcast,280,1.397338,0.1164448,4.9904929,4.544,672,1,1,128,1,1,18,"void k_bin_bcast<&op_add, float, float, float, const float *>"
+prefill,12,hot_first_layer,3,1.39484,0.1162367,464.9466667,493.981,32,277,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,4,1.379319,0.1149432,344.82975,344.6535,32,220,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,4,1.368983,0.1140819,342.24575,343.6455,32,187,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,3,1.365976,0.1138313,455.3253333,486.461,32,279,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,kernel,440,1.361975,0.1134979,3.0953977,2.976,21,1,1,32,4,1,159,"std::enable_if<!T7, void>::type internal::gemvx::kernel<int, int, float, float, float, float, (bool)0, (bool)1, (bool)1, (bool)0, (int)7, (bool)0, cublasGemvParamsEx<int, cublasGemvTensorStridedBatched<const float>, cublasGemvTensorStridedBatched<const float>, cublasGemvTensorStridedBatched<float>, float>>"
+prefill,12,hot_first_layer,3,1.361176,0.1134313,453.7253333,485.725,32,281,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,3,1.335672,0.111306,445.224,447.709,32,322,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,3,1.323929,0.1103274,441.3096667,389.63,32,298,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,3,1.32124,0.1101033,440.4133333,486.333,32,271,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,1.28316,0.10693,641.58,641.58,32,354,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,3,1.270104,0.105842,423.368,355.262,32,294,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,3,1.262168,0.1051807,420.7226667,460.093,32,269,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,3,1.253816,0.1044847,417.9386667,446.909,128,187,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,2,1.241273,0.1034394,620.6365,620.6365,32,425,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,3,1.203673,0.1003061,401.2243333,362.59,32,280,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,minicpm_mmq,4,1.19324,0.0994367,298.31,297.95,16,306,1,32,8,1,125,"void minicpm_mmq<(ggml_type)12, (int)16>"
+prefill,12,hot_final_layer,3,1.19001,0.0991675,396.67,438.11,128,194,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,k_bin_bcast,70,1.18089,0.0984075,16.8698571,16.88,8,8,84,128,1,1,18,"void k_bin_bcast<&op_mul, float, float, float, const float *>"
+prefill,12,hot_final_layer,3,1.175769,0.0979808,391.923,418.782,128,305,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,mul_mat_q_stream_k_fixup,154,1.167191,0.0972659,7.5791623,8.128,34,4,1,32,4,1,72,"void mul_mat_q_stream_k_fixup<(ggml_type)12, (int)112, (bool)0>"
+prefill,12,cpy_scalar,80,1.164412,0.0970343,14.55515,14.208,5184,1,1,64,1,1,32,"void cpy_scalar<&cpy_1_scalar<float, float>>"
+prefill,12,hot_first_layer,3,1.161433,0.0967861,387.1443333,315.454,32,250,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,1.147065,0.0955888,573.5325,573.5325,128,305,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,3,1.137049,0.0947541,379.0163333,322.942,32,252,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,1.135354,0.0946128,567.677,567.677,32,452,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,4,1.133368,0.0944473,283.342,282.782,32,227,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,3,1.123897,0.0936581,374.6323333,377.022,32,304,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,3,1.122617,0.0935514,374.2056667,431.07,128,182,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,4,1.118553,0.0932127,279.63825,275.9025,128,348,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,3,1.118106,0.0931755,372.702,309.15,32,231,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,1.101721,0.0918101,550.8605,550.8605,32,459,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,3,1.101178,0.0917648,367.0593333,345.342,32,211,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,1.094009,0.0911674,547.0045,547.0045,32,439,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,1.079289,0.0899408,539.6445,539.6445,32,371,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,quantize_mmq_q8_1,280,1.07862,0.089885,3.8522143,3.84,84,8,1,128,1,1,22,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)1>
+prefill,12,hot_first_layer,2,1.075257,0.0896048,537.6285,537.6285,32,423,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,get_rows_other,160,1.060924,0.0884103,6.630775,6.48,8,1,81,256,1,1,40,"void k_get_rows_float<float, float>"
+prefill,12,hot_final_layer,2,1.05401,0.0878342,527.005,527.005,128,298,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,3,1.052666,0.0877222,350.8886667,344.766,128,270,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,3,1.043768,0.0869807,347.9226667,356.509,32,194,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,1.042778,0.0868982,521.389,521.389,128,319,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,2,1.028377,0.0856981,514.1885,514.1885,32,393,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,1.026681,0.0855568,513.3405,513.3405,128,222,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,unary_gated_op_kernel,164,1.025112,0.085426,6.2506829,5.6,1296,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_silu, float>"
+prefill,12,hot_first_layer,2,1.009625,0.0841354,504.8125,504.8125,32,358,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,3,1.005818,0.0838182,335.2726667,375.07,128,176,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,2,0.996634,0.0830528,498.317,498.317,32,311,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.995578,0.0829648,497.789,497.789,128,322,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,3,0.983289,0.0819408,327.763,290.75,32,206,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,cpy_scalar,360,0.976182,0.0813485,2.7116167,2.608,384,1,1,64,1,1,32,"void cpy_scalar<&cpy_1_scalar<float, float>>"
+prefill,12,hot_first_layer,2,0.975387,0.0812823,487.6935,487.6935,32,287,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.962138,0.0801782,481.069,481.069,128,275,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,2,0.954298,0.0795248,477.149,477.149,32,320,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,0.94985,0.0791542,474.925,474.925,32,335,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,k_bin_bcast,160,0.948187,0.0790156,5.9261688,5.696,648,1,1,128,1,1,19,"void k_bin_bcast<&op_add, float, float, float, const float *, const float *>"
+prefill,12,rms_norm,70,0.941564,0.0784637,13.4509143,13.616,16,84,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+prefill,12,hot_first_layer,3,0.925307,0.0771089,308.4356667,297.822,32,177,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,0.920218,0.0766848,460.109,460.109,32,302,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,k_bin_bcast,280,0.914587,0.0762156,3.2663821,3.264,8,84,1,128,1,1,18,"void k_bin_bcast<&op_mul, float, float, float, const float *>"
+prefill,12,soft_max_f32,10,0.91417,0.0761808,91.417,91.4875,100,16,1,1024,1,1,22,"void soft_max_f32<(bool)1, (int)0, (int)0, float>"
+prefill,12,hot_final_layer,3,0.908313,0.0756927,302.771,258.366,128,332,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,splitKreduce_kernel,440,0.899005,0.0749171,2.0431932,1.984,8,6,1,32,16,1,44,"void cublasLt::splitKreduce_kernel<(int)32, (int)16, int, float, float, float, float, (bool)0, float, float, float, (bool)1, (bool)0, (bool)0>"
+prefill,12,hot_first_layer,2,0.891866,0.0743222,445.933,445.933,32,325,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,get_rows_other,360,0.8894,0.0741167,2.4705556,2.272,1,96,1,256,1,1,40,"void k_get_rows_float<float, float>"
+prefill,12,hot_first_layer,3,0.885852,0.073821,295.284,281.151,32,216,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,0.875994,0.0729995,437.997,437.997,32,273,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,3,0.871388,0.0726157,290.4626667,320.991,32,176,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,0.846138,0.0705115,423.069,423.069,32,218,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,scale_f32,240,0.844505,0.0703754,3.5187708,3.424,648,1,1,256,1,1,28,scale_f32
+prefill,12,hot_final_layer,2,0.843131,0.0702609,421.5655,421.5655,128,269,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,3,0.843003,0.0702503,281.001,311.87,128,281,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,3,0.837147,0.0697623,279.049,285.374,128,227,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,3,0.834682,0.0695568,278.2273333,283.166,32,171,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,0.83273,0.0693942,416.365,416.365,32,222,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,mul_mat_q,60,0.831037,0.0692531,13.8506167,13.792,34,1,1,32,8,1,242,"void mul_mat_q<(ggml_type)12, (int)112, (bool)1>"
+prefill,12,hot_final_layer,2,0.829467,0.0691222,414.7335,414.7335,128,235,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,2,0.819931,0.0683276,409.9655,409.9655,32,275,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,0.816283,0.0680236,408.1415,408.1415,32,285,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,0.807068,0.0672557,403.534,403.534,32,256,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,3,0.800924,0.0667437,266.9746667,257.502,32,210,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,quantize_mmq_q8_1,88,0.80035,0.0666958,9.0948864,9.328,648,4,1,128,1,1,22,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)1>
+prefill,12,hot_first_layer,2,0.798075,0.0665063,399.0375,399.0375,32,303,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,soft_max_f32,10,0.795992,0.0663327,79.5992,80.912,81,16,1,1024,1,1,22,"void soft_max_f32<(bool)1, (int)0, (int)0, float>"
+prefill,12,hot_final_layer,3,0.793786,0.0661488,264.5953333,301.822,128,271,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,2,0.791643,0.0659702,395.8215,395.8215,128,220,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,2,0.787803,0.0656503,393.9015,393.9015,32,253,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.783612,0.065301,391.806,391.806,128,225,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,2,0.778459,0.0648716,389.2295,389.2295,128,425,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,3,0.775675,0.0646396,258.5583333,256.766,128,210,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,2,0.775547,0.0646289,387.7735,387.7735,128,243,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.767707,0.0639756,767.707,767.707,32,481,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.754684,0.0628903,377.342,377.342,128,197,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,2,0.75094,0.0625783,375.47,375.47,32,235,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.750715,0.0625596,375.3575,375.3575,128,186,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,2,0.74998,0.0624983,374.99,374.99,32,306,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,soft_max_f32,280,0.743996,0.0619997,2.6571286,2.624,84,1,1,256,1,1,22,"void soft_max_f32<(bool)1, (int)256, (int)256, float>"
+prefill,12,hot_first_layer,1,0.739291,0.0616076,739.291,739.291,32,416,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.738202,0.0615168,369.101,369.101,128,286,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.724827,0.0604022,724.827,724.827,32,447,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.72262,0.0602183,722.62,722.62,32,431,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.722141,0.0601784,361.0705,361.0705,128,280,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.718779,0.0598982,718.779,718.779,32,450,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,0.710172,0.059181,355.086,355.086,32,286,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,0.70566,0.058805,352.83,352.83,32,289,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.703644,0.058637,703.644,703.644,128,371,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,2,0.703131,0.0585942,351.5655,351.5655,128,389,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,2,0.700955,0.0584129,350.4775,350.4775,32,262,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.697851,0.0581542,348.9255,348.9255,128,169,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,2,0.694108,0.0578423,347.054,347.054,32,242,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,3,0.692827,0.0577356,230.9423333,181.118,128,231,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,2,0.691707,0.0576423,345.8535,345.8535,32,225,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.687356,0.0572797,343.678,343.678,128,289,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,k_bin_bcast,160,0.681566,0.0567972,4.2597875,4.096,648,1,1,128,1,1,18,"void k_bin_bcast<&op_add, float, float, float, const float *>"
+prefill,12,hot_first_layer,2,0.678555,0.0565462,339.2775,339.2775,32,229,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.677628,0.056469,677.628,677.628,32,444,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.67702,0.0564183,677.02,677.02,32,535,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.676604,0.0563837,676.604,676.604,128,354,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,2,0.674875,0.0562396,337.4375,337.4375,32,243,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,3,0.670587,0.0558823,223.529,220.094,32,172,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.66886,0.0557383,668.86,668.86,128,277,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,2,0.666204,0.055517,333.102,333.102,32,200,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.663004,0.0552503,663.004,663.004,32,417,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.660316,0.0550263,330.158,330.158,128,177,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,rms_norm,30,0.657245,0.0547704,21.9081667,21.92,32,100,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+prefill,12,k_bin_bcast,440,0.656959,0.0547466,1.4930886,1.44,1,3,1,4,32,1,18,"void k_bin_bcast<&op_div, float, float, float, const float *>"
+prefill,12,ampere_s16816gemm_fp16_128x64_ldg8_tn,40,0.656312,0.0546927,16.4078,15.568,4,2,16,64,1,1,210,ampere_s16816gemm_fp16_128x64_ldg8_tn
+prefill,12,hot_final_layer,1,0.651868,0.0543223,651.868,651.868,128,343,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,2,0.650556,0.054213,325.278,325.278,128,452,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,2,0.646972,0.0539143,323.486,323.486,128,240,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.645628,0.0538023,645.628,645.628,32,380,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.644956,0.0537463,322.478,322.478,128,459,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,2,0.64486,0.0537383,322.43,322.43,32,217,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.642908,0.0535757,642.908,642.908,128,340,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.64054,0.0533783,640.54,640.54,32,520,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.63926,0.0532717,319.63,319.63,128,423,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,2,0.638716,0.0532263,319.358,319.358,32,197,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.638652,0.053221,638.652,638.652,32,345,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.63638,0.0530317,636.38,636.38,32,395,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.635132,0.0529277,635.132,635.132,32,496,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,0.633788,0.0528157,316.894,316.894,32,251,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,0.63206,0.0526717,316.03,316.03,32,186,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,op_clamp_kernel,480,0.632027,0.0526689,1.3167229,1.2795,1,1,1,256,1,1,16,void op_clamp_kernel<float>
+prefill,12,hot_first_layer,1,0.630108,0.052509,630.108,630.108,32,514,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.627516,0.052293,313.758,313.758,128,171,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,2,0.626556,0.052213,313.278,313.278,128,279,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.626108,0.0521757,626.108,626.108,128,311,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.626044,0.0521703,626.044,626.044,32,351,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,ampere_s16816gemm_fp16_128x64_ldg8_tn,20,0.620797,0.0517331,31.03985,29.7115,8,2,16,64,1,1,210,ampere_s16816gemm_fp16_128x64_ldg8_tn
+prefill,12,hot_first_layer,1,0.620732,0.0517277,620.732,620.732,32,485,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.619196,0.0515997,309.598,309.598,128,287,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,2,0.618524,0.0515437,309.262,309.262,32,195,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,0.617725,0.0514771,308.8625,308.8625,32,181,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.61382,0.0511517,613.82,613.82,128,467,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.612988,0.0510823,612.988,612.988,32,451,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,0.611965,0.0509971,305.9825,305.9825,32,175,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.611452,0.0509543,611.452,611.452,32,373,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.611004,0.050917,611.004,611.004,32,363,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,0.610813,0.0509011,305.4065,305.4065,32,246,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,unary_op_kernel,480,0.609595,0.0507996,1.2699896,1.216,1,1,1,256,1,1,16,"void unary_op_kernel<&op_sigmoid, float>"
+prefill,12,hot_first_layer,2,0.60886,0.0507383,304.43,304.43,32,213,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.608636,0.0507197,304.318,304.318,128,216,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,2,0.607933,0.0506611,303.9665,303.9665,128,358,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,rms_norm,60,0.606972,0.050581,10.1162,10.112,16,100,1,256,1,1,48,"void rms_norm<(int)256, (bool)0, (bool)0, float>"
+prefill,12,ampere_h1688gemm_128x128_ldg8_stages_32x1_tn,50,0.604734,0.0503945,12.09468,11.136,2,1,16,128,1,1,186,ampere_h1688gemm_128x128_ldg8_stages_32x1_tn
+prefill,12,hot_first_layer,2,0.602941,0.0502451,301.4705,301.4705,32,240,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.602941,0.0502451,602.941,602.941,32,462,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.60198,0.050165,601.98,601.98,32,478,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,mul_mat_q_stream_k_fixup,60,0.59958,0.049965,9.993,9.984,34,4,1,32,4,1,72,"void mul_mat_q_stream_k_fixup<(ggml_type)12, (int)112, (bool)1>"
+prefill,12,hot_final_layer,2,0.596476,0.0497063,298.238,298.238,128,219,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,2,0.59334,0.049445,296.67,296.67,128,277,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.591868,0.0493223,591.868,591.868,128,413,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,quantize_mmq_q8_1,210,0.588829,0.0490691,2.8039476,2.4,100,4,1,128,1,1,22,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)1>
+prefill,12,hot_first_layer,2,0.58662,0.048885,293.31,293.31,32,219,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,rope_multi,70,0.586336,0.0488613,8.3762286,8.288,1344,1,1,1,256,1,20,"void rope_multi<(bool)1, (bool)0, float>"
+prefill,12,hot_first_layer,1,0.586236,0.048853,586.236,586.236,32,435,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.585181,0.0487651,585.181,585.181,32,403,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.585084,0.048757,292.542,292.542,128,206,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.584156,0.0486797,584.156,584.156,128,273,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,2,0.582877,0.0485731,291.4385,291.4385,128,294,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,k_bin_bcast,40,0.582588,0.048549,14.5647,14.7675,8,8,81,128,1,1,18,"void k_bin_bcast<&op_mul, float, float, float, const float *>"
+prefill,12,hot_final_layer,1,0.581404,0.0484503,581.404,581.404,128,302,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.579517,0.0482931,579.517,579.517,32,467,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,0.576892,0.0480743,288.446,288.446,32,214,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,k_bin_bcast,330,0.574652,0.0478877,1.7413697,1.664,1,11,1,16,8,1,18,"void k_bin_bcast<&op_mul, float, float, float, const float *>"
+prefill,12,k_bin_bcast,330,0.574559,0.0478799,1.7410879,1.664,1,11,1,16,8,1,18,"void k_bin_bcast<&op_add, float, float, float, const float *>"
+prefill,12,hot_final_layer,2,0.573436,0.0477863,286.718,286.718,128,320,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.572349,0.0476958,572.349,572.349,32,324,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,0.571677,0.0476398,285.8385,285.8385,32,193,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.569629,0.0474691,569.629,569.629,32,405,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.569436,0.047453,284.718,284.718,128,335,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.568828,0.0474023,568.828,568.828,32,382,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_quant,189,0.566943,0.0472452,2.9996984,2.912,84,1,1,32,8,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_first_layer,1,0.563932,0.0469943,563.932,563.932,32,426,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.563389,0.0469491,563.389,563.389,128,393,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,2,0.562556,0.0468797,281.278,281.278,32,169,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.554461,0.0462051,554.461,554.461,32,415,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,mul_mat_q,26,0.553824,0.046152,21.3009231,22.016,34,1,1,32,8,1,242,"void mul_mat_q<(ggml_type)14, (int)112, (bool)0>"
+prefill,12,rms_norm,80,0.551678,0.0459732,6.895975,6.848,100,1,1,1024,1,1,48,"void rms_norm<(int)1024, (bool)1, (bool)0, float>"
+prefill,12,hot_final_layer,1,0.550685,0.0458904,550.685,550.685,128,418,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.549052,0.0457543,549.052,549.052,32,340,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.547869,0.0456558,273.9345,273.9345,128,203,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,convert_unary,30,0.547804,0.0456503,18.2601333,16.976,3,84,16,256,1,1,20,"void convert_unary<float, __half>"
+prefill,12,hot_first_layer,1,0.546557,0.0455464,546.557,546.557,32,441,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.545213,0.0454344,272.6065,272.6065,128,198,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,k_set_rows,140,0.544222,0.0453518,3.8873,3.488,168,1,1,256,1,1,18,"void k_set_rows<float, long, __half>"
+prefill,12,hot_final_layer,1,0.544125,0.0453437,544.125,544.125,128,439,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,2,0.544125,0.0453437,272.0625,272.0625,128,250,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.539421,0.0449518,539.421,539.421,32,422,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,unary_gated_op_kernel,280,0.538814,0.0449012,1.9243357,1.92,168,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_silu, float>"
+prefill,12,hot_final_layer,1,0.536125,0.0446771,536.125,536.125,128,239,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.534524,0.0445437,534.524,534.524,128,272,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,quantize_mmq_q8_1,160,0.533469,0.0444557,3.3341813,3.232,81,8,1,128,1,1,22,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)1>
+prefill,12,hot_first_layer,2,0.533052,0.044421,266.526,266.526,32,207,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.531645,0.0443038,265.8225,265.8225,128,325,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,2,0.530748,0.044229,265.374,265.374,32,203,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.530012,0.0441677,530.012,530.012,32,343,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.527165,0.0439304,527.165,527.165,32,388,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.526397,0.0438664,526.397,526.397,32,413,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.52486,0.0437383,524.86,524.86,32,414,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.523165,0.0435971,523.165,523.165,32,418,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,0.5223,0.043525,261.15,261.15,32,198,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.517885,0.0431571,517.885,517.885,32,291,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.514141,0.0428451,514.141,514.141,32,330,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,0.510588,0.042549,255.294,255.294,32,201,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.507997,0.0423331,507.997,507.997,128,256,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,2,0.507838,0.0423198,253.919,253.919,128,172,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.5063,0.0421917,506.3,506.3,32,400,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.505885,0.0421571,505.885,505.885,128,416,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.503644,0.0419703,503.644,503.644,32,290,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,0.501276,0.041773,250.638,250.638,32,212,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,2,0.499326,0.0416105,249.663,249.663,32,167,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.498877,0.0415731,498.877,498.877,32,356,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.497309,0.0414424,497.309,497.309,128,191,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.496829,0.0414024,496.829,496.829,128,190,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,soft_max_f32,20,0.493919,0.0411599,24.69595,22.88,81,16,1,512,1,1,22,"void soft_max_f32<(bool)1, (int)512, (int)512, float>"
+prefill,12,hot_final_layer,2,0.493214,0.0411012,246.607,246.607,128,212,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.491549,0.0409624,491.549,491.549,128,481,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,2,0.488637,0.0407197,244.3185,244.3185,128,285,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.486045,0.0405037,486.045,486.045,128,389,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.485117,0.0404264,485.117,485.117,128,354,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,2,0.485116,0.0404263,242.558,242.558,128,211,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.483485,0.0402904,483.485,483.485,128,217,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.479965,0.0399971,479.965,479.965,128,218,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,ssm_conv_long_token_f32,30,0.479327,0.0399439,15.9775667,15.968,1,64,4,128,1,1,40,"void ssm_conv_long_token_f32<(bool)1, (unsigned long)128, (unsigned long)4, (long)32>"
+prefill,12,soft_max_f32,20,0.479068,0.0399223,23.9534,24.0155,84,16,1,512,1,1,22,"void soft_max_f32<(bool)1, (int)512, (int)512, float>"
+prefill,12,hot_first_layer,1,0.478782,0.0398985,478.782,478.782,32,350,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.476669,0.0397224,476.669,476.669,128,249,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.475997,0.0396664,475.997,475.997,128,238,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.474429,0.0395358,474.429,474.429,32,381,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.474077,0.0395064,474.077,474.077,128,447,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,2,0.470685,0.0392238,235.3425,235.3425,128,303,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,2,0.470589,0.0392158,235.2945,235.2945,128,252,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.469341,0.0391118,469.341,469.341,128,450,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.465501,0.0387917,465.501,465.501,32,367,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.461501,0.0384584,461.501,461.501,128,444,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.45795,0.0381625,457.95,457.95,128,314,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.455486,0.0379572,455.486,455.486,32,310,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.455069,0.0379224,455.069,455.069,128,380,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,k_bin_bcast,160,0.454687,0.0378906,2.8417937,2.816,8,81,1,128,1,1,18,"void k_bin_bcast<&op_mul, float, float, float, const float *>"
+prefill,12,hot_final_layer,1,0.452766,0.0377305,452.766,452.766,128,334,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.452126,0.0376772,452.126,452.126,32,349,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,rms_norm,40,0.451327,0.0376106,11.283175,11.024,16,81,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+prefill,12,hot_first_layer,1,0.45059,0.0375492,450.59,450.59,32,301,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,k_bin_bcast,70,0.45043,0.0375358,6.4347143,6.576,8,84,1,128,1,1,24,"void k_bin_bcast<&op_add, float, float, float, const float *, const float *, const float *, const float *, const float *, const float *, const float *>"
+prefill,12,hot_first_layer,1,0.449597,0.0374664,449.597,449.597,32,329,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.448158,0.0373465,224.079,224.079,128,220,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,unary_gated_op_kernel,70,0.447933,0.0373277,6.3990429,6.432,1344,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_sigmoid, float>"
+prefill,12,hot_final_layer,1,0.447645,0.0373038,447.645,447.645,128,431,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,k_argsort_f32_i32,40,0.445725,0.0371437,11.143125,11.136,100,1,1,256,1,1,17,void k_argsort_f32_i32<(ggml_sort_order)1>
+prefill,12,hot_first_layer,1,0.443261,0.0369384,443.261,443.261,32,361,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.441149,0.0367624,441.149,441.149,32,360,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,convert_unary,70,0.438846,0.0365705,6.2692286,6.32,1344,1,1,256,1,1,20,"void convert_unary<__half, float>"
+prefill,12,hot_final_layer,1,0.438558,0.0365465,438.558,438.558,128,417,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.438397,0.0365331,438.397,438.397,128,319,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.435102,0.0362585,435.102,435.102,32,238,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.43507,0.0362558,435.07,435.07,32,355,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.434397,0.0361997,434.397,434.397,32,334,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.433149,0.0360958,433.149,433.149,128,323,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,2,0.43267,0.0360558,216.335,216.335,128,304,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.43139,0.0359492,431.39,431.39,32,321,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.430654,0.0358878,430.654,430.654,32,314,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.430237,0.0358531,430.237,430.237,32,226,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,reduce_rows_f32,280,0.428734,0.0357278,1.5311929,1.536,84,1,1,32,1,1,38,void reduce_rows_f32<(bool)0>
+prefill,12,hot_first_layer,1,0.428574,0.0357145,428.574,428.574,32,272,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.428125,0.0356771,428.125,428.125,32,366,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.424574,0.0353812,212.287,212.287,128,229,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.424446,0.0353705,424.446,424.446,128,345,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,convert_unary,70,0.424286,0.0353572,6.0612286,6.112,1,84,16,256,1,1,20,"void convert_unary<float, __half>"
+prefill,12,hot_first_layer,1,0.42355,0.0352958,423.55,423.55,32,359,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.423262,0.0352718,423.262,423.262,32,267,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.420957,0.0350797,420.957,420.957,32,318,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.419101,0.0349251,419.101,419.101,128,395,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.417278,0.0347732,417.278,417.278,32,205,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.417054,0.0347545,417.054,417.054,32,239,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,unary_op_kernel,330,0.416895,0.0347413,1.2633182,1.216,11,1,1,256,1,1,16,"void unary_op_kernel<&op_softplus, float>"
+prefill,12,unary_op_kernel,330,0.41593,0.0346608,1.2603939,1.216,11,1,1,256,1,1,16,"void unary_op_kernel<&op_sigmoid, float>"
+prefill,12,hot_first_layer,1,0.414782,0.0345652,414.782,414.782,32,179,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.410301,0.0341917,410.301,410.301,32,190,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.410237,0.0341864,410.237,410.237,32,295,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.408606,0.0340505,408.606,408.606,128,306,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.408318,0.0340265,408.318,408.318,32,323,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.406654,0.0338878,406.654,406.654,128,248,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.40403,0.0336692,404.03,404.03,32,333,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.403165,0.0335971,403.165,403.165,128,324,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.402141,0.0335117,402.141,402.141,128,259,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.401469,0.0334557,401.469,401.469,128,304,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.396638,0.0330532,396.638,396.638,32,316,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.393854,0.0328212,393.854,393.854,128,373,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.393245,0.0327704,393.245,393.245,128,363,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.39043,0.0325358,390.43,390.43,128,535,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.390046,0.0325038,390.046,390.046,32,249,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.387934,0.0323278,193.967,193.967,128,175,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.386749,0.0322291,386.749,386.749,128,178,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.385854,0.0321545,385.854,385.854,128,283,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.385437,0.0321197,385.437,385.437,32,268,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.385182,0.0320985,385.182,385.182,128,262,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.385086,0.0320905,385.086,385.086,32,191,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.383837,0.0319864,383.837,383.837,128,173,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.38355,0.0319625,383.55,383.55,32,312,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.38307,0.0319225,383.07,383.07,128,351,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.382462,0.0318718,382.462,382.462,128,260,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.38083,0.0317358,380.83,380.83,128,193,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,2,0.380766,0.0317305,190.383,190.383,128,270,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.38003,0.0316692,380.03,380.03,32,259,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.379933,0.0316611,379.933,379.933,128,258,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.379357,0.0316131,379.357,379.357,128,520,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.379197,0.0315998,379.197,379.197,32,278,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,convert_unary,20,0.377148,0.031429,18.8574,18.112,4,84,16,256,1,1,20,"void convert_unary<float, __half>"
+prefill,12,hot_final_layer,1,0.37571,0.0313092,375.71,375.71,128,228,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.375293,0.0312744,375.293,375.293,32,276,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.372446,0.0310372,372.446,372.446,128,514,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.372221,0.0310184,372.221,372.221,128,299,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.370462,0.0308718,370.462,370.462,32,173,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.369694,0.0308078,369.694,369.694,128,242,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.368797,0.0307331,368.797,368.797,32,300,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,2,0.368702,0.0307252,184.351,184.351,128,213,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,soft_max_f32,160,0.368058,0.0306715,2.3003625,2.192,81,1,1,256,1,1,22,"void soft_max_f32<(bool)1, (int)256, (int)256, float>"
+prefill,12,hot_final_layer,1,0.367422,0.0306185,367.422,367.422,128,278,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.366142,0.0305118,366.142,366.142,128,496,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.362845,0.0302371,362.845,362.845,128,462,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.36275,0.0302292,362.75,362.75,32,265,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,k_compute_batched_ptrs,240,0.362592,0.030216,1.5108,1.408,1,1,1,1,16,1,20,k_compute_batched_ptrs
+prefill,12,hot_first_layer,1,0.362046,0.0301705,362.046,362.046,32,263,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.361278,0.0301065,361.278,361.278,32,283,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.358302,0.0298585,358.302,358.302,128,485,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.355998,0.0296665,355.998,355.998,128,403,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.354302,0.0295252,354.302,354.302,128,451,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.352958,0.0294132,352.958,352.958,128,478,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,2,0.352318,0.0293598,176.159,176.159,128,214,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.351006,0.0292505,351.006,351.006,32,299,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,quantize_mmq_q8_1,140,0.35014,0.0291783,2.501,2.496,84,4,1,128,1,1,20,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)0>
+prefill,12,hot_final_layer,1,0.349469,0.0291224,349.469,349.469,128,279,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.34899,0.0290825,348.99,348.99,32,248,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.348766,0.0290638,348.766,348.766,32,288,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.348382,0.0290318,348.382,348.382,128,330,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.348062,0.0290052,348.062,348.062,32,260,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.346398,0.0288665,346.398,346.398,32,258,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.346046,0.0288372,346.046,346.046,128,187,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.34499,0.0287492,344.99,344.99,128,435,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,cpy_scalar,20,0.342333,0.0285278,17.11665,17.1195,6400,1,1,64,1,1,32,"void cpy_scalar<&cpy_1_scalar<float, float>>"
+prefill,12,hot_first_layer,1,0.341982,0.0284985,341.982,341.982,32,228,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.337949,0.0281624,337.949,337.949,128,405,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.33747,0.0281225,337.47,337.47,128,426,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.33731,0.0281092,337.31,337.31,128,211,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.337214,0.0281012,337.214,337.214,128,382,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.33603,0.0280025,336.03,336.03,32,274,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.334526,0.0278772,334.526,334.526,128,204,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.33347,0.0277892,333.47,333.47,32,284,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.332606,0.0277172,332.606,332.606,32,266,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.331358,0.0276132,331.358,331.358,128,250,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.329822,0.0274852,329.822,329.822,128,218,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.328894,0.0274078,328.894,328.894,128,441,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.328222,0.0273518,328.222,328.222,128,294,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.328093,0.0273411,328.093,328.093,128,415,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.32771,0.0273092,327.71,327.71,128,290,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.327582,0.0272985,327.582,327.582,128,195,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.326174,0.0271812,326.174,326.174,128,251,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.32467,0.0270558,324.67,324.67,128,253,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.323582,0.0269652,323.582,323.582,128,253,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.32163,0.0268025,321.63,321.63,128,291,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.321054,0.0267545,321.054,321.054,128,167,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.31971,0.0266425,319.71,319.71,128,439,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.319678,0.0266398,319.678,319.678,128,246,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.318686,0.0265572,318.686,318.686,32,202,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.318462,0.0265385,318.462,318.462,32,254,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.317438,0.0264532,317.438,317.438,128,284,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.31635,0.0263625,316.35,316.35,128,280,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.315102,0.0262585,315.102,315.102,128,422,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.311582,0.0259652,311.582,311.582,128,189,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.307294,0.0256078,307.294,307.294,32,245,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.302494,0.0252078,302.494,302.494,128,388,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.300382,0.0250318,300.382,300.382,128,414,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,unary_gated_op_kernel,41,0.299709,0.0249758,7.3099756,6.304,1600,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_silu, float>"
+prefill,12,hot_final_layer,1,0.296639,0.0247199,296.639,296.639,128,356,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.295966,0.0246638,295.966,295.966,128,269,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.29411,0.0245092,294.11,294.11,32,223,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,get_rows_other,40,0.29251,0.0243758,7.31275,7.296,8,1,100,256,1,1,40,"void k_get_rows_float<float, float>"
+prefill,12,hot_first_layer,1,0.292158,0.0243465,292.158,292.158,32,178,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.290687,0.0242239,290.687,290.687,128,254,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.289759,0.0241466,289.759,289.759,128,400,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.289663,0.0241386,289.663,289.663,32,204,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,rope_multi,40,0.288734,0.0240612,7.21835,7.008,1296,1,1,1,256,1,20,"void rope_multi<(bool)1, (bool)0, float>"
+prefill,12,hot_final_layer,1,0.287935,0.0239946,287.935,287.935,128,252,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.287679,0.0239733,287.679,287.679,128,350,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.286078,0.0238398,286.078,286.078,128,393,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_quant,108,0.285151,0.0237626,2.640287,2.528,81,1,1,32,8,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_first_layer,1,0.284702,0.0237252,284.702,284.702,32,124,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.284158,0.0236798,284.158,284.158,128,182,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.281694,0.0234745,281.694,281.694,128,221,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.279678,0.0233065,279.678,279.678,32,233,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.277982,0.0231652,277.982,277.982,128,329,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.277246,0.0231038,277.246,277.246,128,371,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.277182,0.0230985,277.182,277.182,128,367,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.276926,0.0230772,276.926,276.926,128,349,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.275358,0.0229465,275.358,275.358,128,205,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.274718,0.0228932,274.718,274.718,32,189,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,unary_gated_op_kernel,160,0.274048,0.0228373,1.7128,1.664,162,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_silu, float>"
+prefill,12,hot_final_layer,1,0.272958,0.0227465,272.958,272.958,128,188,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.272927,0.0227439,272.927,272.927,128,207,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.271583,0.0226319,271.583,271.583,32,221,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,Kernel2,10,0.271165,0.0225971,27.1165,27.103,16,2,16,128,1,1,88,void cutlass::Kernel2<cutlass_80_tensorop_s16816gemm_f16_64x64_32x6_tn_align8>
+prefill,12,k_set_rows,80,0.270654,0.0225545,3.383175,3.296,162,1,1,256,1,1,18,"void k_set_rows<float, long, __half>"
+prefill,12,hot_final_layer,1,0.27043,0.0225358,270.43,270.43,128,159,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.269918,0.0224932,269.918,269.918,128,361,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.269406,0.0224505,269.406,269.406,128,301,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.266814,0.0222345,266.814,266.814,128,179,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,quantize_mmq_q8_1,140,0.266523,0.0222103,1.9037357,1.92,84,1,1,128,1,1,22,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)1>
+prefill,12,hot_first_layer,1,0.26451,0.0220425,264.51,264.51,32,209,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.264351,0.0220293,264.351,264.351,128,381,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,quantize_mmq_q8_1,140,0.264128,0.0220107,1.8866286,1.888,84,1,1,128,1,1,20,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)0>
+prefill,12,hot_final_layer,1,0.263902,0.0219918,263.902,263.902,128,130,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.262526,0.0218772,262.526,262.526,128,164,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.262366,0.0218638,262.366,262.366,128,206,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.26195,0.0218292,261.95,261.95,32,224,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.26131,0.0217758,261.31,261.31,128,310,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.261055,0.0217546,261.055,261.055,128,223,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.26067,0.0217225,260.67,260.67,128,355,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.25987,0.0216558,259.87,259.87,128,226,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.258623,0.0215519,258.623,258.623,128,161,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.25795,0.0214958,257.95,257.95,32,161,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.256446,0.0213705,256.446,256.446,128,359,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.25619,0.0213492,256.19,256.19,128,318,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,convert_unary,50,0.25584,0.02132,5.1168,4.896,1,81,16,256,1,1,20,"void convert_unary<float, __half>"
+prefill,12,hot_final_layer,1,0.254494,0.0212078,254.494,254.494,128,311,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.252575,0.0210479,252.575,252.575,128,302,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.252286,0.0210238,252.286,252.286,32,164,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.251806,0.0209838,251.806,251.806,128,273,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.249791,0.0208159,249.791,249.791,32,159,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.249534,0.0207945,249.534,249.534,128,224,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.248127,0.0206772,248.127,248.127,32,188,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_first_layer,1,0.247646,0.0206372,247.646,247.646,32,116,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.247518,0.0206265,247.518,247.518,128,360,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,k_bin_bcast,40,0.247135,0.0205946,6.178375,6.912,800,1,1,128,1,1,19,"void k_bin_bcast<&op_add, float, float, float, const float *, const float *>"
+prefill,12,hot_final_layer,1,0.246655,0.0205546,246.655,246.655,128,366,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.245182,0.0204318,245.182,245.182,128,267,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,quantize_mmq_q8_1,22,0.24278,0.0202317,11.0354545,11.024,800,4,1,128,1,1,22,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)1>
+prefill,12,hot_final_layer,1,0.241823,0.0201519,241.823,241.823,128,200,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.241598,0.0201332,241.598,241.598,128,321,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.241247,0.0201039,241.247,241.247,128,295,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,scale_f32,60,0.239229,0.0199357,3.98715,4.0,800,1,1,256,1,1,28,scale_f32
+prefill,12,hot_final_layer,1,0.237727,0.0198106,237.727,237.727,128,322,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.236607,0.0197173,236.607,236.607,128,200,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.236479,0.0197066,236.479,236.479,128,201,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.236223,0.0196852,236.223,236.223,128,185,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_first_layer,1,0.235902,0.0196585,235.902,235.902,32,185,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.232926,0.0194105,232.926,232.926,128,316,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.232831,0.0194026,232.831,232.831,128,276,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.230271,0.0191893,230.271,230.271,32,174,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.230015,0.0191679,230.015,230.015,128,333,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.226719,0.0188933,226.719,226.719,32,130,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.226687,0.0188906,226.687,226.687,128,268,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,k_bin_bcast,40,0.226496,0.0188747,5.6624,5.712,8,81,1,128,1,1,24,"void k_bin_bcast<&op_add, float, float, float, const float *, const float *, const float *, const float *, const float *, const float *, const float *>"
+prefill,12,hot_final_layer,1,0.226302,0.0188585,226.302,226.302,128,312,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.225343,0.0187786,225.343,225.343,32,150,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,hot_final_layer,1,0.221694,0.0184745,221.694,221.694,128,242,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,reduce_rows_f32,160,0.220574,0.0183812,1.3785875,1.328,81,1,1,32,1,1,38,void reduce_rows_f32<(bool)0>
+prefill,12,hot_final_layer,1,0.220447,0.0183706,220.447,220.447,128,181,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,unary_gated_op_kernel,40,0.219709,0.0183091,5.492725,5.36,1296,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_sigmoid, float>"
+prefill,12,hot_final_layer,1,0.219038,0.0182532,219.038,219.038,128,298,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.214815,0.0179013,214.815,214.815,128,306,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.211263,0.0176052,211.263,211.263,128,300,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_first_layer,1,0.211135,0.0175946,211.135,211.135,32,183,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+prefill,12,convert_unary,40,0.208062,0.0173385,5.20155,5.072,1296,1,1,256,1,1,20,"void convert_unary<__half, float>"
+prefill,12,hot_final_layer,1,0.206302,0.0171918,206.302,206.302,128,181,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.205375,0.0171146,205.375,205.375,128,183,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+prefill,12,hot_final_layer,1,0.204447,0.0170373,204.447,204.447,128,274,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.200255,0.0166879,200.255,200.255,128,265,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.200127,0.0166773,200.127,200.127,128,263,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.198974,0.0165812,198.974,198.974,128,288,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.196607,0.0163839,196.607,196.607,128,266,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.194431,0.0162026,194.431,194.431,128,256,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.194239,0.0161866,194.239,194.239,128,124,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,rms_norm,70,0.192288,0.016024,2.7469714,2.752,2,84,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+prefill,12,k_bin_bcast,40,0.18928,0.0157733,4.732,5.024,800,1,1,128,1,1,18,"void k_bin_bcast<&op_add, float, float, float, const float *>"
+prefill,12,hot_final_layer,1,0.187839,0.0156533,187.839,187.839,128,195,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.186911,0.0155759,186.911,186.911,128,262,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,convert_unary,20,0.183517,0.0152931,9.17585,8.56,2,81,16,256,1,1,20,"void convert_unary<float, __half>"
+prefill,12,k_bin_bcast,10,0.183264,0.015272,18.3264,18.224,8,8,100,128,1,1,18,"void k_bin_bcast<&op_mul, float, float, float, const float *>"
+prefill,12,hot_final_layer,1,0.181887,0.0151572,181.887,181.887,128,202,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,convert_unary,20,0.178429,0.0148691,8.92145,8.896,2,84,16,256,1,1,20,"void convert_unary<float, __half>"
+prefill,12,hot_final_layer,1,0.178367,0.0148639,178.367,178.367,128,251,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,quantize_mmq_q8_1,49,0.177888,0.014824,3.6303673,3.744,672,1,1,128,1,1,20,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)0>
+prefill,12,quantize_mmq_q8_1,80,0.177536,0.0147947,2.2192,2.16,81,4,1,128,1,1,20,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)0>
+prefill,12,hot_final_layer,1,0.176223,0.0146852,176.223,176.223,128,245,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.174303,0.0145253,174.303,174.303,128,227,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.174207,0.0145173,174.207,174.207,128,246,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.170943,0.0142453,170.943,170.943,128,233,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,mul_mat_q_stream_k_fixup,26,0.170495,0.0142079,6.5575,6.08,34,4,1,32,4,1,72,"void mul_mat_q_stream_k_fixup<(ggml_type)14, (int)112, (bool)0>"
+prefill,12,hot_final_layer,1,0.167679,0.0139732,167.679,167.679,128,177,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.166623,0.0138853,166.623,166.623,128,216,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.162911,0.0135759,162.911,162.911,128,171,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,rope_multi,70,0.153564,0.012797,2.1937714,2.192,168,1,1,1,256,1,20,"void rope_multi<(bool)1, (bool)0, float>"
+prefill,12,hot_final_layer,1,0.153087,0.0127572,153.087,153.087,128,209,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.152703,0.0127253,152.703,152.703,128,116,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.152543,0.0127119,152.543,152.543,128,217,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.152351,0.0126959,152.351,152.351,128,193,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,convert_unary,10,0.152288,0.0126907,15.2288,15.232,3,100,16,256,1,1,20,"void convert_unary<float, __half>"
+prefill,12,hot_final_layer,1,0.151616,0.0126347,151.616,151.616,128,207,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,quantize_mmq_q8_1,40,0.148543,0.0123786,3.713575,3.712,100,8,1,128,1,1,22,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)1>
+prefill,12,hot_final_layer,1,0.146335,0.0121946,146.335,146.335,128,201,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.145023,0.0120853,145.023,145.023,128,167,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.141887,0.0118239,141.887,141.887,128,150,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,quantize_mmq_q8_1,80,0.137248,0.0114373,1.7156,1.632,81,1,1,128,1,1,22,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)1>
+prefill,12,convert_unary,10,0.134496,0.011208,13.4496,13.664,3,81,16,256,1,1,20,"void convert_unary<float, __half>"
+prefill,12,quantize_mmq_q8_1,80,0.134175,0.0111812,1.6771875,1.632,81,1,1,128,1,1,20,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)0>
+prefill,12,hot_final_layer,1,0.132735,0.0110612,132.735,132.735,128,172,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,hot_final_layer,1,0.132063,0.0110053,132.063,132.063,128,174,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+prefill,12,rms_norm,10,0.13088,0.0109067,13.088,13.072,16,100,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+prefill,12,kernel,40,0.126176,0.0105147,3.1544,3.168,13,1,1,32,8,1,159,"std::enable_if<!T7, void>::type internal::gemvx::kernel<int, int, float, float, float, float, (bool)0, (bool)1, (bool)1, (bool)0, (int)8, (bool)0, cublasGemvParamsEx<int, cublasGemvTensorStridedBatched<const float>, cublasGemvTensorStridedBatched<const float>, cublasGemvTensorStridedBatched<float>, float>>"
+prefill,12,k_bin_bcast,40,0.124798,0.0103998,3.11995,3.136,8,100,1,128,1,1,18,"void k_bin_bcast<&op_mul, float, float, float, const float *>"
+prefill,12,soft_max_f32,10,0.120158,0.0100132,12.0158,12.095,81,16,1,256,1,1,22,"void soft_max_f32<(bool)1, (int)256, (int)256, float>"
+prefill,12,quantize_mmq_q8_1,28,0.106238,0.0088532,3.7942143,3.92,672,1,1,128,1,1,22,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)1>
+prefill,12,rms_norm,40,0.096574,0.0080478,2.41435,2.352,2,81,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+prefill,12,soft_max_f32,40,0.090782,0.0075652,2.26955,2.272,100,1,1,256,1,1,22,"void soft_max_f32<(bool)1, (int)256, (int)256, float>"
+prefill,12,quantize_mmq_q8_1,28,0.087967,0.0073306,3.1416786,3.2,648,1,1,128,1,1,20,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)0>
+prefill,12,ampere_s1688gemm_fp16_128x128_ldg8_stages_32x1_tn,10,0.087104,0.0072587,8.7104,8.72,2,1,16,128,1,1,234,ampere_s1688gemm_fp16_128x128_ldg8_stages_32x1_tn
+prefill,12,rope_multi,10,0.081276,0.006773,8.1276,8.191,1600,1,1,1,256,1,20,"void rope_multi<(bool)1, (bool)0, float>"
+prefill,12,rope_multi,40,0.078944,0.0065787,1.9736,1.936,162,1,1,1,256,1,20,"void rope_multi<(bool)1, (bool)0, float>"
+prefill,12,splitKreduce_kernel,40,0.076638,0.0063865,1.91595,1.92,8,7,1,32,16,1,44,"void cublasLt::splitKreduce_kernel<(int)32, (int)16, int, float, float, float, float, (bool)0, float, float, float, (bool)1, (bool)0, (bool)0>"
+prefill,12,k_set_rows,20,0.074783,0.0062319,3.73915,3.728,200,1,1,256,1,1,18,"void k_set_rows<float, long, __half>"
+prefill,12,unary_gated_op_kernel,40,0.072288,0.006024,1.8072,1.792,200,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_silu, float>"
+prefill,12,hot_quant,27,0.069279,0.0057733,2.5658889,2.56,100,1,1,32,8,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,k_bin_bcast,10,0.067456,0.0056213,6.7456,6.736,8,100,1,128,1,1,24,"void k_bin_bcast<&op_add, float, float, float, const float *, const float *, const float *, const float *, const float *, const float *, const float *>"
+prefill,12,unary_gated_op_kernel,10,0.062302,0.0051918,6.2302,6.239,1600,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_sigmoid, float>"
+prefill,12,convert_unary,10,0.059168,0.0049307,5.9168,5.92,1600,1,1,256,1,1,20,"void convert_unary<__half, float>"
+prefill,12,convert_unary,10,0.058976,0.0049147,5.8976,5.888,1,100,16,256,1,1,20,"void convert_unary<float, __half>"
+prefill,12,cpm_weighted_sum,7,0.055487,0.0046239,7.9267143,7.104,8,84,1,256,1,1,26,cpm_weighted_sum
+prefill,12,reduce_rows_f32,40,0.055264,0.0046053,1.3816,1.376,100,1,1,32,1,1,38,void reduce_rows_f32<(bool)0>
+prefill,12,k_bin_bcast,40,0.053632,0.0044693,1.3408,1.344,1,4,1,4,32,1,18,"void k_bin_bcast<&op_div, float, float, float, const float *>"
+prefill,12,quantize_mmq_q8_1,16,0.052192,0.0043493,3.262,3.312,648,1,1,128,1,1,22,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)1>
+prefill,12,k_bin_bcast,30,0.048384,0.004032,1.6128,1.6,1,13,1,16,8,1,18,"void k_bin_bcast<&op_mul, float, float, float, const float *>"
+prefill,12,k_bin_bcast,30,0.048352,0.0040293,1.6117333,1.6,1,13,1,16,8,1,18,"void k_bin_bcast<&op_add, float, float, float, const float *>"
+prefill,12,quantize_mmq_q8_1,20,0.047071,0.0039226,2.35355,2.368,100,4,1,128,1,1,20,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)0>
+prefill,12,rms_norm,12,0.039296,0.0032747,3.2746667,3.264,1,1,1,1024,1,1,48,"void rms_norm<(int)1024, (bool)1, (bool)0, float>"
+prefill,12,unary_op_kernel,30,0.035648,0.0029707,1.1882667,1.184,13,1,1,256,1,1,16,"void unary_op_kernel<&op_sigmoid, float>"
+prefill,12,unary_op_kernel,30,0.035584,0.0029653,1.1861333,1.184,13,1,1,256,1,1,16,"void unary_op_kernel<&op_softplus, float>"
+prefill,12,vocab_control,12,0.035456,0.0029547,2.9546667,2.848,128,1,1,32,4,1,40,"void mul_mat_vec_q<(ggml_type)14, (int)1, (bool)0, (bool)0>"
+prefill,12,quantize_mmq_q8_1,20,0.034688,0.0028907,1.7344,1.728,100,1,1,128,1,1,22,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)1>
+prefill,12,cpm_weighted_sum,4,0.034592,0.0028827,8.648,8.864,8,81,1,256,1,1,26,cpm_weighted_sum
+prefill,12,quantize_mmq_q8_1,20,0.034176,0.002848,1.7088,1.728,100,1,1,128,1,1,20,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)0>
+prefill,12,rms_norm,10,0.033888,0.002824,3.3888,3.376,2,100,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+prefill,12,quantize_mmq_q8_1,7,0.025024,0.0020853,3.5748571,3.584,800,1,1,128,1,1,20,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)0>
+prefill,12,get_rows_other,12,0.021696,0.001808,1.808,1.808,1,8,1,256,1,1,40,"void k_get_rows_float<float, float>"
+prefill,12,rope_multi,10,0.019904,0.0016587,1.9904,1.984,200,1,1,1,256,1,20,"void rope_multi<(bool)1, (bool)0, float>"
+prefill,12,quantize_q8_1,12,0.01744,0.0014533,1.4533333,1.44,8,1,1,256,1,1,16,quantize_q8_1
+prefill,12,quantize_mmq_q8_1,4,0.014976,0.001248,3.744,3.744,800,1,1,128,1,1,22,void quantize_mmq_q8_1<(mmq_q8_1_ds_layout)1>
+prefill,12,hot_quant,5,0.014624,0.0012187,2.9248,3.296,305,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,cpm_weighted_sum,1,0.010432,0.0008693,10.432,10.432,8,100,1,256,1,1,26,cpm_weighted_sum
+prefill,12,hot_quant,4,0.010336,0.0008613,2.584,2.816,182,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,4,0.01024,0.0008533,2.56,2.48,187,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,4,0.00928,0.0007733,2.32,2.32,220,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,5,0.00928,0.0007733,1.856,1.92,270,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,4,0.00928,0.0007733,2.32,2.288,348,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.008384,0.0006987,2.7946667,3.2,277,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.008192,0.0006827,2.7306667,2.752,319,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.007392,0.000616,2.464,2.72,194,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.007296,0.000608,2.432,2.272,389,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.0072,0.0006,2.4,2.592,279,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,4,0.0072,0.0006,1.8,1.84,227,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.007168,0.0005973,2.3893333,2.272,211,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.007136,0.0005947,2.3786667,2.112,332,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.007008,0.000584,2.336,2.624,281,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.006912,0.000576,2.304,1.984,298,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.00688,0.0005733,2.2933333,2.56,271,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.006848,0.0005707,2.2826667,2.56,269,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.006848,0.0005707,2.2826667,2.24,322,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.006848,0.0005707,2.2826667,2.24,171,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.006752,0.0005627,2.2506667,1.952,250,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.00672,0.00056,2.24,1.984,294,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.00672,0.00056,2.24,2.24,177,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.006656,0.0005547,2.2186667,2.272,280,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.006656,0.0005547,2.2186667,2.4,176,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.006592,0.0005493,2.1973333,1.856,231,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.006368,0.0005307,2.1226667,2.112,206,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.006272,0.0005227,3.136,3.136,354,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.005952,0.000496,1.984,1.728,252,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.005856,0.000488,2.928,2.928,218,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.005855,0.0004879,1.9516667,1.984,304,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.005696,0.0004747,1.8986667,1.792,216,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.0056,0.0004667,1.8666667,1.952,172,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.005536,0.0004613,2.768,2.768,222,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.005376,0.000448,2.688,2.688,425,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.005312,0.0004427,2.656,2.656,273,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.005216,0.0004347,2.608,2.608,287,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,3,0.005152,0.0004293,1.7173333,1.632,210,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.005152,0.0004293,2.576,2.576,169,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.005056,0.0004213,2.528,2.528,371,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004992,0.000416,2.496,2.496,275,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.00496,0.0004133,2.48,2.48,311,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004928,0.0004107,2.464,2.464,302,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004928,0.0004107,2.464,2.464,186,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004927,0.0004106,2.4635,2.4635,358,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004864,0.0004053,2.432,2.432,335,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004864,0.0004053,2.432,2.432,197,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004704,0.000392,2.352,2.352,253,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004704,0.000392,2.352,2.352,175,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004672,0.0003893,2.336,2.336,423,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004671,0.0003893,2.3355,2.3355,285,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004576,0.0003813,2.288,2.288,235,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004576,0.0003813,2.288,2.288,325,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004576,0.0003813,2.288,2.288,242,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004576,0.0003813,2.288,2.288,195,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004544,0.0003787,2.272,2.272,393,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004512,0.000376,2.256,2.256,225,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004512,0.000376,2.256,2.256,439,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004512,0.000376,2.256,2.256,320,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.00448,0.0003733,2.24,2.24,452,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004448,0.0003707,2.224,2.224,217,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004416,0.000368,2.208,2.208,256,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004416,0.000368,2.208,2.208,167,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004352,0.0003627,2.176,2.176,243,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004352,0.0003627,2.176,2.176,459,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004224,0.000352,2.112,2.112,213,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004192,0.0003493,2.096,2.096,193,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004192,0.0003493,2.096,2.096,303,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.00416,0.0003467,2.08,2.08,229,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004,0.0003333,2.0,2.0,240,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004,0.0003333,2.0,2.0,286,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.004,0.0003333,2.0,2.0,200,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.003968,0.0003307,1.984,1.984,181,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.003904,0.0003253,1.952,1.952,214,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.003904,0.0003253,1.952,1.952,262,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.003872,0.0003227,1.936,1.936,306,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.003808,0.0003173,1.904,1.904,219,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.003776,0.0003147,1.888,1.888,289,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.003712,0.0003093,1.856,1.856,198,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.003712,0.0003093,1.856,1.856,203,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.003616,0.0003013,1.808,1.808,246,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.003584,0.0002987,1.792,1.792,251,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.003392,0.0002827,1.696,1.696,207,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.003328,0.0002773,3.328,3.328,416,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.003296,0.0002747,3.296,3.296,380,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.003264,0.000272,1.632,1.632,212,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,2,0.003232,0.0002693,1.616,1.616,201,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.003104,0.0002587,3.104,3.104,345,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.00304,0.0002533,3.04,3.04,481,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.00304,0.0002533,3.04,3.04,444,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.003008,0.0002507,3.008,3.008,447,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.003008,0.0002507,3.008,3.008,450,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.003008,0.0002507,3.008,3.008,324,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002976,0.000248,2.976,2.976,417,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002976,0.000248,2.976,2.976,191,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002976,0.000248,2.976,2.976,190,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002944,0.0002453,2.944,2.944,395,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002944,0.0002453,2.944,2.944,431,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002816,0.0002347,2.816,2.816,373,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002816,0.0002347,2.816,2.816,363,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002816,0.0002347,2.816,2.816,239,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002816,0.0002347,2.816,2.816,124,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002784,0.000232,2.784,2.784,343,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002784,0.000232,2.784,2.784,351,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002752,0.0002293,2.752,2.752,330,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002752,0.0002293,2.752,2.752,535,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.00272,0.0002267,2.72,2.72,340,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.00272,0.0002267,2.72,2.72,205,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.00272,0.0002267,2.72,2.72,403,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002688,0.000224,2.688,2.688,178,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002688,0.000224,2.688,2.688,382,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002656,0.0002213,2.656,2.656,179,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002624,0.0002187,2.624,2.624,272,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002624,0.0002187,2.624,2.624,290,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002624,0.0002187,2.624,2.624,291,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002528,0.0002107,2.528,2.528,249,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002528,0.0002107,2.528,2.528,462,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002528,0.0002107,2.528,2.528,238,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002496,0.000208,2.496,2.496,451,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002496,0.000208,2.496,2.496,435,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002496,0.000208,2.496,2.496,405,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002496,0.000208,2.496,2.496,301,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002464,0.0002053,2.464,2.464,415,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002464,0.0002053,2.464,2.464,426,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002464,0.0002053,2.464,2.464,520,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002432,0.0002027,2.432,2.432,413,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002432,0.0002027,2.432,2.432,514,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002432,0.0002027,2.432,2.432,350,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002432,0.0002027,2.432,2.432,226,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.0024,0.0002,2.4,2.4,496,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.0024,0.0002,2.4,2.4,485,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.0024,0.0002,2.4,2.4,478,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.0024,0.0002,2.4,2.4,356,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.0024,0.0002,2.4,2.4,248,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.0024,0.0002,2.4,2.4,267,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002368,0.0001973,2.368,2.368,329,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002368,0.0001973,2.368,2.368,173,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002336,0.0001947,2.336,2.336,130,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002336,0.0001947,2.336,2.336,388,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002336,0.0001947,2.336,2.336,441,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002336,0.0001947,2.336,2.336,467,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002336,0.0001947,2.336,2.336,310,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002336,0.0001947,2.336,2.336,228,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002304,0.000192,2.304,2.304,349,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002304,0.000192,2.304,2.304,418,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002272,0.0001893,2.272,2.272,422,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002272,0.0001893,2.272,2.272,276,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002272,0.0001893,2.272,2.272,204,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002272,0.0001893,2.272,2.272,189,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.00224,0.0001867,2.24,2.24,318,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.00224,0.0001867,2.24,2.24,314,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.00224,0.0001867,2.24,2.24,367,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.00224,0.0001867,2.24,2.24,116,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002208,0.000184,2.208,2.208,295,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002208,0.000184,2.208,2.208,414,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002208,0.000184,2.208,2.208,259,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002208,0.000184,2.208,2.208,268,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002208,0.000184,2.208,2.208,150,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002208,0.000184,2.208,2.208,159,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002176,0.0001813,2.176,2.176,361,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002176,0.0001813,2.176,2.176,400,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002144,0.0001787,2.144,2.144,260,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002144,0.0001787,2.144,2.144,334,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002112,0.000176,2.112,2.112,258,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002112,0.000176,2.112,2.112,323,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002112,0.000176,2.112,2.112,359,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.00208,0.0001733,2.08,2.08,202,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002048,0.0001707,2.048,2.048,188,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002048,0.0001707,2.048,2.048,283,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002048,0.0001707,2.048,2.048,355,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002048,0.0001707,2.048,2.048,316,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002048,0.0001707,2.048,2.048,164,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002048,0.0001707,2.048,2.048,161,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002016,0.000168,2.016,2.016,321,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002016,0.000168,2.016,2.016,299,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.002016,0.000168,2.016,2.016,312,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.00192,0.00016,1.92,1.92,265,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.00192,0.00016,1.92,1.92,263,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.00192,0.00016,1.92,1.92,278,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.00192,0.00016,1.92,1.92,274,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.001888,0.0001573,1.888,1.888,266,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.001888,0.0001573,1.888,1.888,360,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.001888,0.0001573,1.888,1.888,366,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.001888,0.0001573,1.888,1.888,381,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.001856,0.0001547,1.856,1.856,221,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.001824,0.000152,1.824,1.824,233,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.001824,0.000152,1.824,1.824,333,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.001792,0.0001493,1.792,1.792,185,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.001792,0.0001493,1.792,1.792,300,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.001792,0.0001493,1.792,1.792,288,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.001728,0.000144,1.728,1.728,245,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.001728,0.000144,1.728,1.728,284,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.001696,0.0001413,1.696,1.696,254,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.001632,0.000136,1.632,1.632,224,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.001632,0.000136,1.632,1.632,223,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.001632,0.000136,1.632,1.632,209,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.001568,0.0001307,1.568,1.568,183,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+prefill,12,hot_quant,1,0.001536,0.000128,1.536,1.536,174,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,mmvq_q4k,260,12.922974,0.9230696,49.7037462,47.632,4096,1,1,32,4,1,78,"void mul_mat_vec_q<(ggml_type)12, (int)3, (bool)0, (bool)0>"
+group,14,mmvq_q4k,600,10.732923,0.7666374,17.888205,19.376,1024,1,1,32,4,1,78,"void mul_mat_vec_q<(ggml_type)12, (int)3, (bool)0, (bool)0>"
+group,14,concat_f32_non_cont,420,9.241094,0.6600781,22.0026048,21.648,8192,1,1,256,1,1,26,void concat_f32_non_cont<(int)0>
+group,14,mmvq_q6k,140,8.520814,0.6086296,60.8629571,55.664,4096,1,1,32,4,1,72,"void mul_mat_vec_q<(ggml_type)14, (int)3, (bool)0, (bool)0>"
+group,14,top8_up_gate,110,7.851243,0.5608031,71.3749364,65.952,128,8,3,32,4,1,40,"void cpm_top8<(bool)1, (bool)0, (bool)1, (bool)0>"
+group,14,mmvq_q4k,300,7.364563,0.5260402,24.5485433,24.128,2048,1,1,32,4,1,78,"void mul_mat_vec_q<(ggml_type)12, (int)3, (bool)0, (bool)0>"
+group,14,get_rows_large,420,6.373721,0.4552658,15.1755262,15.136,1,2048,1,256,1,1,40,"void k_get_rows_float<float, float>"
+group,14,mmvq_q4k,940,5.168734,0.3691953,5.4986532,5.344,256,1,1,32,4,1,78,"void mul_mat_vec_q<(ggml_type)12, (int)3, (bool)0, (bool)0>"
+group,14,gated_delta_net_cuda,360,4.716328,0.3368806,13.1009111,12.704,32,1,32,32,4,1,40,"void gated_delta_net_cuda<(int)128, (bool)0, (bool)0>"
+group,14,mmvq_q4k,52,4.65315,0.3323679,89.4836538,89.7755,4096,1,1,32,2,1,142,"void mul_mat_vec_q<(ggml_type)12, (int)8, (bool)0, (bool)0>"
+group,14,vocab_full,2,4.552132,0.3251523,2276.066,2276.066,124084,1,1,32,2,1,114,"void mul_mat_vec_q<(ggml_type)14, (int)8, (bool)0, (bool)0>"
+group,14,mul_mat_vec_f,400,4.371523,0.3122516,10.9288075,10.368,256,1,1,256,1,1,48,"void mul_mat_vec_f<float, float, (int)3, (int)256, (bool)0, (bool)0>"
+group,14,mul_mat_vec_q_moe,70,4.257831,0.3041308,60.8261571,57.456,1024,8,1,32,3,1,56,"void mul_mat_vec_q_moe<(ggml_type)14, (int)2>"
+group,14,k_argsort_f32_i32,400,3.954662,0.2824759,9.886655,10.1435,3,1,1,256,1,1,17,void k_argsort_f32_i32<(ggml_sort_order)1>
+group,14,mmvq_q4k,120,3.907494,0.2791067,32.56245,40.864,1024,1,1,32,2,1,142,"void mul_mat_vec_q<(ggml_type)12, (int)8, (bool)0, (bool)0>"
+group,14,quantize_q8_1,2300,3.312966,0.2366404,1.44042,1.472,8,3,1,256,1,1,16,quantize_q8_1
+group,14,top8_up_gate,22,3.275948,0.2339963,148.9067273,149.231,128,8,8,32,4,1,40,"void cpm_top8<(bool)1, (bool)0, (bool)1, (bool)0>"
+group,14,mmvq_q4k,60,2.763919,0.1974228,46.0653167,45.983,2048,1,1,32,2,1,142,"void mul_mat_vec_q<(ggml_type)12, (int)8, (bool)0, (bool)0>"
+group,14,rms_norm,800,2.524407,0.1803148,3.1555088,3.2,3,1,1,1024,1,1,48,"void rms_norm<(int)1024, (bool)1, (bool)0, float>"
+group,14,mmvq_q6k,28,2.282345,0.1630246,81.5123214,81.7435,4096,1,1,32,2,1,114,"void mul_mat_vec_q<(ggml_type)14, (int)8, (bool)0, (bool)0>"
+group,14,hot_first_layer,39,1.864277,0.1331626,47.8019744,43.392,32,15,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,vocab_full,1,1.802581,0.1287558,1802.581,1802.581,124084,1,1,32,2,1,96,"void mul_mat_vec_q<(ggml_type)14, (int)6, (bool)0, (bool)0>"
+group,14,mul_mat_vec_q_moe,40,1.778326,0.1270233,44.45815,41.552,1024,8,1,32,3,1,48,"void mul_mat_vec_q_moe<(ggml_type)12, (int)2>"
+group,14,mul_mat_vec_q_moe,14,1.777271,0.1269479,126.9479286,126.208,1024,8,1,32,8,1,56,"void mul_mat_vec_q_moe<(ggml_type)14, (int)2>"
+group,14,mmvq_q4k,188,1.727287,0.1233776,9.1876968,9.184,256,1,1,32,2,1,142,"void mul_mat_vec_q<(ggml_type)12, (int)8, (bool)0, (bool)0>"
+group,14,mmvq_q4k,26,1.692886,0.1209204,65.111,65.36,4096,1,1,32,2,1,117,"void mul_mat_vec_q<(ggml_type)12, (int)6, (bool)0, (bool)0>"
+group,14,vocab_full,1,1.672054,0.1194324,1672.054,1672.054,124084,1,1,32,4,1,80,"void mul_mat_vec_q<(ggml_type)14, (int)4, (bool)0, (bool)0>"
+group,14,mmvq_q6k,200,1.670553,0.1193252,8.352765,8.32,1024,1,1,32,4,1,72,"void mul_mat_vec_q<(ggml_type)14, (int)3, (bool)0, (bool)0>"
+group,14,mmvq_q4k,26,1.52866,0.10919,58.7946154,58.448,4096,1,1,32,4,1,93,"void mul_mat_vec_q<(ggml_type)12, (int)4, (bool)0, (bool)0>"
+group,14,mmvq_q4k,60,1.496594,0.1068996,24.9432333,31.343,1024,1,1,32,2,1,117,"void mul_mat_vec_q<(ggml_type)12, (int)6, (bool)0, (bool)0>"
+group,14,mmvq_q4k,600,1.422167,0.1015834,2.3702783,2.4,16,1,1,32,4,1,78,"void mul_mat_vec_q<(ggml_type)12, (int)3, (bool)0, (bool)0>"
+group,14,vocab_full,1,1.40204,0.1001457,1402.04,1402.04,248168,1,1,32,4,1,40,"void mul_mat_vec_q<(ggml_type)14, (int)1, (bool)0, (bool)0>"
+group,14,mul_mat_vec_f,400,1.286615,0.0919011,3.2165375,3.232,1,1,1,256,1,1,48,"void mul_mat_vec_f<float, float, (int)3, (int)256, (bool)0, (bool)0>"
+group,14,top8_up_gate,11,1.255159,0.0896542,114.1053636,118.015,128,8,6,32,4,1,40,"void cpm_top8<(bool)1, (bool)0, (bool)1, (bool)0>"
+group,14,mmvq_q4k,60,1.249271,0.0892336,20.8211833,25.088,1024,1,1,32,4,1,93,"void mul_mat_vec_q<(ggml_type)12, (int)4, (bool)0, (bool)0>"
+group,14,hot_first_layer,25,1.196857,0.0854898,47.87428,45.984,32,16,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,hot_first_layer,23,1.192215,0.0851582,51.8354348,48.512,32,18,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,unary_op_kernel,980,1.177175,0.0840839,1.201199,1.2155,1,1,1,256,1,1,16,"void unary_op_kernel<&op_sigmoid, float>"
+group,14,hot_first_layer,21,1.152378,0.0823127,54.8751429,53.504,32,20,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,cpy_scalar,440,1.114262,0.0795901,2.5324136,2.4795,384,1,1,64,1,1,32,"void cpy_scalar<&cpy_1_scalar<float, float>>"
+group,14,rms_norm,600,1.054296,0.0753069,1.75716,1.792,16,3,1,256,1,1,48,"void rms_norm<(int)256, (bool)0, (bool)0, float>"
+group,14,hot_first_layer,21,1.03126,0.0736614,49.107619,50.047,32,17,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,mmvq_q4k,30,1.017879,0.0727056,33.9293,33.9035,2048,1,1,32,2,1,117,"void mul_mat_vec_q<(ggml_type)12, (int)6, (bool)0, (bool)0>"
+group,14,hot_first_layer,21,0.98988,0.0707057,47.1371429,42.016,32,14,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,gdn,60,0.982524,0.0701803,16.3754,16.368,4,32,1,32,4,1,69,"void gdn5::gdn<(int)8, (int)2>"
+group,14,top8_up_gate,11,0.964187,0.0688705,87.6533636,89.76,128,8,4,32,4,1,40,"void cpm_top8<(bool)1, (bool)0, (bool)1, (bool)0>"
+group,14,mul_mat_f,80,0.954398,0.0681713,11.929975,11.92,8,1,1,32,8,1,69,"void mul_mat_f<float, (int)32, (int)8, (int)8, (bool)0>"
+group,14,get_rows_other,420,0.954136,0.0681526,2.2717524,2.24,1,96,1,256,1,1,40,"void k_get_rows_float<float, float>"
+group,14,ssm_conv_f32,420,0.931578,0.0665413,2.2180429,2.176,1,64,1,128,1,1,38,"void ssm_conv_f32<(bool)1, (unsigned long)128, (unsigned long)4>"
+group,14,mmvq_q6k,14,0.931102,0.0665073,66.5072857,65.952,4096,1,1,32,2,1,96,"void mul_mat_vec_q<(ggml_type)14, (int)6, (bool)0, (bool)0>"
+group,14,mmvq_q4k,30,0.907608,0.0648291,30.2536,30.175,2048,1,1,32,4,1,93,"void mul_mat_vec_q<(ggml_type)12, (int)4, (bool)0, (bool)0>"
+group,14,hot_first_layer,21,0.90265,0.064475,42.9833333,39.232,32,13,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,mmvq_q6k,14,0.876061,0.0625758,62.5757857,60.559,4096,1,1,32,4,1,80,"void mul_mat_vec_q<(ggml_type)14, (int)4, (bool)0, (bool)0>"
+group,14,hot_first_layer,21,0.872664,0.0623331,41.5554286,39.84,32,12,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,hot_first_layer,16,0.828956,0.0592111,51.80975,52.2715,32,19,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,scale_f32,600,0.790655,0.0564754,1.3177583,1.344,24,1,1,256,1,1,28,scale_f32
+group,14,hot_first_layer,12,0.781179,0.0557985,65.09825,61.7115,32,23,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,soft_max_f32,400,0.770042,0.055003,1.925105,1.968,3,1,1,256,1,1,22,"void soft_max_f32<(bool)1, (int)256, (int)256, float>"
+group,14,get_rows_other,400,0.746235,0.0533025,1.8655875,1.888,8,1,3,256,1,1,40,"void k_get_rows_float<float, float>"
+group,14,k_argsort_f32_i32,80,0.72307,0.0516479,9.038375,9.0395,8,1,1,256,1,1,17,void k_argsort_f32_i32<(ggml_sort_order)1>
+group,14,op_clamp_kernel,560,0.706648,0.0504749,1.2618714,1.248,1,1,1,256,1,1,16,void op_clamp_kernel<float>
+group,14,hot_first_layer,20,0.698396,0.0498854,34.9198,33.536,32,11,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,hot_final_layer,19,0.672509,0.0480364,35.3952105,34.56,128,15,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,mmvq_q4k,94,0.667677,0.0476912,7.1029468,7.072,256,1,1,32,2,1,117,"void mul_mat_vec_q<(ggml_type)12, (int)6, (bool)0, (bool)0>"
+group,14,quantize_q8_1,462,0.667551,0.0476822,1.4449156,1.472,8,8,1,256,1,1,16,quantize_q8_1
+group,14,mul_mat_vec_q_moe,7,0.665084,0.047506,95.012,95.583,1024,8,1,32,6,1,56,"void mul_mat_vec_q_moe<(ggml_type)14, (int)2>"
+group,14,k_bin_bcast,400,0.659546,0.0471104,1.648865,1.632,24,1,1,128,1,1,19,"void k_bin_bcast<&op_add, float, float, float, const float *, const float *>"
+group,14,mul_mat_vec_q_moe,8,0.655835,0.0468454,81.979375,81.647,1024,8,1,32,8,1,48,"void mul_mat_vec_q_moe<(ggml_type)12, (int)2>"
+group,14,rms_norm,300,0.642875,0.0459196,2.1429167,2.176,32,3,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+group,14,k_bin_bcast,400,0.629883,0.0449916,1.5747075,1.6,24,1,1,128,1,1,18,"void k_bin_bcast<&op_add, float, float, float, const float *>"
+group,14,quantize_q8_1,400,0.615582,0.0439701,1.538955,1.568,16,3,1,256,1,1,16,quantize_q8_1
+group,14,mmvq_q6k,40,0.614108,0.0438649,15.3527,15.312,1024,1,1,32,2,1,114,"void mul_mat_vec_q<(ggml_type)14, (int)8, (bool)0, (bool)0>"
+group,14,k_bin_bcast,400,0.611838,0.0437027,1.529595,1.568,8,3,1,128,1,1,18,"void k_bin_bcast<&op_mul, float, float, float, const float *>"
+group,14,reduce_rows_f32,400,0.608732,0.0434809,1.52183,1.5515,3,1,1,512,1,1,38,void reduce_rows_f32<(bool)0>
+group,14,mmvq_q4k,94,0.602236,0.0430169,6.406766,6.2715,256,1,1,32,4,1,93,"void mul_mat_vec_q<(ggml_type)12, (int)4, (bool)0, (bool)0>"
+group,14,k_bin_bcast,400,0.591613,0.0422581,1.4790325,1.504,1,1,1,4,3,1,18,"void k_bin_bcast<&op_div, float, float, float, const float *>"
+group,14,hot_final_layer,19,0.580512,0.0414651,30.5532632,28.416,128,18,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,quantize_q8_1,400,0.573562,0.0409687,1.433905,1.472,2,3,1,256,1,1,16,quantize_q8_1
+group,14,hot_quant,270,0.557213,0.0398009,2.0637519,2.08,3,1,1,32,8,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,unary_gated_op_kernel,400,0.553789,0.0395564,1.3844725,1.408,6,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_silu, float>"
+group,14,hot_final_layer,18,0.539099,0.0385071,29.9499444,29.744,128,20,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,k_bin_bcast,300,0.535582,0.0382559,1.7852733,1.792,1,1,1,16,3,1,18,"void k_bin_bcast<&op_add, float, float, float, const float *>"
+group,14,k_bin_bcast,300,0.530912,0.0379223,1.7697067,1.792,1,1,1,16,3,1,18,"void k_bin_bcast<&op_mul, float, float, float, const float *>"
+group,14,hot_final_layer,14,0.52438,0.0374557,37.4557143,36.752,128,16,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,hot_final_layer,20,0.522173,0.0372981,26.10865,23.935,128,15,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,unary_op_kernel,420,0.511771,0.0365551,1.2185024,1.216,1,1,1,256,1,1,16,"void unary_op_kernel<&op_softplus, float>"
+group,14,mul_mat_vec_q_moe,7,0.505278,0.0360913,72.1825714,73.151,1024,8,1,32,4,1,56,"void mul_mat_vec_q_moe<(ggml_type)14, (int)2>"
+group,14,mul_mat_f,40,0.488476,0.0348911,12.2119,12.208,8,1,1,32,8,1,72,"void mul_mat_f<float, (int)32, (int)4, (int)8, (bool)0>"
+group,14,hot_first_layer,9,0.483837,0.0345598,53.7596667,52.287,32,22,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,mul_mat_f,40,0.471903,0.0337074,11.797575,11.856,8,1,1,32,8,1,66,"void mul_mat_f<float, (int)32, (int)6, (int)8, (bool)0>"
+group,14,rms_norm,162,0.463709,0.0331221,2.8624012,2.88,8,1,1,1024,1,1,48,"void rms_norm<(int)1024, (bool)1, (bool)0, float>"
+group,14,cpy_scalar,200,0.461468,0.032962,2.30734,2.272,192,1,1,64,1,1,32,"void cpy_scalar<&cpy_1_scalar<float, float>>"
+group,14,unary_gated_op_kernel,300,0.447129,0.0319378,1.49043,1.5355,48,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_silu, float>"
+group,14,mmvq_q4k,120,0.445503,0.0318216,3.712525,3.712,16,1,1,32,2,1,142,"void mul_mat_vec_q<(ggml_type)12, (int)8, (bool)0, (bool)0>"
+group,14,hot_final_layer,15,0.429727,0.0306948,28.6484667,28.928,128,19,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,hot_first_layer,7,0.416988,0.0297849,59.5697143,57.183,32,21,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,hot_first_layer,7,0.412797,0.0294855,58.971,59.487,32,24,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,k_argsort_f32_i32,40,0.397504,0.0283931,9.9376,9.952,4,1,1,256,1,1,17,void k_argsort_f32_i32<(ggml_sort_order)1>
+group,14,mul_mat_f,30,0.389567,0.0278262,12.9855667,13.152,8,16,1,32,8,1,72,"void mul_mat_f<__half2, (int)32, (int)3, (int)8, (bool)0>"
+group,14,mmvq_q6k,60,0.387743,0.0276959,6.4623833,6.208,256,1,1,32,4,1,72,"void mul_mat_vec_q<(ggml_type)14, (int)3, (bool)0, (bool)0>"
+group,14,hot_first_layer,14,0.381598,0.027257,27.257,26.144,32,10,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,hot_final_layer,10,0.379037,0.0270741,37.9037,37.728,128,17,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,k_argsort_f32_i32,40,0.363359,0.0259542,9.083975,9.088,6,1,1,256,1,1,17,void k_argsort_f32_i32<(ggml_sort_order)1>
+group,14,quantize_q8_1,231,0.35235,0.0251679,1.5253247,1.536,8,4,1,256,1,1,16,quantize_q8_1
+group,14,k_set_rows,200,0.352125,0.0251518,1.760625,1.728,6,1,1,256,1,1,18,"void k_set_rows<float, long, __half>"
+group,14,hot_final_layer,11,0.351324,0.0250946,31.9385455,29.792,128,12,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,hot_final_layer,9,0.350272,0.0250194,38.9191111,36.192,128,14,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,hot_final_layer,13,0.349853,0.0249895,26.9117692,26.784,128,11,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,quantize_q8_1,231,0.342078,0.0244341,1.4808571,1.472,8,6,1,256,1,1,16,quantize_q8_1
+group,14,mul_mat_f,30,0.339359,0.0242399,11.3119667,10.848,32,16,1,32,2,1,72,"void mul_mat_f<__half2, (int)32, (int)3, (int)2, (bool)0>"
+group,14,hot_final_layer,8,0.31539,0.0225279,39.42375,38.0,128,23,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,hot_final_layer,12,0.300476,0.0214626,25.0396667,22.288,128,14,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,hot_final_layer,9,0.288798,0.0206284,32.0886667,30.688,128,13,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,hot_final_layer,11,0.283519,0.0202514,25.7744545,24.128,128,16,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,hot_first_layer,4,0.278333,0.0198809,69.58325,71.7115,32,30,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,hot_final_layer,11,0.277214,0.019801,25.2012727,25.503,128,17,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,hot_final_layer,12,0.272511,0.0194651,22.70925,19.344,128,13,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,hot_final_layer,9,0.271742,0.0194101,30.1935556,29.887,128,22,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,mul_mat_f,30,0.269406,0.0192433,8.9802,9.28,8,16,1,32,6,1,72,"void mul_mat_f<__half2, (int)32, (int)3, (int)6, (bool)0>"
+group,14,hot_first_layer,4,0.269277,0.0192341,67.31925,70.287,32,31,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,hot_first_layer,12,0.262399,0.0187428,21.8665833,20.864,32,8,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,rms_norm,81,0.258717,0.0184798,3.194037,3.2,4,1,1,1024,1,1,48,"void rms_norm<(int)1024, (bool)1, (bool)0, float>"
+group,14,mul_mat_f,30,0.255486,0.018249,8.5162,8.816,24,16,1,32,2,1,72,"void mul_mat_f<__half2, (int)32, (int)3, (int)2, (bool)0>"
+group,14,mul_mat_vec_q_moe,4,0.252384,0.0180274,63.096,63.072,1024,8,1,32,6,1,48,"void mul_mat_vec_q_moe<(ggml_type)12, (int)2>"
+group,14,hot_first_layer,4,0.250432,0.017888,62.608,61.52,32,27,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,hot_first_layer,3,0.24976,0.01784,83.2533333,81.44,32,33,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,hot_first_layer,4,0.246719,0.0176228,61.67975,62.496,32,25,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,mmvq_q6k,20,0.241632,0.0172594,12.0816,12.064,1024,1,1,32,2,1,96,"void mul_mat_vec_q<(ggml_type)14, (int)6, (bool)0, (bool)0>"
+group,14,rms_norm,81,0.237949,0.0169964,2.937642,2.944,6,1,1,1024,1,1,48,"void rms_norm<(int)1024, (bool)1, (bool)0, float>"
+group,14,hot_first_layer,9,0.232256,0.0165897,25.8062222,21.344,32,9,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,rms_norm,120,0.224896,0.016064,1.8741333,1.872,16,8,1,256,1,1,48,"void rms_norm<(int)256, (bool)0, (bool)0, float>"
+group,14,hot_final_layer,10,0.222016,0.0158583,22.2016,20.064,128,12,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,rms_norm,100,0.221632,0.0158309,2.21632,2.176,16,3,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+group,14,hot_final_layer,9,0.221407,0.0158148,24.6007778,24.256,128,10,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,mul_mat_vec_q_moe,4,0.209023,0.0149302,52.25575,52.0795,1024,8,1,32,4,1,48,"void mul_mat_vec_q_moe<(ggml_type)12, (int)2>"
+group,14,mmvq_q6k,20,0.204255,0.0145896,10.21275,10.176,1024,1,1,32,4,1,80,"void mul_mat_vec_q<(ggml_type)14, (int)4, (bool)0, (bool)0>"
+group,14,hot_first_layer,16,0.203488,0.0145349,12.718,12.32,32,3,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,mmvq_q4k,60,0.201664,0.0144046,3.3610667,3.328,16,1,1,32,2,1,117,"void mul_mat_vec_q<(ggml_type)12, (int)6, (bool)0, (bool)0>"
+group,14,hot_first_layer,9,0.198367,0.0141691,22.0407778,24.544,32,7,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,hot_final_layer,4,0.198173,0.0141552,49.54325,49.9515,128,23,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,rms_norm,60,0.198046,0.0141461,3.3007667,3.328,32,8,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+group,14,rms_norm,100,0.19744,0.0141029,1.9744,1.984,2,3,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+group,14,hot_first_layer,3,0.192797,0.0137712,64.2656667,69.343,32,32,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,k_bin_bcast,100,0.186975,0.0133554,1.86975,1.76,8,3,1,128,1,1,24,"void k_bin_bcast<&op_add, float, float, float, const float *, const float *, const float *, const float *, const float *, const float *, const float *>"
+group,14,k_bin_bcast,100,0.184862,0.0132044,1.84862,1.792,8,8,3,128,1,1,18,"void k_bin_bcast<&op_mul, float, float, float, const float *>"
+group,14,mul_mat_f,20,0.180413,0.0128866,9.02065,9.008,8,16,1,32,6,1,80,"void mul_mat_f<__half2, (int)32, (int)8, (int)6, (bool)0>"
+group,14,rope_multi,100,0.180223,0.0128731,1.80223,1.76,48,1,1,1,256,1,20,"void rope_multi<(bool)1, (bool)0, float>"
+group,14,mul_mat_f,30,0.18,0.0128571,6.0,6.256,8,16,1,32,4,1,72,"void mul_mat_f<__half2, (int)32, (int)3, (int)4, (bool)0>"
+group,14,hot_final_layer,5,0.178911,0.0127794,35.7822,30.464,128,21,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,mul_mat_f,30,0.174845,0.0124889,5.8281667,6.048,16,16,1,32,2,1,72,"void mul_mat_f<__half2, (int)32, (int)3, (int)2, (bool)0>"
+group,14,quantize_q8_1,110,0.172512,0.0123223,1.5682909,1.568,2,8,3,256,1,1,16,quantize_q8_1
+group,14,soft_max_f32,20,0.168768,0.0120549,8.4384,8.432,8,16,1,1024,1,1,22,"void soft_max_f32<(bool)1, (int)0, (int)0, float>"
+group,14,mul_mat_f,20,0.167712,0.0119794,8.3856,8.384,24,16,1,32,2,1,80,"void mul_mat_f<__half2, (int)32, (int)8, (int)2, (bool)0>"
+group,14,soft_max_f32,30,0.166429,0.0118878,5.5476333,5.776,3,16,1,1024,1,1,22,"void soft_max_f32<(bool)1, (int)1024, (int)1024, float>"
+group,14,mmvq_q4k,60,0.166016,0.0118583,2.7669333,2.736,16,1,1,32,4,1,93,"void mul_mat_vec_q<(ggml_type)12, (int)4, (bool)0, (bool)0>"
+group,14,soft_max_f32,30,0.165597,0.0118284,5.5199,5.728,3,16,1,1024,1,1,22,"void soft_max_f32<(bool)1, (int)0, (int)0, float>"
+group,14,rope_multi,100,0.161823,0.0115588,1.61823,1.632,6,1,1,1,256,1,20,"void rope_multi<(bool)1, (bool)0, float>"
+group,14,quantize_q8_1,110,0.160863,0.0114902,1.4623909,1.472,8,1,3,256,1,1,16,quantize_q8_1
+group,14,scale_f32,120,0.159168,0.0113691,1.3264,1.328,64,1,1,256,1,1,28,scale_f32
+group,14,hot_first_layer,6,0.157536,0.0112526,26.256,25.36,32,6,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,hot_final_layer,4,0.157182,0.0112273,39.2955,38.751,128,18,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,get_rows_other,80,0.156896,0.0112069,1.9612,1.968,8,1,8,256,1,1,40,"void k_get_rows_float<float, float>"
+group,14,unary_gated_op_kernel,100,0.150783,0.0107702,1.50783,1.504,48,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_sigmoid, float>"
+group,14,hot_final_layer,3,0.150623,0.0107588,50.2076667,46.656,128,24,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,hot_final_layer,6,0.149087,0.0106491,24.8478333,21.392,128,9,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,hot_first_layer,2,0.147391,0.0105279,73.6955,73.6955,32,26,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,dot_kernel,80,0.146656,0.0104754,1.8332,1.824,9,1,8,128,1,1,28,"void dot_kernel<float, (int)128, (int)0, cublasDotParams<cublasGemvTensorStridedBatched<const float>, cublasGemvTensorStridedBatched<float>>>"
+group,14,k_bin_bcast,80,0.14224,0.01016,1.778,1.792,64,1,1,128,1,1,19,"void k_bin_bcast<&op_add, float, float, float, const float *, const float *>"
+group,14,soft_max_f32,80,0.140895,0.0100639,1.7611875,1.7595,8,1,1,256,1,1,22,"void soft_max_f32<(bool)1, (int)256, (int)256, float>"
+group,14,hot_final_layer,4,0.140672,0.010048,35.168,37.648,128,24,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,hot_final_layer,3,0.140223,0.0100159,46.741,49.088,128,20,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,hot_final_layer,7,0.135456,0.0096754,19.3508571,19.84,128,11,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,hot_final_layer,7,0.133856,0.0095611,19.1222857,19.424,128,8,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,k_bin_bcast,80,0.129951,0.0092822,1.6243875,1.5835,64,1,1,128,1,1,18,"void k_bin_bcast<&op_add, float, float, float, const float *>"
+group,14,quantize_q8_1,80,0.129022,0.0092159,1.612775,1.6315,16,8,1,256,1,1,16,quantize_q8_1
+group,14,hot_final_layer,14,0.127008,0.009072,9.072,8.016,128,3,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,hot_final_layer,3,0.123264,0.0088046,41.088,38.752,128,31,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,hot_final_layer,3,0.118495,0.0084639,39.4983333,39.872,128,30,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,k_bin_bcast,80,0.118144,0.0084389,1.4768,1.488,8,8,1,128,1,1,18,"void k_bin_bcast<&op_mul, float, float, float, const float *>"
+group,14,hot_final_layer,2,0.117823,0.0084159,58.9115,58.9115,128,27,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,reduce_1Block_kernel,80,0.116671,0.0083336,1.4583875,1.456,1,1,8,128,1,1,28,"void reduce_1Block_kernel<float, (int)128, (int)7, cublasGemvTensorStridedBatched<float>, cublasGemvTensorStridedBatched<const float>, cublasGemvTensorStridedBatched<float>>"
+group,14,hot_first_layer,7,0.113887,0.0081348,16.2695714,16.031,32,5,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,reduce_rows_f32,80,0.111039,0.0079314,1.3879875,1.392,8,1,1,512,1,1,38,void reduce_rows_f32<(bool)0>
+group,14,rms_norm,60,0.110015,0.0078582,1.8335833,1.824,16,4,1,256,1,1,48,"void rms_norm<(int)256, (bool)0, (bool)0, float>"
+group,14,k_bin_bcast,80,0.10944,0.0078171,1.368,1.376,1,1,1,4,8,1,18,"void k_bin_bcast<&op_div, float, float, float, const float *>"
+group,14,rms_norm,60,0.108096,0.0077211,1.8016,1.792,16,6,1,256,1,1,48,"void rms_norm<(int)256, (bool)0, (bool)0, float>"
+group,14,hot_final_layer,3,0.107262,0.0076616,35.754,36.127,128,25,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,hot_first_layer,2,0.107198,0.007657,53.599,53.599,32,28,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,cpy_scalar,40,0.10704,0.0076457,2.676,2.672,512,1,1,64,1,1,32,"void cpy_scalar<&cpy_1_scalar<float, float>>"
+group,14,quantize_q8_1,80,0.105984,0.0075703,1.3248,1.328,2,8,1,256,1,1,16,quantize_q8_1
+group,14,hot_quant,54,0.105887,0.0075634,1.9608704,1.984,8,1,1,32,8,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,unary_gated_op_kernel,80,0.103104,0.0073646,1.2888,1.296,16,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_silu, float>"
+group,14,k_bin_bcast,60,0.100575,0.0071839,1.67625,1.696,1,1,1,16,8,1,18,"void k_bin_bcast<&op_add, float, float, float, const float *>"
+group,14,k_bin_bcast,60,0.098912,0.0070651,1.6485333,1.648,1,1,1,16,8,1,18,"void k_bin_bcast<&op_mul, float, float, float, const float *>"
+group,14,hot_first_layer,1,0.098815,0.0070582,98.815,98.815,32,47,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,rms_norm,30,0.095968,0.0068549,3.1989333,3.232,32,6,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+group,14,unary_gated_op_kernel,60,0.094752,0.006768,1.5792,1.584,128,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_silu, float>"
+group,14,hot_final_layer,5,0.092832,0.0066309,18.5664,19.776,128,7,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,mmvq_q6k,12,0.09264,0.0066171,7.72,7.76,256,1,1,32,2,1,114,"void mul_mat_vec_q<(ggml_type)14, (int)8, (bool)0, (bool)0>"
+group,14,hot_final_layer,2,0.090816,0.0064869,45.408,45.408,128,21,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,hot_first_layer,1,0.089055,0.0063611,89.055,89.055,32,44,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,hot_first_layer,1,0.088991,0.0063565,88.991,88.991,32,35,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,hot_final_layer,4,0.088896,0.0063497,22.224,19.248,128,6,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,hot_final_layer,2,0.087775,0.0062696,43.8875,43.8875,128,33,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,hot_first_layer,6,0.085632,0.0061166,14.272,14.128,32,4,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,mul_mat_f,10,0.085279,0.0060914,8.5279,8.528,8,16,1,32,6,1,70,"void mul_mat_f<__half2, (int)32, (int)6, (int)6, (bool)0>"
+group,14,hot_final_layer,2,0.085088,0.0060777,42.544,42.544,128,32,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,scale_f32,60,0.084415,0.0060296,1.4069167,1.408,32,1,1,256,1,1,28,scale_f32
+group,14,hot_first_layer,1,0.08432,0.0060229,84.32,84.32,32,43,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,hot_final_layer,2,0.08176,0.00584,40.88,40.88,128,26,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,hot_final_layer,5,0.081439,0.0058171,16.2878,16.192,128,10,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,mul_mat_f,10,0.081312,0.005808,8.1312,8.144,24,16,1,32,2,1,80,"void mul_mat_f<__half2, (int)32, (int)6, (int)2, (bool)0>"
+group,14,scale_f32,60,0.081087,0.0057919,1.35145,1.344,48,1,1,256,1,1,28,scale_f32
+group,14,mul_mat_f,20,0.080128,0.0057234,4.0064,4.0,8,16,1,32,2,1,72,"void mul_mat_f<__half2, (int)32, (int)3, (int)2, (bool)0>"
+group,14,soft_max_f32,30,0.07952,0.00568,2.6506667,2.848,3,16,1,512,1,1,22,"void soft_max_f32<(bool)1, (int)512, (int)512, float>"
+group,14,get_rows_other,40,0.078847,0.0056319,1.971175,1.984,8,1,6,256,1,1,40,"void k_get_rows_float<float, float>"
+group,14,soft_max_f32,40,0.078272,0.0055909,1.9568,1.952,4,1,1,256,1,1,22,"void soft_max_f32<(bool)1, (int)256, (int)256, float>"
+group,14,hot_first_layer,1,0.077952,0.005568,77.952,77.952,32,39,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,dot_kernel,40,0.077312,0.0055223,1.9328,1.92,9,1,4,128,1,1,28,"void dot_kernel<float, (int)128, (int)0, cublasDotParams<cublasGemvTensorStridedBatched<const float>, cublasGemvTensorStridedBatched<float>>>"
+group,14,get_rows_other,40,0.076544,0.0054674,1.9136,1.888,8,1,4,256,1,1,40,"void k_get_rows_float<float, float>"
+group,14,hot_first_layer,1,0.074784,0.0053417,74.784,74.784,32,29,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,hot_final_layer,1,0.074271,0.0053051,74.271,74.271,128,33,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,dot_kernel,40,0.072927,0.0052091,1.823175,1.824,9,1,6,128,1,1,28,"void dot_kernel<float, (int)128, (int)0, cublasDotParams<cublasGemvTensorStridedBatched<const float>, cublasGemvTensorStridedBatched<float>>>"
+group,14,k_bin_bcast,40,0.072575,0.0051839,1.814375,1.808,32,1,1,128,1,1,19,"void k_bin_bcast<&op_add, float, float, float, const float *, const float *>"
+group,14,soft_max_f32,40,0.072224,0.0051589,1.8056,1.792,6,1,1,256,1,1,22,"void soft_max_f32<(bool)1, (int)256, (int)256, float>"
+group,14,hot_final_layer,2,0.071519,0.0051085,35.7595,35.7595,128,27,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,k_bin_bcast,40,0.0712,0.0050857,1.78,1.824,48,1,1,128,1,1,19,"void k_bin_bcast<&op_add, float, float, float, const float *, const float *>"
+group,14,rms_norm,30,0.069088,0.0049349,2.3029333,2.304,32,4,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+group,14,hot_first_layer,1,0.068895,0.0049211,68.895,68.895,32,37,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,reduce_1Block_kernel,40,0.068224,0.0048731,1.7056,1.712,1,1,4,128,1,1,28,"void reduce_1Block_kernel<float, (int)128, (int)7, cublasGemvTensorStridedBatched<float>, cublasGemvTensorStridedBatched<const float>, cublasGemvTensorStridedBatched<float>>"
+group,14,hot_final_layer,6,0.067071,0.0047908,11.1785,11.328,128,4,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,soft_max_f32,10,0.066047,0.0047176,6.6047,6.608,6,16,1,1024,1,1,22,"void soft_max_f32<(bool)1, (int)0, (int)0, float>"
+group,14,k_bin_bcast,40,0.064928,0.0046377,1.6232,1.6,32,1,1,128,1,1,18,"void k_bin_bcast<&op_add, float, float, float, const float *>"
+group,14,quantize_q8_1,40,0.064447,0.0046034,1.611175,1.6,16,4,1,256,1,1,16,quantize_q8_1
+group,14,mul_mat_f,10,0.064352,0.0045966,6.4352,6.448,8,16,1,32,4,1,72,"void mul_mat_f<__half2, (int)32, (int)4, (int)4, (bool)0>"
+group,14,k_bin_bcast,40,0.063232,0.0045166,1.5808,1.568,8,4,1,128,1,1,18,"void k_bin_bcast<&op_mul, float, float, float, const float *>"
+group,14,k_bin_bcast,40,0.0632,0.0045143,1.58,1.536,48,1,1,128,1,1,18,"void k_bin_bcast<&op_add, float, float, float, const float *>"
+group,14,k_set_rows,40,0.063197,0.0045141,1.579925,1.616,16,1,1,256,1,1,18,"void k_set_rows<float, long, __half>"
+group,14,quantize_q8_1,40,0.06288,0.0044914,1.572,1.568,16,6,1,256,1,1,16,quantize_q8_1
+group,14,hot_final_layer,5,0.062879,0.0044914,12.5758,12.224,128,8,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,mul_mat_f,10,0.062112,0.0044366,6.2112,6.208,16,16,1,32,2,1,72,"void mul_mat_f<__half2, (int)32, (int)4, (int)2, (bool)0>"
+group,14,k_bin_bcast,40,0.062015,0.0044296,1.550375,1.536,1,1,1,4,4,1,18,"void k_bin_bcast<&op_div, float, float, float, const float *>"
+group,14,reduce_rows_f32,40,0.0616,0.0044,1.54,1.536,4,1,1,512,1,1,38,void reduce_rows_f32<(bool)0>
+group,14,hot_quant,39,0.06112,0.0043657,1.5671795,1.568,15,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,reduce_1Block_kernel,40,0.06112,0.0043657,1.528,1.536,1,1,6,128,1,1,28,"void reduce_1Block_kernel<float, (int)128, (int)7, cublasGemvTensorStridedBatched<float>, cublasGemvTensorStridedBatched<const float>, cublasGemvTensorStridedBatched<float>>"
+group,14,k_bin_bcast,40,0.060351,0.0043108,1.508775,1.504,8,6,1,128,1,1,18,"void k_bin_bcast<&op_mul, float, float, float, const float *>"
+group,14,hot_final_layer,1,0.060192,0.0042994,60.192,60.192,128,30,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,quantize_q8_1,40,0.059007,0.0042148,1.475175,1.472,2,4,1,256,1,1,16,quantize_q8_1
+group,14,hot_final_layer,1,0.05808,0.0041486,58.08,58.08,128,28,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,reduce_rows_f32,40,0.057503,0.0041074,1.437575,1.44,6,1,1,512,1,1,38,void reduce_rows_f32<(bool)0>
+group,14,k_bin_bcast,40,0.05728,0.0040914,1.432,1.44,1,1,1,4,6,1,18,"void k_bin_bcast<&op_div, float, float, float, const float *>"
+group,14,hot_final_layer,1,0.057248,0.0040891,57.248,57.248,128,36,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,hot_first_layer,1,0.056991,0.0040708,56.991,56.991,32,36,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,unary_gated_op_kernel,40,0.056736,0.0040526,1.4184,1.408,8,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_silu, float>"
+group,14,hot_final_layer,1,0.05632,0.0040229,56.32,56.32,128,47,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,k_bin_bcast,30,0.055998,0.0039999,1.8666,1.856,1,1,1,16,4,1,18,"void k_bin_bcast<&op_add, float, float, float, const float *>"
+group,14,hot_final_layer,4,0.055424,0.0039589,13.856,14.176,128,5,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,k_bin_bcast,30,0.054943,0.0039245,1.8314333,1.824,1,1,1,16,4,1,18,"void k_bin_bcast<&op_mul, float, float, float, const float *>"
+group,14,quantize_q8_1,40,0.054879,0.0039199,1.371975,1.376,2,6,1,256,1,1,16,quantize_q8_1
+group,14,hot_quant,27,0.054111,0.0038651,2.0041111,1.92,4,1,1,32,8,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_final_layer,1,0.0536,0.0038286,53.6,53.6,128,31,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,hot_final_layer,1,0.05328,0.0038057,53.28,53.28,128,25,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,hot_quant,27,0.052928,0.0037806,1.9602963,1.984,6,1,1,32,8,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,unary_gated_op_kernel,40,0.052895,0.0037782,1.322375,1.312,12,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_silu, float>"
+group,14,k_bin_bcast,30,0.051551,0.0036822,1.7183667,1.7275,1,1,1,16,6,1,18,"void k_bin_bcast<&op_add, float, float, float, const float *>"
+group,14,k_bin_bcast,30,0.051328,0.0036663,1.7109333,1.696,1,1,1,16,6,1,18,"void k_bin_bcast<&op_mul, float, float, float, const float *>"
+group,14,hot_final_layer,1,0.050944,0.0036389,50.944,50.944,128,44,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,k_bin_bcast,20,0.05072,0.0036229,2.536,2.56,8,8,8,128,1,1,18,"void k_bin_bcast<&op_mul, float, float, float, const float *>"
+group,14,hot_final_layer,1,0.04976,0.0035543,49.76,49.76,128,32,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,hot_final_layer,1,0.048256,0.0034469,48.256,48.256,128,35,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,unary_gated_op_kernel,30,0.048095,0.0034354,1.6031667,1.6,64,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_silu, float>"
+group,14,hot_final_layer,4,0.047968,0.0034263,11.992,11.232,128,7,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,hot_final_layer,1,0.047967,0.0034262,47.967,47.967,128,43,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,cpy_scalar,20,0.047776,0.0034126,2.3888,2.4,256,1,1,64,1,1,32,"void cpy_scalar<&cpy_1_scalar<float, float>>"
+group,14,unary_gated_op_kernel,30,0.046976,0.0033554,1.5658667,1.568,96,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_silu, float>"
+group,14,rms_norm,20,0.043967,0.0031405,2.19835,2.192,16,8,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+group,14,hot_final_layer,1,0.043007,0.0030719,43.007,43.007,128,39,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,mmvq_q6k,6,0.041824,0.0029874,6.9706667,6.864,256,1,1,32,4,1,80,"void mul_mat_vec_q<(ggml_type)14, (int)4, (bool)0, (bool)0>"
+group,14,hot_final_layer,3,0.040608,0.0029006,13.536,13.088,128,9,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,mmvq_q6k,6,0.040448,0.0028891,6.7413333,6.672,256,1,1,32,2,1,96,"void mul_mat_vec_q<(ggml_type)14, (int)6, (bool)0, (bool)0>"
+group,14,hot_final_layer,1,0.03968,0.0028343,39.68,39.68,128,37,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,hot_final_layer,1,0.03888,0.0027771,38.88,38.88,128,29,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,hot_quant,25,0.038207,0.0027291,1.52828,1.472,16,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,k_bin_bcast,20,0.038175,0.0027268,1.90875,1.904,8,8,1,128,1,1,24,"void k_bin_bcast<&op_add, float, float, float, const float *, const float *, const float *, const float *, const float *, const float *, const float *>"
+group,14,quantize_q8_1,22,0.037888,0.0027063,1.7221818,1.712,2,8,8,256,1,1,16,quantize_q8_1
+group,14,rms_norm,20,0.036832,0.0026309,1.8416,1.824,2,8,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+group,14,rope_multi,20,0.036544,0.0026103,1.8272,1.84,128,1,1,1,256,1,20,"void rope_multi<(bool)1, (bool)0, float>"
+group,14,hot_quant,23,0.036064,0.002576,1.568,1.6,18,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,k_set_rows,20,0.035744,0.0025531,1.7872,1.84,8,1,1,256,1,1,18,"void k_set_rows<float, long, __half>"
+group,14,hot_final_layer,1,0.03552,0.0025371,35.52,35.52,128,19,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,k_set_rows,20,0.034272,0.002448,1.7136,1.728,12,1,1,256,1,1,18,"void k_set_rows<float, long, __half>"
+group,14,hot_quant,21,0.034208,0.0024434,1.6289524,1.632,12,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_final_layer,1,0.033728,0.0024091,33.728,33.728,128,28,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,hot_quant,21,0.033375,0.0023839,1.5892857,1.568,13,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_quant,21,0.033184,0.0023703,1.5801905,1.568,14,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_quant,21,0.032928,0.002352,1.568,1.568,17,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,rms_norm,10,0.032832,0.0023451,3.2832,3.328,1,1,1,1024,1,1,48,"void rms_norm<(int)1024, (bool)1, (bool)0, float>"
+group,14,hot_quant,20,0.032,0.0022857,1.6,1.664,11,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_quant,21,0.03184,0.0022743,1.5161905,1.504,20,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,quantize_q8_1,22,0.031616,0.0022583,1.4370909,1.44,8,1,8,256,1,1,16,quantize_q8_1
+group,14,unary_gated_op_kernel,20,0.031456,0.0022469,1.5728,1.568,128,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_sigmoid, float>"
+group,14,rope_multi,20,0.029536,0.0021097,1.4768,1.472,16,1,1,1,256,1,20,"void rope_multi<(bool)1, (bool)0, float>"
+group,14,soft_max_f32,10,0.028832,0.0020594,2.8832,2.88,4,16,1,512,1,1,22,"void soft_max_f32<(bool)1, (int)512, (int)512, float>"
+group,14,vocab_control,9,0.026304,0.0018789,2.9226667,2.784,128,1,1,32,4,1,40,"void mul_mat_vec_q<(ggml_type)14, (int)1, (bool)0, (bool)0>"
+group,14,hot_quant,16,0.026272,0.0018766,1.642,1.696,3,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_final_layer,2,0.025088,0.001792,12.544,12.544,128,6,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,hot_quant,16,0.0248,0.0017714,1.55,1.536,19,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_final_layer,3,0.024256,0.0017326,8.0853333,7.904,128,5,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,hot_first_layer,2,0.02288,0.0016343,11.44,11.44,32,2,1,128,1,1,48,"<unnamed>::first_layer(const <unnamed>::Q4 *, const <unnamed>::Q4 *, const <unnamed>::Act *, const int *, float *)>"
+group,14,rms_norm,10,0.022655,0.0016182,2.2655,2.256,16,4,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+group,14,hot_quant,14,0.022368,0.0015977,1.5977143,1.568,10,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,rms_norm,10,0.022144,0.0015817,2.2144,2.224,16,6,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+group,14,k_bin_bcast,10,0.020992,0.0014994,2.0992,2.112,8,8,6,128,1,1,18,"void k_bin_bcast<&op_mul, float, float, float, const float *>"
+group,14,rms_norm,10,0.020192,0.0014423,2.0192,2.016,2,4,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+group,14,k_bin_bcast,10,0.020191,0.0014422,2.0191,2.0475,8,8,4,128,1,1,18,"void k_bin_bcast<&op_mul, float, float, float, const float *>"
+group,14,soft_max_f32,10,0.020128,0.0014377,2.0128,2.016,3,16,1,256,1,1,22,"void soft_max_f32<(bool)1, (int)256, (int)256, float>"
+group,14,k_bin_bcast,10,0.020064,0.0014331,2.0064,2.016,8,4,1,128,1,1,24,"void k_bin_bcast<&op_add, float, float, float, const float *, const float *, const float *, const float *, const float *, const float *, const float *>"
+group,14,k_bin_bcast,10,0.019872,0.0014194,1.9872,1.984,8,6,1,128,1,1,24,"void k_bin_bcast<&op_add, float, float, float, const float *, const float *, const float *, const float *, const float *, const float *, const float *>"
+group,14,rms_norm,10,0.018944,0.0013531,1.8944,1.904,2,6,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+group,14,hot_quant,12,0.018752,0.0013394,1.5626667,1.488,23,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,rope_multi,10,0.01872,0.0013371,1.872,1.872,64,1,1,1,256,1,20,"void rope_multi<(bool)1, (bool)0, float>"
+group,14,rope_multi,10,0.018208,0.0013006,1.8208,1.824,96,1,1,1,256,1,20,"void rope_multi<(bool)1, (bool)0, float>"
+group,14,hot_quant,12,0.018016,0.0012869,1.5013333,1.488,8,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,get_rows_other,10,0.01776,0.0012686,1.776,1.776,1,8,1,256,1,1,40,"void k_get_rows_float<float, float>"
+group,14,quantize_q8_1,11,0.017728,0.0012663,1.6116364,1.6,2,8,4,256,1,1,16,quantize_q8_1
+group,14,quantize_q8_1,11,0.017631,0.0012594,1.6028182,1.6,2,8,6,256,1,1,16,quantize_q8_1
+group,14,quantize_q8_1,11,0.016672,0.0011909,1.5156364,1.504,8,1,4,256,1,1,16,quantize_q8_1
+group,14,rope_multi,10,0.016448,0.0011749,1.6448,1.632,8,1,1,1,256,1,20,"void rope_multi<(bool)1, (bool)0, float>"
+group,14,quantize_q8_1,11,0.016064,0.0011474,1.4603636,1.472,8,1,6,256,1,1,16,quantize_q8_1
+group,14,unary_gated_op_kernel,10,0.015872,0.0011337,1.5872,1.6,64,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_sigmoid, float>"
+group,14,unary_gated_op_kernel,10,0.01552,0.0011086,1.552,1.552,96,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_sigmoid, float>"
+group,14,hot_final_layer,2,0.015328,0.0010949,7.664,7.664,128,2,1,128,1,1,40,void <unnamed>::final_layer<(bool)1>
+group,14,rope_multi,10,0.015264,0.0010903,1.5264,1.536,12,1,1,1,256,1,20,"void rope_multi<(bool)1, (bool)0, float>"
+group,14,quantize_q8_1,10,0.0144,0.0010286,1.44,1.44,8,1,1,256,1,1,16,quantize_q8_1
+group,14,cpm_weighted_sum,10,0.014368,0.0010263,1.4368,1.408,8,3,1,256,1,1,26,cpm_weighted_sum
+group,14,hot_quant,9,0.014176,0.0010126,1.5751111,1.568,7,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_quant,9,0.014016,0.0010011,1.5573333,1.504,22,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_quant,9,0.013792,0.0009851,1.5324444,1.568,9,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_final_layer,2,0.01312,0.0009371,6.56,6.56,128,3,1,128,1,1,40,void <unnamed>::final_layer<(bool)0>
+group,14,hot_quant,7,0.010816,0.0007726,1.5451429,1.504,21,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_quant,7,0.010752,0.000768,1.536,1.472,24,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_quant,6,0.010431,0.0007451,1.7385,1.712,6,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_quant,7,0.009952,0.0007109,1.4217143,1.408,5,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_quant,6,0.0096,0.0006857,1.6,1.616,4,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_quant,4,0.005984,0.0004274,1.496,1.504,27,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_quant,4,0.005952,0.0004251,1.488,1.488,31,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_quant,4,0.00592,0.0004229,1.48,1.472,30,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_quant,4,0.00592,0.0004229,1.48,1.472,25,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,compact,1,0.005152,0.000368,5.152,5.152,128,1,1,256,1,1,18,dense4::compact
+group,14,hot_quant,3,0.00448,0.00032,1.4933333,1.504,32,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_quant,3,0.004448,0.0003177,1.4826667,1.472,33,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,get_rows_other,2,0.003584,0.000256,1.792,1.792,8,8,1,256,1,1,40,"void k_get_rows_float<float, float>"
+group,14,cpm_weighted_sum,2,0.003424,0.0002446,1.712,1.712,8,8,1,256,1,1,26,cpm_weighted_sum
+group,14,hot_quant,2,0.002976,0.0002126,1.488,1.488,28,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_quant,2,0.002944,0.0002103,1.472,1.472,26,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_quant,2,0.002656,0.0001897,1.328,1.328,2,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,get_rows_other,1,0.001856,0.0001326,1.856,1.856,4,8,1,256,1,1,40,"void k_get_rows_float<float, float>"
+group,14,get_rows_other,1,0.00176,0.0001257,1.76,1.76,6,8,1,256,1,1,40,"void k_get_rows_float<float, float>"
+group,14,cpm_weighted_sum,1,0.001536,0.0001097,1.536,1.536,8,4,1,256,1,1,26,cpm_weighted_sum
+group,14,hot_quant,1,0.001536,0.0001097,1.536,1.536,43,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,cpm_weighted_sum,1,0.001536,0.0001097,1.536,1.536,8,6,1,256,1,1,26,cpm_weighted_sum
+group,14,hot_quant,1,0.001504,0.0001074,1.504,1.504,44,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_quant,1,0.001504,0.0001074,1.504,1.504,37,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_quant,1,0.001504,0.0001074,1.504,1.504,36,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_quant,1,0.001504,0.0001074,1.504,1.504,47,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_quant,1,0.001504,0.0001074,1.504,1.504,39,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_quant,1,0.001504,0.0001074,1.504,1.504,35,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+group,14,hot_quant,1,0.001472,0.0001051,1.472,1.472,29,1,1,32,2,1,29,"<unnamed>::quant(const float *, <unnamed>::Act *)>"
+single,92,vocab_full,67,94.249245,1.0244483,1406.7051493,1401.815,248168,1,1,32,4,1,40,"void mul_mat_vec_q<(ggml_type)14, (int)1, (bool)0, (bool)0>"
+single,92,mmvq_q4k,2392,85.132183,0.9253498,35.5903775,34.048,8192,1,1,32,4,1,39,"void mul_mat_vec_q<(ggml_type)12, (int)1, (bool)0, (bool)0>"
+single,92,mmvq_q6k,1288,68.121745,0.7404538,52.8895536,52.576,8192,1,1,32,4,1,40,"void mul_mat_vec_q<(ggml_type)14, (int)1, (bool)0, (bool)0>"
+single,92,mmvq_q4k,2760,52.784152,0.5737408,19.1246928,18.176,4096,1,1,32,4,1,39,"void mul_mat_vec_q<(ggml_type)12, (int)1, (bool)0, (bool)0>"
+single,92,mmvq_q4k,2760,49.28823,0.5357416,17.8580543,17.568,2048,1,1,32,4,1,39,"void mul_mat_vec_q<(ggml_type)12, (int)1, (bool)0, (bool)0>"
+single,92,get_rows_large,2760,37.89747,0.411929,13.7309674,13.76,1,2048,1,256,1,1,40,"void k_get_rows_float<float, float>"
+single,92,top8_up_gate,1012,35.139491,0.381951,34.7228172,34.559,128,8,1,32,4,1,48,"void cpm_top8<(bool)1, (bool)0, (bool)1, (bool)1>"
+single,92,mul_mat_vec_f,3680,32.825051,0.356794,8.9198508,8.672,256,1,1,256,1,1,41,"void mul_mat_vec_f<float, float, (int)1, (int)256, (bool)0, (bool)0>"
+single,92,mmvq_q4k,3680,23.625371,0.2567975,6.4199378,6.08,512,1,1,32,4,1,53,"void mul_mat_vec_q<(ggml_type)12, (int)1, (bool)1, (bool)0>"
+single,92,quantize_q8_1,18584,22.093682,0.2401487,1.188855,1.184,8,1,1,256,1,1,16,quantize_q8_1
+single,92,rms_norm,7452,20.83554,0.2264733,2.7959662,2.784,1,1,1,1024,1,1,48,"void rms_norm<(int)1024, (bool)1, (bool)0, float>"
+single,92,mmvq_q4k,920,20.360567,0.2213105,22.1310511,23.0715,2048,1,1,32,4,1,53,"void mul_mat_vec_q<(ggml_type)12, (int)1, (bool)1, (bool)0>"
+single,92,top8_down,644,18.022624,0.1958981,27.985441,29.408,512,8,1,32,4,1,40,"void cpm_top8<(bool)0, (bool)1, (bool)0, (bool)1>"
+single,92,gated_delta_net_cuda,2760,14.986432,0.162896,5.4298667,5.504,32,1,32,32,4,1,40,"void gated_delta_net_cuda<(int)128, (bool)0, (bool)0>"
+single,92,topk_moe_cuda,3680,11.538713,0.1254208,3.1355198,3.168,1,1,1,32,4,1,31,"void topk_moe_cuda<(int)256, (bool)0>"
+single,92,mmvq_q6k,1840,9.511123,0.1033818,5.1690886,4.928,512,1,1,32,4,1,72,"void mul_mat_vec_q<(ggml_type)14, (int)1, (bool)0, (bool)1>"
+single,92,mmvq_q4k,5520,8.741676,0.0950182,1.583637,1.568,32,1,1,32,4,1,39,"void mul_mat_vec_q<(ggml_type)12, (int)1, (bool)0, (bool)0>"
+single,92,mmvq_q4k,1840,8.034341,0.0873298,4.3664897,4.288,512,1,1,32,4,1,64,"void mul_mat_vec_q<(ggml_type)12, (int)1, (bool)0, (bool)1>"
+single,92,top8_down,368,7.792369,0.0846997,21.1749158,21.152,512,8,1,32,4,1,29,"void cpm_top8<(bool)1, (bool)1, (bool)0, (bool)1>"
+single,92,rms_norm,5520,7.570586,0.082289,1.371483,1.376,16,1,1,256,1,1,48,"void rms_norm<(int)256, (bool)0, (bool)0, float>"
+single,92,unary_op_kernel,6440,6.350011,0.0690219,0.9860266,0.992,1,1,1,256,1,1,16,"void unary_op_kernel<&op_sigmoid, float>"
+single,92,mul_mat_vec_f,3680,6.094927,0.0662492,1.6562302,1.664,1,1,1,256,1,1,41,"void mul_mat_vec_f<float, float, (int)1, (int)256, (bool)0, (bool)0>"
+single,92,scale_f32,5520,6.086336,0.0661558,1.1025971,1.12,8,1,1,256,1,1,28,scale_f32
+single,92,cpy_scalar,2760,5.968472,0.0648747,2.1624899,2.176,384,1,1,64,1,1,32,"void cpy_scalar<&cpy_1_scalar<float, float>>"
+single,92,get_rows_other,2760,5.394034,0.0586308,1.9543601,1.952,1,96,1,256,1,1,40,"void k_get_rows_float<float, float>"
+single,92,ssm_conv_f32,2760,5.27478,0.0573346,1.9111522,1.824,1,64,1,128,1,1,38,"void ssm_conv_f32<(bool)1, (unsigned long)128, (unsigned long)4>"
+single,92,mul_mat_vec_f,480,5.267518,0.0572556,10.9739958,11.456,256,16,1,128,1,1,34,"void mul_mat_vec_f<__half, __half, (int)1, (int)128, (bool)0, (bool)0>"
+single,92,concat_f32_cont,2760,5.215302,0.0566881,1.8896022,1.888,128,1,1,256,1,1,36,void concat_f32_cont<(int)0>
+single,92,mul_mat_vec_f,480,5.183703,0.0563446,10.7993812,11.136,256,16,1,128,1,1,40,"void mul_mat_vec_f<__half, float, (int)1, (int)128, (bool)0, (bool)0>"
+single,92,mmvq_q4k,1288,5.133374,0.0557975,3.9855388,4.0,512,1,1,32,4,1,39,"void mul_mat_vec_q<(ggml_type)12, (int)1, (bool)0, (bool)0>"
+single,92,k_bin_bcast,3680,4.724014,0.051348,1.2836995,1.28,8,1,1,128,1,1,19,"void k_bin_bcast<&op_add, float, float, float, const float *, const float *>"
+single,92,k_bin_bcast,3680,4.681628,0.0508873,1.2721815,1.28,8,1,1,128,1,1,18,"void k_bin_bcast<&op_mul, float, float, float, const float *>"
+single,92,mul_mat_vec_f,240,4.617369,0.0501888,19.2390375,18.752,256,16,1,256,1,1,34,"void mul_mat_vec_f<__half, __half, (int)1, (int)256, (bool)0, (bool)0>"
+single,92,rms_norm,2760,4.602008,0.0500218,1.6673942,1.664,32,1,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+single,92,mul_mat_vec_f,240,4.455623,0.0484307,18.5650958,18.144,512,16,1,128,1,1,40,"void mul_mat_vec_f<__half, float, (int)1, (int)128, (bool)0, (bool)0>"
+single,92,quantize_q8_1,3680,4.438397,0.0482434,1.2060861,1.216,16,1,1,256,1,1,16,quantize_q8_1
+single,92,quantize_q8_1,3680,4.39689,0.0477923,1.1948071,1.216,2,1,1,256,1,1,16,quantize_q8_1
+single,92,k_bin_bcast,2760,4.2958,0.0466935,1.5564493,1.568,1,1,1,16,1,1,18,"void k_bin_bcast<&op_add, float, float, float, const float *>"
+single,92,mul_mat_vec_f,200,3.993796,0.0434108,19.96898,19.808,256,16,1,192,1,1,34,"void mul_mat_vec_f<__half, __half, (int)1, (int)192, (bool)0, (bool)0>"
+single,92,k_bin_bcast,2760,3.54383,0.0385199,1.2839964,1.28,8,1,1,128,1,1,18,"void k_bin_bcast<&op_add, float, float, float, const float *>"
+single,92,unary_gated_op_kernel,2760,3.441845,0.0374114,1.2470453,1.248,1,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_softplus, float>"
+single,92,unary_gated_op_kernel,2760,3.23382,0.0351502,1.1716739,1.152,16,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_silu, float>"
+single,92,mmvq_q6k,552,2.875149,0.0312516,5.2086033,5.152,512,1,1,32,4,1,40,"void mul_mat_vec_q<(ggml_type)14, (int)1, (bool)0, (bool)0>"
+single,92,k_set_rows,1840,2.577051,0.0280114,1.4005712,1.376,2,1,1,256,1,1,18,"void k_set_rows<float, long, __half>"
+single,92,cpm_weighted_sum_alias,920,1.806385,0.0196346,1.963462,1.952,1,1,1,512,1,1,39,cpm_weighted_sum_alias
+single,92,rms_norm,920,1.586759,0.0172474,1.724738,1.696,16,1,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+single,92,rms_norm,920,1.545761,0.0168018,1.680175,1.664,2,1,1,256,1,1,48,"void rms_norm<(int)256, (bool)1, (bool)0, float>"
+single,92,cpy_scalar,920,1.504822,0.0163568,1.6356761,1.664,64,1,1,64,1,1,32,"void cpy_scalar<&cpy_1_scalar<float, float>>"
+single,92,mul_mat_f,200,1.480507,0.0160925,7.402535,7.328,24,16,1,32,2,1,64,"void mul_mat_f<__half2, (int)32, (int)1, (int)2, (bool)0>"
+single,92,rope_multi,920,1.308356,0.0142213,1.4221261,1.408,16,1,1,1,256,1,20,"void rope_multi<(bool)1, (bool)0, float>"
+single,92,rope_multi,920,1.236515,0.0134404,1.344038,1.344,2,1,1,1,256,1,20,"void rope_multi<(bool)1, (bool)0, float>"
+single,92,quantize_q8_1,1012,1.213497,0.0131902,1.1991077,1.216,2,8,1,256,1,1,16,quantize_q8_1
+single,92,soft_max_f32,480,1.063697,0.0115619,2.2160354,2.4,1,16,1,256,1,1,22,"void soft_max_f32<(bool)1, (int)256, (int)256, float>"
+single,92,unary_gated_op_kernel,920,1.054754,0.0114647,1.1464717,1.152,16,1,1,256,1,1,16,"void unary_gated_op_kernel<&op_sigmoid, float>"
+single,92,soft_max_f32,200,0.6743,0.0073293,3.3715,3.36,1,16,1,1024,1,1,22,"void soft_max_f32<(bool)1, (int)0, (int)0, float>"
+single,92,soft_max_f32,240,0.574749,0.0062473,2.3947875,2.336,1,16,1,512,1,1,22,"void soft_max_f32<(bool)1, (int)512, (int)512, float>"
+single,92,compact,61,0.306334,0.0033297,5.0218689,5.024,128,1,1,256,1,1,18,dense4::compact
+single,92,get_rows_other,92,0.137727,0.001497,1.4970326,1.504,1,8,1,256,1,1,40,"void k_get_rows_float<float, float>"
+single,92,cpm_weighted_sum,92,0.102557,0.0011147,1.11475,1.12,8,1,1,256,1,1,26,cpm_weighted_sum
+single,92,vocab_control,25,0.061984,0.0006737,2.47936,2.272,128,1,1,32,4,1,40,"void mul_mat_vec_q<(ggml_type)14, (int)1, (bool)0, (bool)0>"
