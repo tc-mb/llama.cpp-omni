@@ -69,6 +69,7 @@ static int opt_opstage  = HTP_OPSTAGE_QUEUE | HTP_OPSTAGE_COMPUTE;
 static int opt_opbatch  = 1024; // max number of ops in a batch
 static int opt_opqueue  = 16;   // max number of pending batches
 static int opt_oppoll   = 0;    // polling for batch completions
+static uint64_t opt_optimeout = 60000; // max ms to wait for a DSP response without progress (0 = disabled)
 
 static std::regex* opt_opfilter = NULL; // regex of ops to not claim
 
@@ -154,6 +155,7 @@ struct ggml_hexagon_session {
     bool             valid_iface;
 
     std::atomic<int>      op_pending;
+    std::atomic<bool>     failed; // sticky: the DSP stopped responding / queue I/O failed
     ggml_hexagon_opbatch* op_batch;
     ggml_hexagon_opqueue* op_queue;
 
@@ -168,11 +170,11 @@ struct ggml_hexagon_session {
     void allocate(int dev_id) noexcept(false);
     void release() noexcept(true);
 
-    void enqueue_op(const htp_opnode & node);
-    void flush(bool all = true);
+    bool enqueue_op(const htp_opnode & node);
+    bool flush(bool all = true);
 
-    void flush_pending(bool all = false);
-    void flush_batch();
+    bool flush_pending(bool all = false);
+    bool flush_batch();
 };
 
 // ** backend buffers
@@ -2121,8 +2123,12 @@ struct ggml_hexagon_opqueue {
     }
 };
 
-// Flush HTP response queue i.e wait for all outstanding requests to complete
-void ggml_hexagon_session::flush_pending(bool all) {
+// Flush HTP response queue i.e wait for all outstanding requests to complete.
+// Returns false if the session failed (the DSP stopped responding or queue I/O
+// failed); the session is marked failed and must not be used again.
+bool ggml_hexagon_session::flush_pending(bool all) {
+    auto last_progress = std::chrono::steady_clock::now();
+
     while (this->op_pending) {
         struct htp_opbatch_rsp rsp;
         uint32_t               rsp_size;
@@ -2134,17 +2140,34 @@ void ggml_hexagon_session::flush_pending(bool all) {
         // Read response packet from queue
         const uint32_t timeo = opt_oppoll ? 0 : DSPQUEUE_TIMEOUT;
         int err = dspqueue_read(this->queue, &flags, 1, &n_dbufs, &dbuf, sizeof(rsp), &rsp_size, (uint8_t *) &rsp, timeo);
-        if (err == AEE_EEXPIRED) {
+        if (err == AEE_EEXPIRED || err == AEE_EWOULDBLOCK) {
+            if (opt_optimeout > 0) {
+                const auto idle = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - last_progress).count();
+                if ((uint64_t) idle >= opt_optimeout) {
+                    GGML_LOG_ERROR("ggml-hex: %s no DSP response for %lld ms with %d batch(es) pending; "
+                                   "marking session failed (GGML_HEXAGON_OPTIMEOUT=0 disables this timeout)\n",
+                                   this->c_name(), (long long) idle, this->op_pending.load());
+                    this->failed.store(true, std::memory_order_release);
+                    return false;
+                }
+            }
             continue;
         }
 
         if (err != 0) {
-            GGML_ABORT("ggml-hex: dspqueue_read failed: 0x%08x\n", (unsigned) err);
+            GGML_LOG_ERROR("ggml-hex: %s dspqueue_read failed: 0x%08x; marking session failed\n",
+                           this->c_name(), (unsigned) err);
+            this->failed.store(true, std::memory_order_release);
+            return false;
         }
 
         // Basic sanity checks
         if (rsp_size != sizeof(rsp) || n_dbufs != 1) {
-            GGML_ABORT("ggml-hex: %s dspcall : bad response : size %u dspbufs %u\n", this->c_name(), rsp_size, n_dbufs);
+            GGML_LOG_ERROR("ggml-hex: %s dspcall : bad response : size %u dspbufs %u; marking session failed\n",
+                           this->c_name(), rsp_size, n_dbufs);
+            this->failed.store(true, std::memory_order_release);
+            return false;
         }
 
         if (rsp.status != HTP_STATUS_OK) {
@@ -2155,20 +2178,28 @@ void ggml_hexagon_session::flush_pending(bool all) {
         op_queue->pop(rsp, dbuf);
 
         this->op_pending--;  // atomic dec
+        last_progress = std::chrono::steady_clock::now();
 
         if (!all) break;
     }
+    return true;
 }
 
-void ggml_hexagon_session::flush_batch() {
-    if (op_batch->empty()) { return; }
+bool ggml_hexagon_session::flush_batch() {
+    if (op_batch->empty()) { return true; }
 
     htp_opbatch_req req {};
     dspqueue_buffer dbuf{};
 
     if (!op_queue->push(req, dbuf, op_batch)) {
-        flush_pending(false);
-        op_queue->push(req, dbuf, op_batch);
+        if (!flush_pending(false)) {
+            return false;
+        }
+        if (!op_queue->push(req, dbuf, op_batch)) {
+            GGML_LOG_ERROR("ggml-hex: %s op-queue push failed; marking session failed\n", this->c_name());
+            this->failed.store(true, std::memory_order_release);
+            return false;
+        }
     }
 
     // Bump pending flag (cleared in the session::flush once we get the response)
@@ -2178,21 +2209,34 @@ void ggml_hexagon_session::flush_batch() {
 
     int err = dspqueue_write(this->queue, 0, 1, &dbuf, sizeof(req), (const uint8_t*) &req, DSPQUEUE_TIMEOUT);
     if (err != 0) {
-        GGML_ABORT("ggml-hex: %s dspqueue_write failed: 0x%08x\n", this->c_name(), (unsigned) err);
+        this->op_pending--;  // atomic dec: the response will never arrive
+        GGML_LOG_ERROR("ggml-hex: %s dspqueue_write failed: 0x%08x; marking session failed\n",
+                       this->c_name(), (unsigned) err);
+        this->failed.store(true, std::memory_order_release);
+        return false;
     }
+    return true;
 }
 
-void ggml_hexagon_session::enqueue_op(const htp_opnode & node) {
+bool ggml_hexagon_session::enqueue_op(const htp_opnode & node) {
     if (!op_batch->fit_op(node)) {
-        flush_batch();
+        if (!flush_batch()) {
+            return false;
+        }
     }
     op_batch->add_op(node);
+    return true;
 }
 
 // Flush HTP response queue i.e wait for all outstanding requests to complete
-void ggml_hexagon_session::flush(bool all) {
-    flush_batch();
-    flush_pending(all);
+bool ggml_hexagon_session::flush(bool all) {
+    if (this->failed.load(std::memory_order_acquire)) {
+        return false;
+    }
+    if (!flush_batch()) {
+        return false;
+    }
+    return flush_pending(all);
 }
 
 static size_t ggml_hexagon_measure_max_vmem(ggml_hexagon_session *sess) {
@@ -2236,6 +2280,7 @@ void ggml_hexagon_session::allocate(int dev_id) noexcept(false) {
     this->name       = std::string("HTP") + std::to_string(dev_id);
 
     this->op_pending  = 0;
+    this->failed      = false;
 
     GGML_LOG_DEBUG("ggml-hex: %s allocating new session\n", this->name.c_str());
 
@@ -3177,6 +3222,11 @@ static inline bool op_is_compute(ggml_tensor *node)
 static ggml_status ggml_backend_hexagon_graph_compute(ggml_backend_t backend, ggml_cgraph * graph) {
     auto sess = static_cast<ggml_hexagon_session *>(backend->context);
 
+    if (sess->failed.load(std::memory_order_acquire)) {
+        GGML_LOG_ERROR("ggml-hex: %s graph-compute skipped: session failed\n", sess->c_name());
+        return GGML_STATUS_FAILED;
+    }
+
     HEX_VERBOSE("ggml-hex: %s graph-compute n_nodes %d\n", sess->c_name(), graph->n_nodes);
 
     std::vector<htp_opnode> nodes;
@@ -3215,12 +3265,18 @@ static ggml_status ggml_backend_hexagon_graph_compute(ggml_backend_t backend, gg
     // Queue and execute
     if (opt_opstage & HTP_OPSTAGE_QUEUE) {
         for (const auto & node : nodes) {
-            sess->enqueue_op(node);
+            if (!sess->enqueue_op(node)) {
+                GGML_LOG_ERROR("ggml-hex: %s graph-compute failed: session failed\n", sess->c_name());
+                return GGML_STATUS_FAILED;
+            }
         }
     }
 
     // Wait until all pending ops complete
-    sess->flush();
+    if (!sess->flush()) {
+        GGML_LOG_ERROR("ggml-hex: %s graph-compute failed: session failed\n", sess->c_name());
+        return GGML_STATUS_FAILED;
+    }
 
     return GGML_STATUS_SUCCESS;
 }
@@ -3231,7 +3287,9 @@ static void ggml_backend_hexagon_synchronize(ggml_backend_t backend) {
     HEX_VERBOSE("ggml-hex: %s synchronize\n", sess->c_name());
 
     // Wait until all pending ops complete
-    sess->flush();
+    if (!sess->flush()) {
+        GGML_LOG_ERROR("ggml-hex: %s synchronize failed: session failed\n", sess->c_name());
+    }
 }
 
 static std::vector<int> ggml_hexagon_graph_optimize_reorder(const std::vector<htp_opnode> & nodes) {
@@ -3876,6 +3934,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
     const char * str_opbatch  = getenv("GGML_HEXAGON_OPBATCH");
     const char * str_opqueue  = getenv("GGML_HEXAGON_OPQUEUE");
     const char * str_oppoll   = getenv("GGML_HEXAGON_OPPOLL");
+    const char * str_optimeout= getenv("GGML_HEXAGON_OPTIMEOUT");
     const char * str_opfilter = getenv("GGML_HEXAGON_OPFILTER");
     const char * str_profile  = getenv("GGML_HEXAGON_PROFILE");
     const char * str_etm      = getenv("GGML_HEXAGON_ETM");
@@ -3914,6 +3973,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
     opt_opbatch   = str_opbatch  ? strtoul(str_opbatch, NULL, 0)          : opt_opbatch;
     opt_opqueue   = str_opqueue  ? strtoul(str_opqueue, NULL, 0)          : opt_opqueue;
     opt_oppoll    = str_oppoll   ? strtoul(str_oppoll,  NULL, 0)          : opt_oppoll;
+    opt_optimeout = str_optimeout ? strtoull(str_optimeout, NULL, 0)      : opt_optimeout;
     opt_profile   = str_profile  ? atoi(str_profile)                      : 0;
     opt_etm       = str_etm      ? atoi(str_etm)                          : 0;
     opt_nhvx      = str_nhvx     ? strtoul(str_nhvx, NULL, 0)             : opt_nhvx;

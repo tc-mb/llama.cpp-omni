@@ -236,6 +236,11 @@ build: 6a8cf8914 (6733)
   Controls whether the Hexagon backend allocates host buffers. By default, all buffers except for REPACK are host buffers.
   This option is required for testing Ops that require REPACK buffers (MUL_MAT and MUL_MAT_ID).
 
+- `GGML_HEXAGON_OPTIMEOUT=60000`
+  Maximum time in milliseconds to wait for a DSP response without any progress before the session is
+  marked failed. On timeout the backend logs an error and `graph_compute` returns `GGML_STATUS_FAILED`;
+  subsequent calls on that session fail immediately. Set to `0` to wait indefinitely (the old behavior).
+
 - `GGML_HEXAGON_VERBOSE=1`
   Enables verbose logging of Ops from the backend. Example output:
 
