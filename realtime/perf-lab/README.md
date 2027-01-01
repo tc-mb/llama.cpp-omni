@@ -1,5 +1,11 @@
 # MiniCPM-o 5.5 剪枝版实时运行时
 
+[未剪枝 Q4_K_M 的 v5 启动和复测](full-v5/README.md)使用前 27 层 CPU 路由专家，关闭 Flash Attention。剪枝版默认配置不变。
+
+[本机 26 层与 v4 最新瓶颈实测](live26/README.md)包含 Nsight 内核时间、串行等待、绿屏和翻译的非语音预算对照。
+
+**实时入口默认使用 v5**。请先看[全双工预填充与解码、Nsight 和回退](next/README.md)。第四版记录[全双工工具核验、回放与回退](duplex/README.md)。[第三版](stream/README.md) 记录下一帧预编码、词表压缩和稀疏内核对照。[第二版](V2.md) 记录 CUDA Graph、CUTLASS、top-8 路由和专家传输。下文记录第一版，重现下面的启动配置请加 `PRUNED_RT_VERSION=1`。
+
 本机实测于 2026-12-31 至 2027-01-01。环境为 Windows、WSL Ubuntu、Ryzen 9 9900X、RTX 4060 Ti 16 GiB。所有运行均使用相同的 7038 专家剪枝 GGUF、修改过的分层专家加载库、32768 上下文和 10 个 CPU 线程。性能测试未开启专家路由记录，未操作真实桌面。
 
 ## 第一版部署验收

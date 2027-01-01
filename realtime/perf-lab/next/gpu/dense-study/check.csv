@@ -1,0 +1,6 @@
+weight,type,K,N,copies,bit,compared,different,base_us,gpu5_us,speedup
+output.weight,q6_K,2048,248168,1,1,1489008,0,1413.80,1413.01,1.001
+blk.0.attn_gate.weight,q4_K,2048,4096,15,4,24576,0,18.28,18.38,0.995
+blk.0.attn_qkv.weight,q6_K,2048,8192,5,2,49152,0,48.84,50.04,0.976
+blk.0.ssm_out.weight,q4_K,4096,2048,15,4,12288,0,18.32,18.34,0.999
+blk.3.attn_q.weight,q4_K,2048,8192,8,4,49152,0,34.31,34.51,0.994

@@ -1,0 +1,4 @@
+tag,calls,matched_calls,shared_ms_mean,shared_ms_median,launch_ms_mean,launch_ms_median
+decode/tokens/3,36,18,0.887084,0.950641,1.389014,1.348618
+decode/tokens/1,203,201,0.482549,0.481568,1.270353,1.206292
+decode/embd/84,29,15,2.211144,2.235331,3.051314,3.024802

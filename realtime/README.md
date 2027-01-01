@@ -1,4 +1,4 @@
-# MiniCPM-o 5.5 实时推理 · v4
+# MiniCPM-o 5.5 实时推理 · v5
 
 本目录是 [llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omni/tree/de250a94fbeb31711891e702b12963002bf676a7) 的下游实验。目标是每秒连续接收一段语音和一帧视频，返回文字或工具调用。测试机使用 Ryzen 9 9900X、RTX 4060 Ti 16 GiB、Windows 与 WSL Ubuntu。
 
@@ -12,6 +12,7 @@
 | [v2](https://github.com/TriDefender/llama.cpp-omni/tree/v2/realtime) | CUDA Graph、CUTLASS 内核、top-8 路由、跨设备传输和融合归并 | [记录](perf-lab/V2.md) |
 | [v3](https://github.com/TriDefender/llama.cpp-omni/tree/v3/realtime) | 流式预编码、词表压缩、小批次解码及整数矩阵乘试验 | [记录](perf-lab/stream/README.md) |
 | [v4](https://github.com/TriDefender/llama.cpp-omni/tree/v4/realtime) | 全双工工具校验、绿屏反应回放、长提示与实时性能分析 | [记录](perf-lab/duplex/README.md) |
+| [v5](https://github.com/TriDefender/llama.cpp-omni/tree/v5/realtime) | 支持完整 Q4_K_M、GDN 专用内核、边界输出头和专家统计 | [记录](perf-lab/next/README.md) |
 
 ## 复现范围
 
@@ -20,3 +21,5 @@
 - [网关](runtime/gateway.cjs) 依赖本地 CPM-o Desktop 的兼容安装。它读取自行提供的 `runtime/reference.wav`。历史完整模型启动器和运行时所需的 WSL 入口在 [runtime/wsl](runtime/wsl/) 中。主网关端口为 8066，推理后端为 19095。
 - 仓库不分发模型权重、音视频样本、桌面应用、个人配置、原始会话、二进制库或第三方依赖。部分历史报告引用仅本地保留的原始数据。公开结果包括测量表、校验摘要及早期去除事件内容的 metrics.jsonl。需要原始请求和媒体的重放用例需自行准备输入。Desktop 工具定义可按 [生成说明](perf-lab/fc/README.md) 在本地导出。
 - 需要额外用例时设置 `OMNI_CUA_FULL` 和 `OMNI_CUA_WORK` 指向本地评测输出与工具目录。WSL 调用 Windows Python 时可用 `WIN_PYTHON` 指定可执行文件。使用历史脚本前核对端口和活动会话。
+
+另见[完整版 v5](perf-lab/full-v5/README.md)、[历史路由统计](perf-lab/hot-v5/history/README.md)及[剪枝版切换说明](pruned-lt05/README.md)。
