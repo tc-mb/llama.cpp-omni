@@ -14,6 +14,8 @@
 #include <cstdint>
 #if defined(__unix__) || (defined(__APPLE__) && defined(__MACH__))
 #include <dirent.h>
+#else
+#include <filesystem>
 #endif
 #include <queue>
 #include <mutex>
@@ -389,7 +391,18 @@ inline std::string omni_resolve_model_file(const std::string & dir, const std::s
     }
     return best.empty() ? canonical : dir + "/" + best;
 #else
-    return canonical;
+    std::string best;
+    std::error_code ec;
+    for (const auto & entry : std::filesystem::directory_iterator(dir, ec)) {
+        const std::string name = entry.path().filename().string();
+        if (entry.path().extension() != ".gguf" || (name.find("projector") != std::string::npos) != want_projector) {
+            continue;
+        }
+        if (best.empty() || name < best) {
+            best = name;
+        }
+    }
+    return best.empty() ? canonical : dir + "/" + best;
 #endif
 }
 
