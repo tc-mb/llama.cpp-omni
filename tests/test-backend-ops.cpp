@@ -9631,7 +9631,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         for (int k : {96, 129, 1536}) {
             test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 67, 131, k, {2, 1}, {1, 2}));
         }
-        test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F16, 67, 131, 384, {2, 1}, {1, 2}));
+        // F16/BF16 src1 is widened to F32 on the CPU when src0's vec_dot_type is F32.
+        for (auto type_b : {GGML_TYPE_F16, GGML_TYPE_BF16}) {
+            test_cases.emplace_back(new test_mul_mat(type_a, type_b, 67, 131, 384, {2, 1}, {1, 2}));
+        }
     }
     for (auto type_a : {GGML_TYPE_BF16, GGML_TYPE_Q4_K, GGML_TYPE_Q6_K}) {
         test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 67, 131, 512, {2, 1}, {1, 2}));
