@@ -1,0 +1,4 @@
+name,cases,config,order,kv,output_digest,output,tool_args,cold,green_init_s,long_init_s,green_ms,short_to_tool_s,text_first_ms,text_45_step_ms,published_before_last
+base1,5,True,True,True,True,True,True,23.436,9.887,9.716,633.75,1.8322,1434.1,1153.5,552
+pull1,5,True,True,True,True,True,True,23.889,9.832,9.866,660.14,1.8712,1270.1,976.4,552
+directfull,5,True,True,True,True,True,True,24.184,9.955,9.798,683.85,1.849,1229.3,951.6,552

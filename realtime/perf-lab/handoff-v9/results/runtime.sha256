@@ -1,0 +1,4 @@
+550c6a3c1a27fe4fd49ce115f41cd11181f6adf9dba313702cec87dd31281f6e  libggml-base.so.0
+1a11b8cf1af8b9d6ead96145fed5dc2fd9efac242eb7d45575c6f685d97869ee  gpu/libggml-cuda.so.0
+f3e2ab50c7176c580a59e91605023f9d23738391a5b0b4b8ad6b656c6e284fd4  cpu/libggml-cpu.so.0
+c3d4e2e5d4a749a00776f473caff1a84f6d32fb3d5146b13fb30d1eec60549f5  mapped/libh9_mapped.so
