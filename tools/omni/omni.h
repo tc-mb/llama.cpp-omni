@@ -965,6 +965,7 @@ struct omni_context {
     std::string fc_ns_tool_wire;
     std::string fc_ns_tool_public_id;
     std::string fc_ns_utf8_pending;
+    std::string fc_spoken_utf8_pending;
     std::atomic<bool> fc_non_spoken_slot_open{false};
     std::string fc_protocol_error;
     // structured diagnostic (code/detail/state/unit/is_model) for session.closed

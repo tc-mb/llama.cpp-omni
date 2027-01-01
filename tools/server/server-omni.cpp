@@ -71,17 +71,23 @@ static T json_value(const json & body, const std::string & key, const T & defaul
     return default_value;
 }
 
+static std::string json_dump_utf8(const json & value) {
+    // Responses and SSE events can carry model-generated text; replace invalid
+    // UTF-8 instead of letting nlohmann::json::dump() throw.
+    return value.dump(-1, ' ', /*ensure_ascii*/ false, json::error_handler_t::replace);
+}
+
 static void res_ok(httplib::Response & res, const json & data) {
-    res.set_content(data.dump(), "application/json");
+    res.set_content(json_dump_utf8(data), "application/json");
 }
 
 static void res_error(httplib::Response & res, const json & err) {
     res.status = json_value(err, "code", 500);
-    res.set_content(err.dump(), "application/json");
+    res.set_content(json_dump_utf8(err), "application/json");
 }
 
 static bool server_sent_event(httplib::DataSink & sink, const json & ev) {
-    std::string str = "data: " + ev.dump() + "\n\n";
+    std::string str = "data: " + json_dump_utf8(ev) + "\n\n";
     return sink.write(str.data(), str.size());
 }
 

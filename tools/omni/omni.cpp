@@ -2431,18 +2431,37 @@ static std::string fc_utf8_stream(std::string & pending, const std::string & fra
             i++;
             continue;
         }
-        if (i + need >= input.size()) {
-            pending = input.substr(i);
-            break;
-        }
+        // Validate the bytes of the sequence that are already available and
+        // reject overlong encodings, UTF-16 surrogates and code points above
+        // U+10FFFF, so everything this returns is valid for json::dump().
+        // A malformed prefix is replaced immediately instead of being held in
+        // pending (which would delay or drop the bytes after it on flush).
         bool ok = true;
+        bool incomplete = false;
         for (int j = 1; j <= need; ++j) {
-            ok = ok && ((static_cast<unsigned char>(input[i + j]) & 0xC0) == 0x80);
+            if (i + (size_t) j >= input.size()) {
+                incomplete = true;
+                break;
+            }
+            const unsigned char b = static_cast<unsigned char>(input[i + j]);
+            if ((b & 0xC0) != 0x80) {
+                ok = false;
+                break;
+            }
+            if (j == 1 && ((c == 0xE0 && b < 0xA0) || (c == 0xED && b >= 0xA0) ||
+                           (c == 0xF0 && b < 0x90) || (c == 0xF4 && b >= 0x90))) {
+                ok = false;
+                break;
+            }
         }
         if (!ok) {
             out += replacement;
             i++;
             continue;
+        }
+        if (incomplete) {
+            pending = input.substr(i);
+            break;
         }
         out.append(input, i, need + 1);
         i += need + 1;
@@ -2479,6 +2498,7 @@ static void fc_reset_session_state(omni_context * ctx_omni) {
     ctx_omni->fc_ns_tool_wire.clear();
     ctx_omni->fc_ns_tool_public_id.clear();
     ctx_omni->fc_ns_utf8_pending.clear();
+    ctx_omni->fc_spoken_utf8_pending.clear();
     ctx_omni->fc_non_spoken_slot_open = false;
     ctx_omni->fc_protocol_error.clear();
     ctx_omni->fc_protocol_error_code.clear();
@@ -13372,6 +13392,19 @@ static bool duplex_decode_spoken_fc_o5(omni_context * ctx_omni, common_params * 
     bool pad         = false;
     bool terminated  = false;
 
+    // Spoken text can end a unit in the middle of a multi-byte UTF-8 character.
+    // Keep the pending bytes across units of the same turn; an early return
+    // (abort / error) drops them so they cannot merge with the next turn's text.
+    struct SpokenUtf8Guard {
+        omni_context * ctx;
+        bool keep = false;
+        ~SpokenUtf8Guard() {
+            if (!keep) {
+                ctx->fc_spoken_utf8_pending.clear();
+            }
+        }
+    } spoken_utf8{ctx_omni};
+
     // start this unit's generated span; clear half-done state from a failed prior unit
     o5_window_reset_gen(ctx_omni);
 
@@ -13474,6 +13507,13 @@ static bool duplex_decode_spoken_fc_o5(omni_context * ctx_omni, common_params * 
     for (int32_t t : text_ids) {
         text += common_token_to_piece(ctx_omni->ctx_llama, t, false);
     }
+    // Emit only complete code points (the server dumps events as JSON, which
+    // rejects invalid UTF-8) and flush the pending bytes when the turn ends.
+    text = fc_utf8_stream(ctx_omni->fc_spoken_utf8_pending, text);
+    if (turn_eos || is_listen || !ctx_omni->fc_unit_speaking) {
+        text += fc_utf8_stream(ctx_omni->fc_spoken_utf8_pending, "", /*flush*/ true);
+    }
+    spoken_utf8.keep = true;
 
     ctx_omni->ended_with_listen     = is_listen;
     ctx_omni->slide_last_was_listen = is_listen;
@@ -14140,6 +14180,9 @@ static bool duplex_do_decode(omni_context * ctx_omni, common_params * params,
 
     if (ctx_omni->break_event.load()) {
         ctx_omni->break_event.store(false);
+        // A barge-in aborted the previous unit mid-stream; drop any partial
+        // UTF-8 bytes it left so they cannot merge with the next turn's text.
+        ctx_omni->fc_spoken_utf8_pending.clear();
         print_with_timestamp("Duplex decode: reset break_event at start\n");
     }
 
