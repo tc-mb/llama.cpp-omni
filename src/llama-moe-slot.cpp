@@ -832,6 +832,79 @@ struct llama_moe_slot_runtime::impl {
         bool host = false;   // slot storage is CPU-addressable (direct preadv / memcpy)
     };
 
+    // Reusable per-worker staging buffer for device-only slot uploads.
+    // Uses the device backend's pinned host buffer type (e.g. CUDA_Host) when available
+    // so preadv writes directly into DMA-capable RAM, avoiding pageable staging copies;
+    // falls back transparently to a plain host vector otherwise.
+    struct stage_buf {
+        ggml_backend_buffer_t pinned = nullptr;
+        std::vector<uint8_t>  fallback;
+        uint8_t * ptr = nullptr;
+        size_t    cap = 0;
+
+        void ensure(size_t need, ggml_backend_buffer_type_t host_buft) {
+            if (cap >= need && ptr != nullptr) {
+                return;
+            }
+            release();
+            if (host_buft) {
+                // Round up to 64 KiB so slight per-layer size differences reuse one allocation.
+                const size_t alloc_bytes = (need + 65535u) & ~(size_t) 65535u;
+                pinned = ggml_backend_buft_alloc_buffer(host_buft, alloc_bytes);
+                if (pinned) {
+                    ptr = (uint8_t *) ggml_backend_buffer_get_base(pinned);
+                    cap = ggml_backend_buffer_get_size(pinned);
+                    return;
+                }
+            }
+            fallback.resize(need);
+            ptr = fallback.data();
+            cap = fallback.size();
+        }
+
+        void release() {
+            if (pinned) {
+                ggml_backend_buffer_free(pinned);
+                pinned = nullptr;
+            }
+            fallback.clear();
+            ptr = nullptr;
+            cap = 0;
+        }
+
+        ~stage_buf() {
+            release();
+        }
+    };
+
+    struct scoped_stage {
+        impl * owner;
+        std::unique_ptr<stage_buf> buf;
+
+        scoped_stage(impl * o, size_t need) : owner(o) {
+            {
+                std::lock_guard<std::mutex> lk(owner->stage_mtx);
+                if (!owner->stage_pool.empty()) {
+                    buf = std::move(owner->stage_pool.back());
+                    owner->stage_pool.pop_back();
+                }
+            }
+            if (!buf) {
+                buf = std::make_unique<stage_buf>();
+            }
+            buf->ensure(need, owner->stage_host_buft);
+        }
+
+        ~scoped_stage() {
+            if (buf) {
+                std::lock_guard<std::mutex> lk(owner->stage_mtx);
+                owner->stage_pool.push_back(std::move(buf));
+            }
+        }
+
+        uint8_t * data() const { return buf->ptr; }
+    };
+
     // 一次读取要用的「打包视图」：prefill 和 decode 各有自己的一套张量与文件布局。
     // 抽出来是为了让 read_expert_directv 能按阶段选，不用复制读取逻辑。
     struct pack_view {
@@ -2125,6 +2198,10 @@ struct llama_moe_slot_runtime::impl {
         for (const auto & item : fds) {
             les_close(item.second);
         }
+        {
+            std::lock_guard<std::mutex> lk(stage_mtx);
+            stage_pool.clear();
+        }
     }
 
     /// Actual slots per layer view (n_expert when the bank is split into sub-segments).
@@ -2169,6 +2246,13 @@ struct llama_moe_slot_runtime::impl {
             ? tensor->buffer
             : (tensor->view_src ? tensor->view_src->buffer : nullptr);
         const bool host = buf && ggml_backend_buffer_is_host_addressable(buf);
+        if (!host && buf && !stage_host_buft) {
+            if (ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(buf)) {
+                if (ggml_backend_dev_t dev = ggml_backend_buft_get_device(buft)) {
+                    stage_host_buft = ggml_backend_dev_host_buffer_type(dev);
+                }
+            }
+        }
         (out ? *out : state.bindings).push_back({ tensor, entry, host });
     }
 
@@ -2403,17 +2487,17 @@ struct llama_moe_slot_runtime::impl {
             }
         }
         const bool use_staging = mode == 1 || any_non_host;
-        // Shared per-thread staging buffer for device-only slots (and diagnostic dummy reads).
-        static thread_local std::vector<uint8_t> stage;
+        // Pool-managed pinned host staging buffer for device-only slots (and diagnostic dummy reads).
+        std::unique_ptr<scoped_stage> stage_guard;
+        uint8_t * stage_ptr = nullptr;
         if (use_staging) {
-            if (stage.size() < nbytes) {
-                stage.resize(nbytes);
-            }
+            stage_guard = std::make_unique<scoped_stage>(this, nbytes);
+            stage_ptr = stage_guard->data();
             size_t rel = 0;
             for (int i = 0; i < n; ++i) {
                 const binding & b = bindings[order[(size_t) i]];
                 const size_t bytes = b.entry->bytes_per_expert;
-                iov[i].base = stage.data() + rel;
+                iov[i].base = stage_ptr + rel;
                 iov[i].len  = bytes;
                 rel += bytes;
             }
@@ -2455,9 +2539,9 @@ struct llama_moe_slot_runtime::impl {
                 const size_t bytes = b.entry->bytes_per_expert;
                 const size_t slot_off = (size_t) slot * bytes;
                 if (b.host) {
-                    memcpy((uint8_t *) b.tensor->data + slot_off, stage.data() + rel, bytes);
+                    memcpy((uint8_t *) b.tensor->data + slot_off, stage_ptr + rel, bytes);
                 } else {
-                    ggml_backend_tensor_set(b.tensor, stage.data() + rel, slot_off, bytes);
+                    ggml_backend_tensor_set(b.tensor, stage_ptr + rel, slot_off, bytes);
                 }
                 rel += bytes;
             }
@@ -3277,6 +3361,9 @@ struct llama_moe_slot_runtime::impl {
     std::unordered_map<std::string, les_fd_t> fds;
     std::mutex fd_mutex;
     std::mutex io_mutex;
+    ggml_backend_buffer_type_t stage_host_buft = nullptr;
+    std::mutex stage_mtx;
+    std::vector<std::unique_ptr<stage_buf>> stage_pool;
     io_stats stats;
     lookahead_expert_prefetch lookahead;
     ggml_tensor * lookahead_pending = nullptr;
