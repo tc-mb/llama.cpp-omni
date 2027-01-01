@@ -45,6 +45,12 @@
 
 namespace fs = std::filesystem;
 
+// nlohmann::json::dump() throws on invalid UTF-8 by default. Events can carry
+// model-generated text, so always serialize with replacement as a backstop.
+static std::string json_dump_utf8(const json & value) {
+    return value.dump(-1, ' ', /*ensure_ascii*/ false, json::error_handler_t::replace);
+}
+
 // tools/omni/assets/default_ref_audio/default_ref_audio.wav, generated at build
 // time by scripts/xxd.cmake (default_ref_audio_wav[] / default_ref_audio_wav_len).
 namespace {
@@ -240,29 +246,37 @@ static std::string sanitize_utf8_stream(std::string & pending,
             continue;
         }
 
-        if (i + need >= input.size()) {
-            pending = input.substr(i);
-            break;
-        }
-
+        // Validate the bytes of the sequence that are already available so a
+        // malformed prefix is replaced immediately instead of being kept in
+        // pending (which would delay or drop the bytes after it on flush).
         bool ok = true;
+        bool incomplete = false;
         for (int j = 1; j <= need; ++j) {
-            ok = ok && utf8_cont(static_cast<unsigned char>(input[i + j]));
-        }
-        if (ok && c == 0xE0) {
-            ok = static_cast<unsigned char>(input[i + 1]) >= 0xA0;
-        } else if (ok && c == 0xED) {
-            ok = static_cast<unsigned char>(input[i + 1]) < 0xA0;
-        } else if (ok && c == 0xF0) {
-            ok = static_cast<unsigned char>(input[i + 1]) >= 0x90;
-        } else if (ok && c == 0xF4) {
-            ok = static_cast<unsigned char>(input[i + 1]) < 0x90;
+            if (i + (size_t) j >= input.size()) {
+                incomplete = true;
+                break;
+            }
+            const unsigned char b = static_cast<unsigned char>(input[i + j]);
+            if (!utf8_cont(b)) {
+                ok = false;
+                break;
+            }
+            if (j == 1 && ((c == 0xE0 && b < 0xA0) || (c == 0xED && b >= 0xA0) ||
+                           (c == 0xF0 && b < 0x90) || (c == 0xF4 && b >= 0x90))) {
+                ok = false;
+                break;
+            }
         }
 
         if (!ok) {
             out += replacement;
             i++;
             continue;
+        }
+
+        if (incomplete) {
+            pending = input.substr(i);
+            break;
         }
 
         out.append(input, i, need + 1);
@@ -1166,7 +1180,7 @@ static void fc_enqueue(FcOutboundQueue & out, json ev, bool best_effort = false)
     const double now = fc_server_ts();
     ev["enqueue_ts"] = now;
     ev["server_send_ts"] = now;
-    const size_t ev_bytes = ev.dump().size();
+    const size_t ev_bytes = json_dump_utf8(ev).size();
     {
         std::lock_guard<std::mutex> lk(out.mtx);
         if (out.closed || out.overflow) {
@@ -1212,7 +1226,7 @@ struct WsSendState {
         if (terminated.load() || !ws || !ws->is_open()) {
             return false;
         }
-        return ws->send(ev.dump());
+        return ws->send(json_dump_utf8(ev));
     }
 
     void send_terminal(const json & ev) {
@@ -1221,7 +1235,7 @@ struct WsSendState {
             return;
         }
         if (ws && ws->is_open()) {
-            ws->send(ev.dump());
+            ws->send(json_dump_utf8(ev));
         }
     }
 
@@ -1248,7 +1262,7 @@ struct WsSendState {
             return;
         }
         if (!terminated.exchange(true) && !session_id.empty()) {
-            ws->send(make_session_closed(session_id, reason).dump());
+            ws->send(json_dump_utf8(make_session_closed(session_id, reason)));
         }
         ws->close(status, reason);
     }
@@ -1505,7 +1519,7 @@ static std::string fc_tools_json(const ParsedSessionInit & init) {
     if (!tools.is_array() || tools.empty()) {
         return "";
     }
-    return tools.dump(-1, ' ', /*ensure_ascii*/ false);
+    return json_dump_utf8(tools);
 }
 
 // One FC output event -> zero or more API events.
@@ -2261,7 +2275,7 @@ void handle_ws_backend(httplib::ws::WebSocket & ws,
                 if (value.is_null()) {
                     return "";
                 }
-                return value.dump();
+                return json_dump_utf8(value);
             };
 
             const std::string call_id = payload_str("tool_call_id");
