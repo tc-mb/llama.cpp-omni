@@ -1,0 +1,5 @@
+mode,n,skipped,prefill_total,encoder_ms,prefill_tokens,prefill_ms,decode_ms,commit_ms,over_1s
+off,33,0,2814,43.9,84.0,193.0,65.9,315.6,3
+cache,33,0,2814,15.7,84.0,197.6,70.7,301.9,2
+skip,33,32,667,19.5,17.0,91.3,71.9,212.3,1
+guard,33,25,1139,24.6,17.0,89.3,62.5,186.7,2

@@ -1,0 +1,27 @@
+short off 0 480.45 186.9 1125.12 True True True
+short skip 3 365.6 86.7 904.55 True True False
+short cache 0 442.35 186.0 1003.18 True True True
+green skip 10 230.75 91.4 669.9 True False False
+green off 0 316.3 193.95 655.39 True True True
+green cache 0 310.65 196.1 655.52 True True True
+static off 0 308.7 196.2 757.43 True True True
+static skip 12 209.3 91.3 793.09 False False False
+static cache 0 296.8 205.8 740.21 True True True
+late skip 8 302.35 92.2 1045.16 False False False
+late off 0 346.95 193.2 1078.12 True True True
+text off 0 314.9 192.8  True True True
+text skip 7 209.0 92.5  True True False
+text cache 0 304.7 191.7  True True True
+red skip 13 179.5 86.55  True False False
+desk skip 0 343.95  810.76 True True True
+short guard 2 396.95 115.1 1047.45 True True False
+static guard 11 182.3 88.1 767.43 True True False
+green guard 6 295.7 100.9 701.34 True False False
+late guard 7 250.15 88.5 1079.66 False False False
+text guard 6 192.1 89.3  True True False
+red guard 9 250.1 85.05  True True False
+desk guard 0 335.95  733.97 True True True
+red off 0 319.2 194.2  True True True
+desk off 0 351.2  849.78 True True True
+static cache 0 295.7 199.3 733.94 True True True
+late cache 0 329.9 199.6 1035.11 True True True

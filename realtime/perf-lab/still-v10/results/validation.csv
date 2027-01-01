@@ -1,0 +1,28 @@
+test,case,mode,frames,tools_equal,spoken_equal,order_equal,kv_equal,output_equal,new,skipped,tool_count,tool_units,tool_ms
+av1,short,off,4,True,True,True,True,True,4,0,1,1,1125.12
+av1,short,skip,4,True,True,True,False,True,1,3,1,1,904.55
+av1,short,cache,4,True,True,True,True,True,1,0,1,1,1003.18
+av1,green,skip,12,True,False,True,False,False,2,10,1,7,669.9
+av1,green,off,12,True,True,True,True,True,12,0,1,7,655.39
+av1,green,cache,12,True,True,True,True,True,2,0,1,7,655.52
+av1,static,off,14,True,True,True,True,True,14,0,1,6,757.43
+av1,static,skip,14,False,True,True,False,False,1,12,1,6,793.09
+av1,static,cache,14,True,True,True,True,True,1,0,1,6,740.21
+av1,late,skip,10,False,False,True,False,False,1,8,1,4,1045.16
+av1,late,off,10,True,True,True,True,True,10,0,2,3 6,1078.12
+av1,text,off,8,True,True,True,True,True,8,0,0,,
+av1,text,skip,8,True,True,True,False,True,1,7,0,,
+av1,text,cache,8,True,True,True,True,True,1,0,0,,
+av1,red,skip,15,True,True,True,False,False,1,13,0,,
+av1,desk,skip,16,True,True,True,True,True,16,0,2,4 11,810.76
+av2,short,guard,4,True,True,True,False,True,1,2,1,1,1047.45
+av2,static,guard,14,True,True,True,False,True,1,11,1,6,767.43
+av2,green,guard,12,True,False,True,False,False,2,6,1,7,701.34
+av2,late,guard,10,False,False,True,False,False,1,7,1,4,1079.66
+av2,text,guard,8,True,True,True,False,True,1,6,0,,
+av2,red,guard,15,True,True,True,False,True,1,9,0,,
+av2,desk,guard,16,True,True,True,True,True,16,0,2,4 11,733.97
+av2,red,off,15,True,True,True,True,True,15,0,0,,
+av2,desk,off,16,True,True,True,True,True,16,0,2,4 11,849.78
+av2,static,cache,14,True,True,True,True,True,1,0,1,6,733.94
+av2,late,cache,10,True,True,True,True,True,1,0,2,3 6,1035.11

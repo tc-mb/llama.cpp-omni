@@ -1,0 +1,17 @@
+case,mode,start,end
+short,off,1,251
+short,skip,251,405
+short,cache,405,565
+green,skip,565,860
+green,off,860,1205
+green,cache,1205,1520
+static,off,1520,1909
+static,skip,1909,2235
+static,cache,2235,2585
+late,skip,2585,2843
+late,off,2843,3144
+text,off,3144,3401
+text,skip,3401,3623
+text,cache,3623,3859
+red,skip,3859,4202
+desk,skip,4202,4635
