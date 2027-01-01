@@ -15,7 +15,7 @@ License: [MIT](LICENSE) · Upstream: [llama.cpp](https://github.com/ggml-org/lla
 - **2026-02** — MiniCPM-o 4.5 open-sourced; llama.cpp-omni released for the full-duplex Omni-Flow pipeline. Early work brought it to macOS (Metal, CoreML vision), Windows, and NVIDIA Jetson Orin.
 - **2026-04 ~ 06** — Duplex engine hardening and performance rounds: standalone `llama-omni-server` (HTTP streaming + WebSocket `/backend`), TTS / Token2Wav and Metal / CUDA optimizations, Android and HarmonyOS demos.
 - **2026-10** — MiniCPM-V 4.7 released. LES 1.0 brings the 35B-A3B MoE model to phones. MiniCPM-OCR 1.0 support added.
-- **2026-12** — LES 2.0 extends lookahead scheduling to prefill. MiniCPM-o 5.5 open-sourced with full-duplex tool calling (OmniAgent-Flow), FC server protocol, CoreML / ANE acceleration, and the native LComni apps for macOS and iOS.
+- **2026-12** — LES 2.0 extends lookahead scheduling to prefill. MiniCPM-o 5.5 open-sourced with full-duplex tool calling (OmniAgent-Flow), FC server protocol, CoreML / ANE acceleration, and the native LComni apps for macOS and iOS. The official MiniCPM-o 5.5 cloud API is served by `llama-omni-server`.
 
 ---
 
@@ -113,11 +113,11 @@ audio       ──► APM (Whisper encoder + proj)  ─┤
 
 | Module | GGUF path | Role |
 | --- | --- | --- |
-| VPM | `vision/*-vision-F16.gguf` | SigLIP2 ViT + resampler, overview + detail slices. O5 uses a packed VPM graph with flash attention and optional device preprocessing. |
+| VPM | `vision/*-vision-F16.gguf` | SigLIP2 ViT + resampler, overview + detail slices. MiniCPM-o 5.5 uses a packed VPM graph with flash attention and optional device preprocessing. |
 | APM | `audio/*-audio-F16.gguf` | Streaming audio encoder, 1 s chunks, projected to LLM hidden space. |
-| LLM | `*-Q4_K_M.gguf`, `*-Q8_0.gguf`, `*-F16.gguf` | Qwen3-based backbone; O4.5 9B dense, O5 35B-A3B MoE. |
+| LLM | `*-Q4_K_M.gguf`, `*-Q8_0.gguf`, `*-F16.gguf` | Qwen3-based backbone; MiniCPM-o 4.5 is 9B dense, MiniCPM-o 5.5 is 35B-A3B MoE. |
 | TTS | `tts/*-tts-F16.gguf`, `tts/*-projector-F16.gguf` | Talker + projector semantic + condition graph, 25 Hz audio tokens. |
-| Token2Wav | `token2wav-gguf/*` | Conformer + DiT flow matching + vocoder (HiFi-GAN2 for O4.5, causal HiFT for O5). |
+| Token2Wav | `token2wav-gguf/*` | Conformer + DiT flow matching + vocoder (HiFi-GAN2 for MiniCPM-o 4.5, causal HiFT for MiniCPM-o 5.5). |
 
 </details>
 
@@ -126,7 +126,7 @@ audio       ──► APM (Whisper encoder + proj)  ─┤
 
 Audio is sliced into 1 s chunks for the APM and video frames are encoded one by one by the VPM. The LLM interleaves periodic video / audio input and text / speech output through time-division multiplexing (TDM). TTS consumes LLM hidden states and emits text and speech tokens interleaved, and Token2Wav synthesizes audio in sliding windows (28 tokens in, 25-token hop). Every second the model makes a listen / speak decision, so it can speak proactively, stop on barge-in, or stay silent.
 
-O5 also supports configurable KV window management (`capacity` / `kv_surgery`) for long-lived calls.
+MiniCPM-o 5.5 also supports configurable KV window management (`capacity` / `kv_surgery`) for long-lived calls.
 
 </details>
 
@@ -215,7 +215,7 @@ MiniCPM-o-5_5-gguf/
 │   ├── encoder.gguf
 │   ├── flow_matching.gguf
 │   ├── flow_extra.gguf
-│   ├── causal_hift.gguf               # O5 vocoder (O4.5 uses hifigan2.gguf)
+│   ├── causal_hift.gguf               # MiniCPM-o 5.5 vocoder (MiniCPM-o 4.5 uses hifigan2.gguf)
 │   └── prompt_cache.gguf
 └── vision/MiniCPM-o-5_5-vision-F16.gguf
 ```
@@ -279,7 +279,7 @@ See [`app/macos/README.md`](app/macos/README.md) and [`app/ios/README.md`](app/i
 
 ## Server API
 
-`llama-omni-server` provides streaming HTTP endpoints for MiniCPM-o and a WebSocket backend protocol for O5, turn-based and FC sessions.
+`llama-omni-server` provides streaming HTTP endpoints for MiniCPM-o and a WebSocket backend protocol for MiniCPM-o 5.5, turn-based and FC sessions.
 
 <details>
 <summary>HTTP endpoints and streaming sequence</summary>
@@ -327,6 +327,52 @@ For FC sessions, set `payload.fc_duplex: true`, `input_mode` and `system`, and s
 
 ---
 
+## Cloud API & demo deployment
+
+The official MiniCPM-o 5.5 cloud API on the OpenBMB platform ([platform.modelbest.ai](https://platform.modelbest.ai/playground/duplex) / [platform.modelbest.cn](https://platform.modelbest.cn/playground/duplex), [API guide](https://platform.modelbest.ai/console/docs/api/o5_5)) is served by `llama-omni-server`. The same server can be self-hosted with the OpenBMB `MiniCPM-o-Demo` stack to run a service equivalent to the official one:
+
+```text
+Browser / app ──► frontend + gateway + worker ──► llama-omni-server
+                  OpenBMB/MiniCPM-o-Demo o5.5      this repository
+```
+
+- **Engine** — `llama-omni-server` exposes the HTTP streaming API and the WebSocket `/backend` protocol above, including MiniCPM-o 5.5 FC sessions that follow the Semantic Realtime API v5 shape (`fc_duplex`, `system`, `input_mode`, `input.tool_result`, …).
+- **Gateway + worker** — `cpp/gateway.py` and `cpp/worker.py` from the [`o5.5` branch of OpenBMB/MiniCPM-o-Demo](https://github.com/OpenBMB/MiniCPM-o-Demo/tree/o5.5) register the engine as a `MiniCPM-o-5.5` worker and route client sessions to it.
+- **Frontend** — the same branch's web app (`app/start.sh`), or any client that speaks the `/backend` protocol.
+
+<details>
+<summary>Self-host in three steps</summary>
+
+```bash
+# 1. Build and start the engine (see Quick Start; initialize once after startup)
+./build/bin/llama-omni-server -m /path/to/MiniCPM-o-5_5-gguf/MiniCPM-o-5_5-Q4_K_M.gguf \
+  --host 127.0.0.1 --port 19095
+curl -fsS -H 'Content-Type: application/json' \
+  -d '{"media_type":2,"duplex_mode":true,"use_tts":true,"fc_mode":false,"output_dir":"/path/to/output"}' \
+  http://127.0.0.1:19095/v1/stream/omni_init
+
+# 2. Gateway + worker (OpenBMB/MiniCPM-o-Demo, o5.5 branch)
+git clone -b o5.5 https://github.com/OpenBMB/MiniCPM-o-Demo.git
+cd MiniCPM-o-Demo
+python3.12 -m venv cpp/.venv && cpp/.venv/bin/pip install -r cpp/requirements.txt
+cpp/.venv/bin/python cpp/gateway.py --host 127.0.0.1 --port 8066 \
+  --internal-host 127.0.0.1 --internal-port 8067 &
+cpp/.venv/bin/python cpp/worker.py --host 127.0.0.1 --port 22465 \
+  --backend-server-url http://127.0.0.1:19095 --gateway-url http://127.0.0.1:8067 &
+
+# 3. Frontend
+cd app && bash scripts/prepare-gallery.sh
+cd playground && npm ci && cd ..
+./start.sh local 9529 ws://127.0.0.1:8066/v1/realtime
+```
+
+`cpp/worker.py` registers with the gateway using `model_id` `MiniCPM-o-5.5` and capabilities `chat`, `streaming`, `half_duplex_audio`, `audio_duplex`, `omni_duplex`; add `omni_fc` for FC-capable hardware. The worker is single-session per engine process.
+
+The full walkthrough — weights layout, engine environment variables, FC option and troubleshooting — is in [docs/SKILL.md](docs/SKILL.md) ([中文](docs/SKILL_cn.md)).
+</details>
+
+---
+
 ## Platforms
 
 | Platform | Status | Notes |
@@ -336,7 +382,7 @@ For FC sessions, set `payload.fc_duplex: true`, `input_mode` and `system`, and s
 | iOS / iPadOS | Supported | `llama.xcframework`; CoreML vision; LComni app |
 | Android / HarmonyOS | Demos | [MiniCPM-V-Apps](https://github.com/OpenBMB/MiniCPM-V-Apps) |
 
-Acceleration switches: `--vision-backend coreml` (ANE), `--vision-backend trt` (TensorRT, build with `-DENABLE_TRT_VISION=ON`), `--vision-preprocess gpu` (CUDA preprocessing), `--t2w-coreml` (O5 DiT on CoreML), `--t2w-trt` (TensorRT vocoder, build with `-DENABLE_TRT_VOCODER=ON`).
+Acceleration switches: `--vision-backend coreml` (ANE), `--vision-backend trt` (TensorRT, build with `-DENABLE_TRT_VISION=ON`), `--vision-preprocess gpu` (CUDA preprocessing), `--t2w-coreml` (MiniCPM-o 5.5 DiT on CoreML), `--t2w-trt` (TensorRT vocoder, build with `-DENABLE_TRT_VOCODER=ON`).
 
 ---
 
@@ -345,7 +391,7 @@ Acceleration switches: `--vision-backend coreml` (ANE), `--vision-backend trt` (
 | Project | What it provides |
 | --- | --- |
 | [`app/macos`](app/macos/README.md) | LComni for macOS: MiniCPM-o 5.5 live full-duplex plus turn-based MiniCPM-V 4.7, MiniCPM5 15B-A2.5B and MiniCPM-OCR 1.0 |
-| [`app/ios`](app/ios/README.md) | LComni for iOS: full-duplex O5 and on-device vision / text models |
+| [`app/ios`](app/ios/README.md) | LComni for iOS: full-duplex MiniCPM-o 5.5 and on-device vision / text models |
 | [MiniCPM-V-Apps](https://github.com/OpenBMB/MiniCPM-V-Apps) | Android and HarmonyOS demos |
 | [MiniCPM-o-Demo](https://github.com/OpenBMB/MiniCPM-o-Demo) | Web frontend + gateway / worker stack; the `o5.5` branch drives `llama-omni-server` |
 | [MiniCPM-o](https://github.com/OpenBMB/MiniCPM-o) · [MiniCPM-V](https://github.com/OpenBMB/MiniCPM-V) | Model weights, release notes and deployment guides |
