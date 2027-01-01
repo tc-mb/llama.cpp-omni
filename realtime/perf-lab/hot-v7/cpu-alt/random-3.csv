@@ -1,0 +1,13 @@
+weight,type,tokens,mode,skipped,variant,median_us,p90_us
+blk.0.ffn_down_exps.weight,q6_K,1,0,0,0,24.927,42.266
+blk.0.ffn_down_exps.weight,q6_K,1,0,0,1,18.471,36.338
+blk.0.ffn_down_exps.weight,q6_K,1,2,3,0,22.901,28.968
+blk.0.ffn_down_exps.weight,q6_K,1,2,3,1,16.356,18.104
+blk.0.ffn_down_exps.weight,q6_K,3,0,0,0,71.642,84.870
+blk.0.ffn_down_exps.weight,q6_K,3,0,0,1,66.816,71.553
+blk.0.ffn_down_exps.weight,q6_K,3,2,9,0,50.479,55.742
+blk.0.ffn_down_exps.weight,q6_K,3,2,9,1,53.061,56.636
+blk.0.ffn_down_exps.weight,q6_K,84,0,0,0,3261.171,3521.669
+blk.0.ffn_down_exps.weight,q6_K,84,0,0,1,2619.394,2859.673
+blk.0.ffn_down_exps.weight,q6_K,84,2,269,0,2735.241,3306.698
+blk.0.ffn_down_exps.weight,q6_K,84,2,269,1,2290.822,2685.246

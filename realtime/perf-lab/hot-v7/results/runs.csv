@@ -1,0 +1,6 @@
+tag,model_location,cpu,OMNI_V7_CPU,H7_Q6,H7_PACK,H7_PROFILE,H7_SWEEP,H6_LAYOUT,H6_MIN,H6_LIMIT,frames,raw_route_csv
+base1,tmpfs,v6,,,,,,two,2,8,70,off
+diag1,tmpfs,v7/cpu,1,0,1,1,1,two,2,8,58,off
+fast1,tmpfs,v7/cpu/packed6,13,1,1,0,0,two,2,8,70,off
+raw1,tmpfs,v7/cpu/packed6,13,1,0,0,0,two,2,8,70,off
+disk1,D,v7/cpu/packed6,13,1,0,0,0,two,2,8,70,off
