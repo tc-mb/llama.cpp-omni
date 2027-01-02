@@ -34,10 +34,11 @@ int main(int argc, char ** argv) {
         fwrite(hdr, sizeof(uint32_t), 2, stdout);
         fwrite(prep->buf.data(), sizeof(float), n_pixels, stdout);
 
-        int n_tokens = vision_n_output_tokens(ctx);
+        // sliced images have entries of different sizes; only the dumped overview is encoded
+        int n_tokens = vision_n_output_tokens_for_image(ctx, prep);
         int n_embd = vision_n_mmproj_embd(ctx);
         std::vector<float> emb(n_tokens * n_embd);
-        vision_image_batch_encode(ctx, 4, &batch, emb.data());
+        if (!vision_image_encode(ctx, 4, prep, emb.data())) { fprintf(stderr, "encode failed: %s\n", argv[i]); return 1; }
 
         double s = 0; for (float v : emb) s += v;
         double s2 = 0; for (float v : emb) s2 += (double)v*v;
