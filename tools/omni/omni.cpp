@@ -14353,6 +14353,10 @@ static bool duplex_do_decode(omni_context * ctx_omni, common_params * params,
                     chunk_limit_reached = true;
                 }
             }
+            // eval_tokens_with_hidden 每个 token 都 malloc 一份 n_embd 的 hidden state，
+            // 拷进 chunk_hidden_states 之后要释放
+            free(hidden_states);
+            hidden_states = nullptr;
 
             OmniTokenType token_type = get_token_type(ctx_omni, sampled_token);
 
@@ -15592,23 +15596,11 @@ bool stream_decode(struct omni_context * ctx_omni, std::string debug_dir, int ro
                     } else {
                     }
                 }
-                
-                // if (hidden_states != nullptr) {
-                //     int n_embd = llama_n_embd(llama_get_model(ctx_omni->ctx_llama));
-                //     printf("First embedding (first 5): ");
-                //     for (int i = 0; i < 5 && i < n_embd; i++) {
-                //         printf("%.6f ", hidden_states[i]);
-                //     }
-                //     printf("\n");
-                //     printf("Last embedding (last 5): ");
-                //     for (int i = n_embd - 5; i < n_embd; i++) {
-                //         if (i >= 0) {
-                //             printf("%.6f ", hidden_states[i]);
-                //         }
-                //     }
-                //     printf("\n");
-                //     free(hidden_states);
-                // }
+
+                // eval_tokens_with_hidden 每个 token 都 malloc 一份 n_embd 的 hidden state，
+                // 拷进 chunk_hidden_states 之后要释放
+                free(hidden_states);
+                hidden_states = nullptr;
                 if (!llm_first_token_logged) {
                     llm_first_token_logged = true;
                 }
