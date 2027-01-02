@@ -2863,9 +2863,13 @@ bool projector_weights_load(projector_weights & w, const std::string & fname, bo
         }
     }
 
-#ifdef GGML_USE_CUDA
+#if defined(GGML_USE_CUDA) || defined(GGML_USE_VULKAN)
     if (use_cuda) {
+        // Vulkan reports integrated GPUs as IGPU; discrete GPUs take priority.
         w.backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, NULL);
+        if (!w.backend) {
+            w.backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU, NULL);
+        }
         if (!w.backend) {
             w.backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, NULL);
         }
@@ -2993,9 +2997,13 @@ bool projector_init(projector_model & model, const projector_weights * w, bool u
         return false;
     }
 
-#ifdef GGML_USE_CUDA
+#if defined(GGML_USE_CUDA) || defined(GGML_USE_VULKAN)
     if (use_cuda) {
+        // Vulkan reports integrated GPUs as IGPU; discrete GPUs take priority.
         model.backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, NULL);
+        if (!model.backend) {
+            model.backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU, NULL);
+        }
         if (!model.backend) {
             model.backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, NULL);
         }
