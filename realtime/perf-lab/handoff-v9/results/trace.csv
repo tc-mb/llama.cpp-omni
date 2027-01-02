@@ -1,0 +1,4 @@
+tag,graph_calls,captures,replays,groups,full,miss,save_ms,single_hit
+base1,0,0,0,25,25,0,2.473,10
+pull1,0,0,0,25,25,0,2.542,10
+directfull,0,0,0,25,25,0,2.417,10

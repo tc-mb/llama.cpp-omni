@@ -1,0 +1,6 @@
+4263699539b496496ed54fa7c4e627058096f036b69b9e8b70902ad6cc190a31  ~/minicpm55/perf-hot-v6/libhot_v6.so
+3ed13ec0f28eeab266d457fadc08877866647f4f7d9628b7a42440b0672b0968  ~/minicpm55/perf-hot-v6/libggml-base.so.0
+2deb225ee1b5a9d160f2d64fb2dd4d2e461b12cd6962dcabf4948cbbc1bac831  ~/minicpm55/perf-hot-v6/cpu/libggml-cpu.so.0
+659e077499f6903d710b6afe2fe3b4b64cc7f715b4ee7edef784398e8d0d0ac6  ~/minicpm55/perf-hot-v6/libomni.so
+ad341ab1acac74929b563e8040eb8e0605eb1f6591a03d400cb61fd9c2b6176c  ~/minicpm55/perf-hot-v6/two.tsv
+d88b438fdb2ec2504dcc0c20a41eb15706e4612182d97d915bffef69ea43d2ca  ~/minicpm55/perf-gdn5/libggml-cuda.so.0

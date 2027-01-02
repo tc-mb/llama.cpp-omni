@@ -1,0 +1,12 @@
+tag,case,mode,n,new,skip,guard,cache,refresh,p50,p95,over,tokens,last_kv,calls,tool_frames,tool_ms,same_calls,output_equal,order_equal,kv_equal,repeat_encoder_ms,repeat_prefill_tokens,repeat_prefill_ms,repeat_commit_ms
+av2,short,guard,4,1,2,1,0,0,396.95,1049.9,1,212,570,1,1,1047.45,True,True,True,False,17.0,33,115.1,335.0
+av2,static,guard,14,1,11,2,0,0,182.3,767.9,0,452,5690,1,6,767.43,True,True,True,False,29.8,17,88.1,179.6
+av2,green,guard,12,2,6,4,0,0,295.7,1120.7,1,619,5816,1,7,701.34,True,False,True,False,12.75,25.0,100.9,251.95
+av2,late,guard,10,1,7,2,0,0,250.15,1081.8,1,384,714,1,4,1079.66,False,False,True,False,16.5,17,88.5,220.7
+av2,text,guard,8,1,6,1,0,0,192.1,1389.7,1,264,347,0,,,True,True,True,False,29.6,17,89.3,186.7
+av2,red,guard,15,1,9,4,0,1,250.1,1171.6,1,651,5836,0,,,True,True,True,False,18.4,17.0,85.05,210.05
+av2,desk,guard,16,16,0,0,0,0,335.95,742.7,0,1373,5937,2,4 11,733.97,True,True,True,True,,,,
+av2,red,off,15,15,0,0,0,0,319.2,1219.2,1,1254,5944,0,,,True,True,True,True,40.15,84.0,194.2,315.95
+av2,desk,off,16,16,0,0,0,0,351.2,874.0,0,1373,5937,2,4 11,849.78,True,True,True,True,,,,
+av2,static,cache,14,1,0,0,13,0,295.7,734.6,0,1189,5822,1,6,733.94,True,True,True,True,16.2,84,199.3,295.7
+av2,late,cache,10,1,0,0,9,0,329.9,1099.6,1,869,847,2,3 6,1035.11,True,True,True,True,16.0,84,199.6,331.8

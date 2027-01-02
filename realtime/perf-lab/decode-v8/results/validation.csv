@@ -1,0 +1,5 @@
+name,cases,config,order,kv,output_digest,output,tool_args,cold,green_init_s,long_init_s,green_ms,short_to_tool_s,text_first_ms,text_45_step_ms,published_before_last
+base1,5,True,True,True,True,True,True,25.466,9.892,9.633,635.14,1.9944,1342.4,1059.7,552
+tuned1,5,True,True,True,True,True,True,23.861,9.866,9.831,618.9,1.8167,1302.0,1007.6,552
+cache1,5,True,True,True,True,True,True,23.659,9.841,9.6,606.19,1.8289,1284.7,1014.6,552
+safe1,5,True,True,True,True,True,True,23.465,9.948,9.653,662.89,1.8444,1283.4,995.5,552

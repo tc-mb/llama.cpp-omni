@@ -1,0 +1,53 @@
+warmV4 init 84.02 p50 max late 663.3499999999999 1345.5 1 digest ce045493818c tools [(1, {'name': 'click', 'arguments': {'x': 158, 'y': 850}})]
+frame client av pre sp ns steps think white done lead
+1 1345.5 121.2 179.6 304.9 720.6 29 0 0 1337.59 0.0
+ns_short init 1.365 p50 max late 654.15 1307.7 1 digest ce045493818c tools [(1, {'name': 'click', 'arguments': {'x': 158, 'y': 850}})]
+frame client av pre sp ns steps think white done lead
+1 1307.7 79.0 175.9 296.5 742.0 29 0 0 1298.82 0.0
+ns_green init 9.876 p50 max late 408.85 1385.6 1 digest b74e1678a408 tools [(7, {'name': 'card_event', 'arguments': {'action_id': 'press_button'}})]
+frame client av pre sp ns steps think white done lead
+3 1385.6 77.4 181.3 331.3 779.0 25 22 0  0.0
+7 754.9 90.0 174.9 89.2 394.6 23 0 0 754.46 0.0
+ns_text init 0.713 p50 max late 535.2 1891.0 3 digest 36c1a25ee3ed tools []
+frame client av pre sp ns steps think white done lead
+0 1694.4 90.0 156.1 107.6 1338.2 45 15 15  0.0
+1 1891.0 95.1 177.1 328.7 702.6 25 8 8  680.31
+2 1399.7 94.9 211.7 83.6 212.7 9 7 0  889.73
+ns_desk init 9.782 p50 max late 388.6 868.3 0 digest b9a7e195f6f8 tools [(4, {'name': 'card_event', 'arguments': {'action_id': 'click_button'}}), (11, {'name': 'card_event', 'arguments': {'action_id': 'click_button'}})]
+frame client av pre sp ns steps think white done lead
+4 868.3 79.8 186.2 231.5 358.5 23 0 0 867.5 0.0
+11 825.8 85.3 180.7 226.7 329.0 23 0 0 825.36 0.0
+cold init 83.968 p50 max late 664.55 1356.4 1 digest ce045493818c tools [(1, {'name': 'click', 'arguments': {'x': 158, 'y': 850}})]
+frame client av pre sp ns steps think white done lead
+1 1356.4 121.9 195.7 300.3 731.1 29 0 0 1348.49 0.0
+run_short init 1.179 p50 max late 529.8 1140.9 1 digest ce045493818c tools [(1, {'name': 'click', 'arguments': {'x': 158, 'y': 850}})]
+frame client av pre sp ns steps think white done lead
+1 1140.9 78.0 168.4 257.8 618.8 29 0 0 1131.01 0.0
+run_green init 9.735 p50 max late 397.20000000000005 1149.1 1 digest b74e1678a408 tools [(7, {'name': 'card_event', 'arguments': {'action_id': 'press_button'}})]
+frame client av pre sp ns steps think white done lead
+3 1149.1 78.5 176.2 291.7 603.1 25 22 0  0.0
+7 704.2 79.4 172.3 85.1 358.7 23 0 0 703.8 0.0
+run_text init 0.609 p50 max late 355.25 1547.2 2 digest 36c1a25ee3ed tools []
+frame client av pre sp ns steps think white done lead
+0 1475.9 76.3 146.6 69.7 1163.6 45 15 15  0.0
+1 1547.2 63.7 177.9 238.9 662.0 25 8 8  460.59
+2 999.2 69.9 169.7 79.0 199.8 9 7 0  545.33
+run_desk init 9.532 p50 max late 372.65 882.4 0 digest b9a7e195f6f8 tools [(4, {'name': 'card_event', 'arguments': {'action_id': 'click_button'}}), (11, {'name': 'card_event', 'arguments': {'action_id': 'click_button'}})]
+frame client av pre sp ns steps think white done lead
+4 882.4 79.2 176.7 205.4 392.6 23 0 0 881.79 0.0
+11 819.6 76.7 185.4 209.2 337.5 23 0 0 819.13 0.0
+cap_text init 0.596 p50 max late 365.1 574.2 0 digest 3e0278975acd tools []
+frame client av pre sp ns steps think white done lead
+0 443.3 85.0 164.3 78.2 111.6 1 0 0  0.0
+1 574.2 75.8 166.5 216.6 95.8 1 0 0  0.0
+2 445.3 74.1 164.2 174.6 13.8 1 0 0  0.0
+cap_green init 9.714 p50 max late 447.75 1217.6 1 digest 44054c6ba0ca tools [(7, {'name': 'card_event', 'arguments': {'action_id': 'press_button'}})]
+frame client av pre sp ns steps think white done lead
+3 718.7 76.0 182.5 302.7 156.1 4 3 0  0.0
+7 1217.6 79.3 162.8 82.9 874.6 37 13 0 1208.5 0.0
+repeat_short init 1.22 p50 max late 546.6500000000001 1163.8 1 digest ce045493818c tools [(1, {'name': 'click', 'arguments': {'x': 158, 'y': 850}})]
+frame client av pre sp ns steps think white done lead
+1 1163.8 79.3 170.7 273.5 634.9 29 0 0 1154.87 0.0
+limit test text same external text True same tools incl. unit True same KV False output digest equal False
+limit test green same external text True same tools incl. unit True same KV False output digest equal False
+verified

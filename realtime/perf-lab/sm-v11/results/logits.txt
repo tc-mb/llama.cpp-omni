@@ -1,0 +1,20 @@
+44 steps x 248168 logits: PASS sha256=5c98f02bbd25a8d0895ad1141102ddd60c577c5cc7a45db4a2616785231721a9
+pair launches=103
+[gdn11] graph layer=0 tokens=1 seqs=1 max=1 snapshots=0 slots=1 n_rs=1 head=0 rs_z=0 rows=1 width=524288 fused=1 eligible=0 view=0
+[gdn11] graph layer=0 tokens=16 seqs=1 max=1 snapshots=0 slots=1 n_rs=1 head=0 rs_z=0 rows=1 width=524288 fused=1 eligible=0 view=0
+[gdn11] graph layer=0 tokens=128 seqs=1 max=1 snapshots=0 slots=1 n_rs=1 head=0 rs_z=0 rows=1 width=524288 fused=1 eligible=0 view=0
+[gdn11] graph layer=0 tokens=1 seqs=1 max=1 snapshots=0 slots=1 n_rs=1 head=0 rs_z=0 rows=1 width=524288 fused=1 eligible=0 view=0
+[gdn11] graph layer=0 tokens=128 seqs=1 max=1 snapshots=0 slots=1 n_rs=1 head=0 rs_z=0 rows=1 width=524288 fused=1 eligible=0 view=0
+[gdn11] graph layer=0 tokens=84 seqs=1 max=1 snapshots=0 slots=1 n_rs=1 head=0 rs_z=0 rows=1 width=524288 fused=1 eligible=0 view=0
+[gdn11] graph layer=0 tokens=1 seqs=1 max=1 snapshots=0 slots=1 n_rs=1 head=0 rs_z=-1 rows=1 width=524288 fused=1 eligible=1 view=1
+[hot6] frame=1 pf=5709/18144 tail=0/2160 issued=27/27 tailops=0/270 host_us=6160.3 wait_us=1444.7 close_us=1271.6 H2D=13.500 published=0
+[gdn11] graph layer=0 tokens=84 seqs=1 max=1 snapshots=0 slots=1 n_rs=1 head=0 rs_z=-1 rows=1 width=524288 fused=1 eligible=0 view=0
+[gdn11] graph layer=0 tokens=1 seqs=1 max=1 snapshots=0 slots=1 n_rs=1 head=0 rs_z=-1 rows=1 width=524288 fused=1 eligible=1 view=1
+[hot6] frame=2 pf=4720/18144 tail=0/2160 issued=27/27 tailops=0/270 host_us=3796.2 wait_us=936.8 close_us=1228.0 H2D=14.273 published=8
+[gdn11] graph layer=0 tokens=84 seqs=1 max=1 snapshots=0 slots=1 n_rs=1 head=0 rs_z=0 rows=1 width=524288 fused=1 eligible=0 view=0
+[gdn11] graph layer=0 tokens=1 seqs=1 max=1 snapshots=0 slots=1 n_rs=1 head=0 rs_z=-1 rows=1 width=524288 fused=1 eligible=1 view=1
+[hot6] frame=3 pf=5863/18144 tail=0/2160 issued=27/27 tailops=0/270 host_us=4217.9 wait_us=822.0 close_us=1103.2 H2D=13.758 published=16
+[gdn11] graph layer=0 tokens=84 seqs=1 max=1 snapshots=0 slots=1 n_rs=1 head=0 rs_z=-1 rows=1 width=524288 fused=1 eligible=0 view=0
+[gdn11] graph layer=0 tokens=1 seqs=1 max=1 snapshots=0 slots=1 n_rs=1 head=0 rs_z=-1 rows=1 width=524288 fused=1 eligible=1 view=1
+[hot6] frame=4 pf=7304/18144 tail=0/2160 issued=27/27 tailops=0/270 host_us=4296.7 wait_us=677.6 close_us=1168.5 H2D=14.273 published=24
+176 steps x 248168 logits, all ABBA runs: PASS sha256=fedb54b50f2d75d530b5de720a721438e0fe3585de012dd4cd4bdb8a71666361

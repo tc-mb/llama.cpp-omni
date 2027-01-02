@@ -1,0 +1,133 @@
+DB ~/minicpm55/perf-nsys/v2nsight.sqlite
+Deployment library ~/minicpm55/perf-cutlass/libggml-cuda.so.0 e61636c7ae084b672155f20cbe1f261378761420c41b1ce32c60b90b625473a4
+perf-kernels/mmq.cu.o verified 2 active templates 9930d5b028f2679ec92fb4642a4f3b9d362a1a873f85d6e4cb9477049a8fe8f0
+perf-cutlass/cpm.cu.o verified 4 active templates db2250a144b1ce22a9a393ea97e51b0dd452059cdb46fbca06bfd1ba2bb22899
+
+decode/embd/81 n=6, avg total kernel sum=93.484ms, graph nodes=2388/14016
+median wall through first same-thread post-decode sync=250.273ms n=6; avg CPU subgraphs=131.178ms
+kernel                                  n/call       ms    GPU%    deployment SASS
+minicpm_mmq.Q4_K.W16.gate/up             42.00   21.266   22.75   IMMA.16832.S8.S8
+mul_mat_q                               310.00   18.686   19.99   IMMA.16816.S8.S8; IMMA.16832.S8.S8
+gated_delta_net_cuda                     30.00   15.802   16.90   no IMMA/HMMA/DP4A
+minicpm_mmq.Q6_K.W16.down                11.00    7.962    8.52   IMMA.16816.S8.S8
+minicpm_mmq.Q4_K.W16.down                10.00    5.096    5.45   IMMA.16832.S8.S8
+rms_norm                                191.00    4.000    4.28   not inspected
+mul_mat_q_stream_k_fixup                240.00    3.373    3.61   not inspected
+mul_mat_vec_q.vocab248168                 1.00    2.966    3.17   IDP.4A.S8.S8
+quantize_mmq_q8_1                       373.00    2.422    2.59   not inspected
+k_bin_bcast                             262.00    1.884    2.02   not inspected
+concat_f32_non_cont                      30.00    1.589    1.70   not inspected
+k_get_rows_float                        101.00    1.510    1.62   not inspected
+flash_attn_ext_f16                       10.00    0.948    1.01   HMMA.16816.F16,HMMA.16816.F32
+k_argsort_f32_i32                        40.00    0.907    0.97   not inspected
+unary_gated_op_kernel                   101.00    0.839    0.90   not inspected
+ssm_conv_long_token_f32                  30.00    0.825    0.88   not inspected
+Kernel2                                  40.00    0.717    0.77   not inspected
+mm_ids_helper                            63.00    0.480    0.51   not inspected
+cpy_scalar                               40.00    0.446    0.48   not inspected
+scale_f32                                60.00    0.399    0.43   not inspected
+kernel                                   40.00    0.212    0.23   not inspected
+unary_op_kernel                         100.00    0.202    0.22   not inspected
+flash_attn_stream_k_fixup_uniform        10.00    0.179    0.19   not inspected
+soft_max_f32                             40.00    0.177    0.19   not inspected
+rope_multi                               20.00    0.175    0.19   not inspected
+splitKreduce_kernel                      40.00    0.168    0.18   not inspected
+reduce_rows_f32                          40.00    0.096    0.10   not inspected
+op_clamp_kernel                          40.00    0.086    0.09   not inspected
+k_set_rows                               20.00    0.068    0.07   not inspected
+quantize_q8_1                             1.00    0.003    0.00   not inspected
+
+decode/tokens/1 n=126, avg total kernel sum=18.764ms, graph nodes=197820/197820
+median wall through first same-thread post-decode sync=33.234ms n=114; avg CPU subgraphs=7.160ms
+kernel                                  n/call       ms    GPU%    deployment SASS
+mul_mat_vec_q                           270.00    7.457   39.74   IDP.4A.S8.S8
+mul_mat_vec_q.vocab248168                 1.00    3.070   16.36   IDP.4A.S8.S8
+cpm_top8.Q4_K.gate+up                    21.00    1.469    7.83   IDP.4A.S8.S8
+k_get_rows_float                         61.00    1.080    5.76   not inspected
+rms_norm                                191.00    0.828    4.41   not inspected
+quantize_q8_1                           313.00    0.758    4.04   not inspected
+mul_mat_vec_f                            80.00    0.681    3.63   not inspected
+cpm_top8.Q6_K.down                       11.00    0.636    3.39   IDP.4A.S8.S8
+k_bin_bcast                             182.00    0.503    2.68   not inspected
+cpm_top8.Q4_K.down                       10.00    0.400    2.13   IDP.4A.S8.S8
+gated_delta_net_cuda                     30.00    0.368    1.96   no IMMA/HMMA/DP4A
+flash_attn_ext_vec                       10.00    0.272    1.45   no IMMA/HMMA/DP4A
+minicpm_topk8                            40.00    0.247    1.32   no IMMA/HMMA/DP4A
+cpy_scalar                               40.00    0.183    0.97   not inspected
+unary_gated_op_kernel                    70.00    0.164    0.87   not inspected
+concat_f32_cont                          30.00    0.134    0.71   not inspected
+unary_op_kernel                          70.00    0.132    0.70   not inspected
+scale_f32                                60.00    0.129    0.69   not inspected
+ssm_conv_f32                             30.00    0.102    0.54   not inspected
+rope_multi                               20.00    0.056    0.30   not inspected
+k_set_rows                               20.00    0.052    0.28   not inspected
+flash_attn_combine_results               10.00    0.043    0.23   not inspected
+
+decode/tokens/3 n=9, avg total kernel sum=25.462ms, graph nodes=7572/16650
+median wall through first same-thread post-decode sync=62.337ms n=6; avg CPU subgraphs=13.849ms
+kernel                                  n/call       ms    GPU%    deployment SASS
+mul_mat_vec_q                           310.00    8.852   34.77   IDP.4A.S8.S8
+mul_mat_vec_q.vocab248168                 1.00    3.003   11.79   IDP.4A.S8.S8
+cpm_top8.Q4_K.gate+up                    21.00    2.930   11.51   IDP.4A.S8.S8
+mul_mat_vec_q_moe.Q6_K                   11.00    1.327    5.21   IDP.4A.S8.S8
+concat_f32_non_cont                      30.00    1.226    4.82   not inspected
+k_get_rows_float                         85.00    1.132    4.44   not inspected
+quantize_q8_1                           353.00    0.889    3.49   not inspected
+rms_norm                                191.00    0.837    3.29   not inspected
+mul_mat_vec_f                            80.00    0.819    3.21   not inspected
+mul_mat_vec_q_moe.Q4_K                   10.00    0.813    3.19   IDP.4A.S8.S8
+k_bin_bcast                             246.00    0.767    3.01   not inspected
+gated_delta_net_cuda                     30.00    0.732    2.88   no IMMA/HMMA/DP4A
+k_argsort_f32_i32                        24.00    0.569    2.23   not inspected
+flash_attn_ext_f16                       10.00    0.262    1.03   HMMA.16816.F16,HMMA.16816.F32
+unary_op_kernel                         100.00    0.200    0.79   not inspected
+unary_gated_op_kernel                    80.00    0.194    0.76   not inspected
+cpy_scalar                               40.00    0.184    0.72   not inspected
+scale_f32                                60.00    0.134    0.53   not inspected
+ssm_conv_f32                             30.00    0.117    0.46   not inspected
+minicpm_topk8                            16.00    0.097    0.38   no IMMA/HMMA/DP4A
+soft_max_f32                             24.00    0.091    0.36   not inspected
+reduce_rows_f32                          24.00    0.063    0.25   not inspected
+flash_attn_stream_k_fixup_uniform        10.00    0.061    0.24   not inspected
+rope_multi                               20.00    0.059    0.23   not inspected
+op_clamp_kernel                          24.00    0.052    0.20   not inspected
+k_set_rows                               20.00    0.051    0.20   not inspected
+
+Single-token mul_mat_vec_q dispatches by gridX / template
+gridX=248168  n= 1.0  mean_ms=3.070  _Z13mul_mat_vec_qIL9ggml_type14ELi1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj
+gridX=  8192  n=26.0  mean_ms=2.019  _Z13mul_mat_vec_qIL9ggml_type12ELi1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj
+gridX=  8192  n=14.0  mean_ms=1.530  _Z13mul_mat_vec_qIL9ggml_type14ELi1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj
+gridX=  4096  n=30.0  mean_ms=1.114  _Z13mul_mat_vec_qIL9ggml_type12ELi1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj
+gridX=  2048  n=30.0  mean_ms=1.058  _Z13mul_mat_vec_qIL9ggml_type12ELi1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj
+gridX=   512  n=40.0  mean_ms=0.542  _Z13mul_mat_vec_qIL9ggml_type12ELi1ELb1ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj
+gridX=  2048  n=10.0  mean_ms=0.428  _Z13mul_mat_vec_qIL9ggml_type12ELi1ELb1ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj
+gridX=   512  n=20.0  mean_ms=0.218  _Z13mul_mat_vec_qIL9ggml_type14ELi1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj
+gridX=   512  n=20.0  mean_ms=0.191  _Z13mul_mat_vec_qIL9ggml_type12ELi1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj
+gridX=    32  n=60.0  mean_ms=0.188  _Z13mul_mat_vec_qIL9ggml_type12ELi1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj
+gridX=   512  n=14.0  mean_ms=0.108  _Z13mul_mat_vec_qIL9ggml_type12ELi1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj
+gridX=   512  n= 6.0  mean_ms=0.062  _Z13mul_mat_vec_qIL9ggml_type14ELi1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj
+
+SM89 static opcodes per compiled kernel, not dynamic instruction counts
+_Z11minicpm_mmqIL9ggml_type12ELi16EEv8mmq_args {'IMMA.16832.S8.S8': 16}
+_Z11minicpm_mmqIL9ggml_type14ELi16EEv8mmq_args {'IMMA.16816.S8.S8': 32}
+_Z13minicpm_topk8PKfPiPfibfff {}
+_Z13mul_mat_vec_qIL9ggml_type12ELi1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj {'IDP.4A.S8.S8': 8}
+_Z13mul_mat_vec_qIL9ggml_type12ELi1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj {'IDP.4A.S8.S8': 20}
+_Z13mul_mat_vec_qIL9ggml_type12ELi1ELb1ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj {'IDP.4A.S8.S8': 12}
+_Z13mul_mat_vec_qIL9ggml_type12ELi3ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj {'IDP.4A.S8.S8': 36}
+_Z13mul_mat_vec_qIL9ggml_type14ELi1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj {'IDP.4A.S8.S8': 2}
+_Z13mul_mat_vec_qIL9ggml_type14ELi1ELb0ELb1EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj {'IDP.4A.S8.S8': 8}
+_Z13mul_mat_vec_qIL9ggml_type14ELi3ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj {'IDP.4A.S8.S8': 12}
+_Z17mul_mat_vec_q_moeIL9ggml_type12ELi2EEvPKvS2_PKiPfj5uint3jjjjjjjjj {'IDP.4A.S8.S8': 12}
+_Z17mul_mat_vec_q_moeIL9ggml_type14ELi2EEvPKvS2_PKiPfj5uint3jjjjjjjjj {'IDP.4A.S8.S8': 4}
+_Z18flash_attn_ext_f16ILi256ELi256ELi4ELi8ELb0ELb0EEvPKcS1_S1_S1_S1_PKiPfP6float2ffffjfi5uint3iiiiiiiiiiiliiliiiiil {'HMMA.16816.F32': 192, 'HMMA.16816.F16': 192}
+_Z18flash_attn_ext_f16ILi256ELi256ELi8ELi8ELb0ELb0EEvPKcS1_S1_S1_S1_PKiPfP6float2ffffjfi5uint3iiiiiiiiiiiliiliiiiil {'HMMA.16816.F32': 384, 'HMMA.16816.F16': 384}
+_Z18flash_attn_ext_vecILi256ELi1EL9ggml_type1ELS0_1ELb0EEvPKcS2_S2_S2_S2_PKiPfP6float2ffffjfi5uint3iiiiiiiiiiiliiliiiiil {}
+_Z20gated_delta_net_cudaILi128ELb0ELb0EEvPKfS1_S1_S1_S1_S1_Pfllllllllllll5uint3S3_fi {}
+_Z8cpm_top8ILb0ELb1ELb0ELb1EEvPKvS1_PK10block_q8_1PKiiPf {'IDP.4A.S8.S8': 4}
+_Z8cpm_top8ILb1ELb0ELb1ELb0EEvPKvS1_PK10block_q8_1PKiiPf {'IDP.4A.S8.S8': 48}
+_Z8cpm_top8ILb1ELb0ELb1ELb1EEvPKvS1_PK10block_q8_1PKiiPf {'IDP.4A.S8.S8': 48}
+_Z8cpm_top8ILb1ELb1ELb0ELb1EEvPKvS1_PK10block_q8_1PKiiPf {'IDP.4A.S8.S8': 8}
+_Z9mul_mat_qIL9ggml_type12ELi96ELb0EEvPKcPKiS4_S4_PfS5_5uint3iiiiiS6_S6_iiiS6_S6_iiiS6_ {'IMMA.16832.S8.S8': 192}
+_Z9mul_mat_qIL9ggml_type12ELi96ELb1EEvPKcPKiS4_S4_PfS5_5uint3iiiiiS6_S6_iiiS6_S6_iiiS6_ {'IMMA.16832.S8.S8': 192}
+_Z9mul_mat_qIL9ggml_type14ELi96ELb0EEvPKcPKiS4_S4_PfS5_5uint3iiiiiS6_S6_iiiS6_S6_iiiS6_ {'IMMA.16816.S8.S8': 384}

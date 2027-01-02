@@ -1,0 +1,7 @@
+d88b438fdb2ec2504dcc0c20a41eb15706e4612182d97d915bffef69ea43d2ca  perf-gdn5/libggml-cuda.so.0
+49c7f4d85b48457078a5ce55a7b94ef616c6071c097339c8a7f6f46ce333e68e  perf-head5/libomni.so
+d819eb614910e81a3d37347b2c1b5bf8ce3889471bf6974028a363fe3738c307  perf-pipeline/llama-omni-server
+f9490a9382c9f08e6f0da06b6e2b83d0b40d852d1c1c219e949889db5ced8ddd  build/bin/libllama.so.0
+3a5166e95742dc9e5f8b5e99f654f124bb06e545102cd756dddc1641fc495c37  perf-glue/fusion/libggml-base.so.0
+1fd5d1770609ad1b387289131fe28f7585c0b8d63e294c209094489e1f14c9d2  perf-pool/libggml-cpu.so.0
+20988ab7be8e2236c7d6fd3eed3647bb2ff240d09a8c02a3c0e94f63d194389b  /dev/shm/minicpm-fa6/MiniCPM-o-5_5-Q4_K_M.gguf

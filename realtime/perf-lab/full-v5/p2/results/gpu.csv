@@ -1,0 +1,2 @@
+name, driver_version, clocks.max.memory [MHz], power.default_limit [W], power.limit [W]
+NVIDIA GeForce RTX 4060 Ti, 617.14, 9001 MHz, 165.00 W, 216.00 W

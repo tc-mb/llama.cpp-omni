@@ -1,0 +1,5 @@
+runs,layer,old_median_us,new_median_us,old_p95_us,new_p95_us,median_reduction_pct
+uncached,0,350.698,341.54,517.871,478.787,2.61
+uncached,5,300.524,289.623,413.154,432.881,3.63
+paired,0,276.398,267.352,421.224,394.048,3.27
+paired,5,248.827,236.684,410.961,345.689,4.88

@@ -1,0 +1,49 @@
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -1465,6 +1465,8 @@
+     int32_t i2;
+ };
+ 
++#include "minicpm-vnni.h"
++
+ static void ggml_compute_forward_mul_mat_id_one_chunk(
+     struct ggml_tensor * dst,
+     const struct ggml_tensor * src0,
+@@ -1663,6 +1665,13 @@
+ 
+     ggml_barrier(params->threadpool);
+ 
++#if defined(__AVX512VNNI__) && defined(__AVX512BW__) && defined(__F16C__)
++    const char * mode = getenv("GGML_CPU_MINICPM_VNNI");
++    const bool use_vnni = mode && strcmp(mode, "1") == 0 &&
++        type == GGML_TYPE_Q4_K && src1->type == GGML_TYPE_F32 && vec_dot_type == GGML_TYPE_Q8_K &&
++        ids->ne[0] == 8 && ne02 >= 128 && ne02 <= 256 &&
++        ((ne00 == 2048 && ne01 == 512) || (ne00 == 512 && ne01 == 2048));
++#endif
+     for (int cur_a = 0; cur_a < n_as; ++cur_a) {
+         const int64_t cne1 = matrix_row_counts[cur_a];
+ 
+@@ -1710,11 +1719,18 @@
+             const int64_t ir1_start = dr1 * ith1;
+             const int64_t ir1_end = MIN(ir1_start + dr1, nr1);
+ 
+-            ggml_compute_forward_mul_mat_id_one_chunk(
+-                dst, src0, src1, ids, cur_a,
+-                ir0_start, ir0_end, ir1_start, ir1_end,
+-                src0_cur, matrix_rows, row_size, src1_cont, wdata
+-            );
++#if defined(__AVX512VNNI__) && defined(__AVX512BW__) && defined(__F16C__)
++            if (use_vnni) {
++                minicpm_q4k_chunk(dst, ids, cur_a, ir0_start, ir0_end, ir1_start, ir1_end, src0_cur,
++                                 matrix_rows, row_size, wdata, ne11, nb01, ne00 / QK_K);
++            } else
++#endif
++            {
++                ggml_compute_forward_mul_mat_id_one_chunk(
++                    dst, src0, src1, ids, cur_a, ir0_start, ir0_end, ir1_start, ir1_end,
++                    src0_cur, matrix_rows, row_size, src1_cont, wdata
++                );
++            }
+ 
+             if (nth >= nchunk0 * nchunk1) {
+                 break;

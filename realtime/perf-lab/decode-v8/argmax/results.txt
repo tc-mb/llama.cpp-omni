@@ -1,0 +1,3 @@
+rows=256 mismatches=0 guard_tests=4 changed_inputs=0
+ordinary=1 reps=51 old_us=126.897 new_us=8.266
+ordinary=0 reps=51 old_us=477.073 new_us=0.511

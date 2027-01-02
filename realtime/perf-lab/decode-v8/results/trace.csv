@@ -1,0 +1,5 @@
+tag,graph_calls,captures,replays,groups,full,miss,save_ms,single_hit
+base1,14600,1321,10122,24,24,0,1.985,0
+tuned1,14000,1322,9442,25,25,0,2.252,9
+cache1,14000,1108,10623,25,25,0,2.44,9
+safe1,14200,1317,9646,25,25,0,2.37,10

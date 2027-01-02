@@ -1,0 +1,24 @@
+scoped3 input-to-done s 10.0839 backend ms [2340.21, 8317.83, 2449.47, 1699.51] client commits ms [2339.9, 9635.6, 11069.1, 11766.4]
+scoped input-to-done s 10.2616 backend ms [2415.79, 8398.78, 2420.88, 1583.49] client commits ms [2410.6, 9826.3, 11262.3, 11850.5]
+clean1 input-to-done s 9.9978 backend ms [2349.5, 8167.31, 2413.28, 1607.67] client commits ms [2344.2, 9558.1, 10964.5, 11577.2]
+CPU/GPU graph compute calls and CUDA calls are HOST ranges, potentially nested. Byte counts are API requests.
+frame 0 encoder/prefill/spoken/nonspoken ms 36.33 394.92 605.84 1300.89 CPU ms/pct wall 1707.71 72.97
+  count 10 avg_ms/median_ms 184.461 179.584 CPU graph mean ms /pct 168.038 91.1 CUDA backend graph host ms 11.623 cudaMemcpyAsync host ms 1.369 cudaStreamSynchronize host ms 2.601 H2D MiB 0.218 D2H MiB 1.134
+frame 1 encoder/prefill/spoken/nonspoken ms 35.98 488.42 1938.9 5852.22 CPU ms/pct wall 6812.18 81.9
+  count 41 avg_ms/median_ms 184.771 181.119 CPU graph mean ms /pct 165.534 89.59 CUDA backend graph host ms 14.538 cudaMemcpyAsync host ms 1.623 cudaStreamSynchronize host ms 2.692 H2D MiB 0.218 D2H MiB 1.134
+frame 2 encoder/prefill/spoken/nonspoken ms 38.04 498.19 1353.74 557.49 CPU ms/pct wall 1701.82 69.48
+  count 10 avg_ms/median_ms 189.489 182.266 CPU graph mean ms /pct 167.633 88.47 CUDA backend graph host ms 14.259 cudaMemcpyAsync host ms 1.513 cudaStreamSynchronize host ms 5.292 H2D MiB 0.218 D2H MiB 1.134
+frame 3 encoder/prefill/spoken/nonspoken ms 34.49 500.94 617.11 545.28 CPU ms/pct wall 1027.94 60.48
+  count 6 avg_ms/median_ms 187.046 182.18 CPU graph mean ms /pct 166.962 89.26 CUDA backend graph host ms 15.535 cudaMemcpyAsync host ms 1.614 cudaStreamSynchronize host ms 2.159 H2D MiB 0.219 D2H MiB 1.134
+All single token
+  count 67 avg_ms/median_ms 185.632 179.891 CPU graph mean ms /pct 166.349 89.61 CUDA backend graph host ms 14.151 cudaMemcpyAsync host ms 1.568 cudaStreamSynchronize host ms 3.018 H2D MiB 0.218 D2H MiB 1.134
+All prefill
+  count 4 avg_ms/median_ms 470.274 492.954 CPU graph mean ms /pct 26.067 5.54 CUDA backend graph host ms 45.293 cudaMemcpyAsync host ms 326.483 cudaStreamSynchronize host ms 59.706 H2D MiB 3101.613 D2H MiB 59.881
+Frame totals (ms) {'backend_ms': 14807.02, 'encoder_span_ms': 144.835, 'prefill_ms': 1882.475, 'spoken_ms': 4515.583, 'other_ms': 8255.875, 'decode_ms': 12771.458, 'single_fwd_ms': 12437.372, 'single_cpu_ms': 11145.38, 'llm_cpu_ms': 11249.648, 'llm_copy_ms': 1410.975, 'llm_stream_ms': 758.536, 'llm_gpu_ms': 1129.268}
+Independent scoped.json, /proc window including idle and init; not trace263.
+Window seconds 27.9 threads min/max 48 70
+  n 70 voluntary/involuntary 713363 44 run/ready-wait ms 26838.784 93.606 user/system ms 11360 15270
+10 most voluntarily descheduled threads:
+  n 10 voluntary/involuntary 668442 40 run/ready-wait ms 23666.869 85.694 user/system ms 9470 14110
+Per-thread voluntary count (top 10) [68708, 68437, 68341, 68306, 68101, 67850, 67830, 67387, 67217, 56265]
+Observed totals omit work between thread exit and last observed sample.

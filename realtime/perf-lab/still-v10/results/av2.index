@@ -1,0 +1,12 @@
+case,mode,start,end
+short,guard,1,238
+static,guard,238,566
+green,guard,566,869
+late,guard,869,1129
+text,guard,1129,1353
+red,guard,1353,1704
+desk,guard,1704,2137
+red,off,2137,2548
+desk,off,2548,2981
+static,cache,2981,3331
+late,cache,3331,3605

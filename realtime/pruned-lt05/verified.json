@@ -1,0 +1,12 @@
+{
+  "name": "MiniCPM-o-5_5-Q4_K_M-pruned-lt05-7038.gguf",
+  "bytes": 15060928416,
+  "removed_bytes": 6105395360,
+  "sha256": "39da7dddef765bf4af929a220ce96f4685f81f980653bfb4c578b50fd618e3f6",
+  "changed": 160,
+  "exact_copies": 573,
+  "experts": 7038,
+  "top_k": 8,
+  "minimum": 133,
+  "maximum": 237
+}

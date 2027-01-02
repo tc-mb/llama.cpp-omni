@@ -1,0 +1,3 @@
+kernel (ms) prefill union 4349.79637 decode union 4719.768147 device overlap 0.0
+all (ms) prefill union 4438.280826 decode union 4829.637862 device overlap 0.0
+all selected calls 290 cpu graph ms 6152.362422 cpu graph overlap with selected GPU ms 4.933979

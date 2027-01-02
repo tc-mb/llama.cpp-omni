@@ -1,0 +1,211 @@
+{
+  "on1_short": {
+    "frames": 4,
+    "p50_ms": 679.95,
+    "p95_ms": 1305.3,
+    "max_ms": 1305.3,
+    "over_1s": 1,
+    "init_s": 16.411,
+    "tool_unit_ms": [
+      [
+        1,
+        1300.73
+      ]
+    ],
+    "first_kv": 443,
+    "last_kv": 594
+  },
+  "on1_text": {
+    "frames": 8,
+    "p50_ms": 377.05,
+    "p95_ms": 1547.4,
+    "max_ms": 1547.4,
+    "over_1s": 2,
+    "init_s": 0.63,
+    "tool_unit_ms": [],
+    "first_kv": 177,
+    "last_kv": 419
+  },
+  "off1_short": {
+    "frames": 4,
+    "p50_ms": 637.4,
+    "p95_ms": 1258.9,
+    "max_ms": 1258.9,
+    "over_1s": 1,
+    "init_s": 15.622,
+    "tool_unit_ms": [
+      [
+        1,
+        1255.92
+      ]
+    ],
+    "first_kv": 443,
+    "last_kv": 594
+  },
+  "off1_text": {
+    "frames": 8,
+    "p50_ms": 410.2,
+    "p95_ms": 1415.9,
+    "max_ms": 1415.9,
+    "over_1s": 2,
+    "init_s": 0.656,
+    "tool_unit_ms": [],
+    "first_kv": 177,
+    "last_kv": 419
+  },
+  "off1_green": {
+    "frames": 12,
+    "p50_ms": 403.4,
+    "p95_ms": 1214.7,
+    "max_ms": 1214.7,
+    "over_1s": 1,
+    "init_s": 11.68,
+    "tool_unit_ms": [
+      [
+        7,
+        732.25
+      ]
+    ],
+    "first_kv": 5449,
+    "last_kv": 5888
+  },
+  "off1_desk": {
+    "frames": 16,
+    "p50_ms": 406.7,
+    "p95_ms": 878.6,
+    "max_ms": 878.6,
+    "over_1s": 0,
+    "init_s": 10.985,
+    "tool_unit_ms": [
+      [
+        4,
+        805.62
+      ],
+      [
+        11,
+        878.03
+      ]
+    ],
+    "first_kv": 5355,
+    "last_kv": 5937
+  },
+  "off1_green2": {
+    "frames": 12,
+    "p50_ms": 395.9,
+    "p95_ms": 1199.8,
+    "max_ms": 1199.8,
+    "over_1s": 1,
+    "init_s": 11.231,
+    "tool_unit_ms": [
+      [
+        7,
+        704.2
+      ]
+    ],
+    "first_kv": 5449,
+    "last_kv": 5888
+  },
+  "off1_long": {
+    "frames": 30,
+    "p50_ms": 409.2,
+    "p95_ms": 883.0,
+    "max_ms": 913.1,
+    "over_1s": 0,
+    "init_s": 11.049,
+    "tool_unit_ms": [
+      [
+        4,
+        866.47
+      ],
+      [
+        11,
+        882.18
+      ],
+      [
+        18,
+        912.48
+      ],
+      [
+        25,
+        874.6
+      ]
+    ],
+    "first_kv": 5355,
+    "last_kv": 6487
+  },
+  "off1_all": {
+    "frames": 82,
+    "p50_ms": 407.5,
+    "p95_ms": 1056.8,
+    "max_ms": 1415.9,
+    "over_1s": 5
+  },
+  "off1_desktop": {
+    "frames": 46,
+    "p50_ms": 407.95,
+    "p95_ms": 878.6,
+    "max_ms": 913.1,
+    "over_1s": 0,
+    "tool_p50_ms": 876.315
+  },
+  "on1_gpu": {
+    "samples": 255,
+    "pstate": {
+      "P3": 104,
+      "P2": 137,
+      "P5": 14
+    },
+    "p2_mem_MHz": {
+      "9751": 135,
+      "5001": 2
+    },
+    "max_temp_C": 50,
+    "min_free_MiB": 1601,
+    "max_used_MiB": 14507
+  },
+  "off1_gpu": {
+    "samples": 855,
+    "pstate": {
+      "P5": 99,
+      "P2": 509,
+      "P3": 247
+    },
+    "p2_mem_MHz": {
+      "810": 6,
+      "9751": 484,
+      "5001": 19
+    },
+    "max_temp_C": 53,
+    "min_free_MiB": 745,
+    "max_used_MiB": 15363
+  },
+  "memory_gpu": {
+    "samples": 78,
+    "pstate": {
+      "P5": 1,
+      "P2": 77
+    },
+    "p2_mem_MHz": {
+      "810": 1,
+      "9751": 76
+    },
+    "max_temp_C": 46,
+    "min_free_MiB": 2448,
+    "max_used_MiB": 13660
+  },
+  "matrix_gpu": {
+    "samples": 194,
+    "pstate": {
+      "P5": 14,
+      "P2": 38,
+      "P3": 142
+    },
+    "p2_mem_MHz": {
+      "810": 2,
+      "9751": 36
+    },
+    "max_temp_C": 45,
+    "min_free_MiB": 12502,
+    "max_used_MiB": 3606
+  }
+}

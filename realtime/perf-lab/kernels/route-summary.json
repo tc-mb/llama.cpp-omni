@@ -1,0 +1,178 @@
+{
+  "source": "original unpruned F000-F127, original expert IDs, no replacement of removed experts",
+  "rank": "F000-F099 separately by batch size and layer, only retained IDs can be cached",
+  "measure": "F100-F127, including all old IDs in denominators, pruning used the whole suite",
+  "cpu_layers": "0-14 inclusive at ngl=26",
+  "batch_sizes": {
+    "1": {
+      "rank_batches": 16900,
+      "test_batches": 4926,
+      "cpu": {
+        "retained_slot_pct": 97.88,
+        "top_per_layer": {
+          "8": {
+            "MiB": 219.0,
+            "slot_hit_pct": 29.5,
+            "all_8_hit_pct_per_token_layer": 0.042,
+            "all_slots_hit_pct_per_token": 0.0
+          },
+          "16": {
+            "MiB": 438.0,
+            "slot_hit_pct": 45.424,
+            "all_8_hit_pct_per_token_layer": 2.428,
+            "all_slots_hit_pct_per_token": 0.0
+          },
+          "32": {
+            "MiB": 876.0,
+            "slot_hit_pct": 64.19,
+            "all_8_hit_pct_per_token_layer": 13.41,
+            "all_slots_hit_pct_per_token": 0.0
+          },
+          "64": {
+            "MiB": 1752.0,
+            "slot_hit_pct": 82.403,
+            "all_8_hit_pct_per_token_layer": 39.652,
+            "all_slots_hit_pct_per_token": 0.365
+          },
+          "96": {
+            "MiB": 2628.0,
+            "slot_hit_pct": 90.804,
+            "all_8_hit_pct_per_token_layer": 61.947,
+            "all_slots_hit_pct_per_token": 2.456
+          }
+        }
+      },
+      "all": {
+        "retained_slot_pct": 97.88,
+        "top_per_layer": {
+          "8": {
+            "MiB": 581.25,
+            "slot_hit_pct": 32.102,
+            "all_8_hit_pct_per_token_layer": 0.016,
+            "all_slots_hit_pct_per_token": 0.0
+          },
+          "16": {
+            "MiB": 1162.5,
+            "slot_hit_pct": 49.771,
+            "all_8_hit_pct_per_token_layer": 2.359,
+            "all_slots_hit_pct_per_token": 0.0
+          },
+          "32": {
+            "MiB": 2325.0,
+            "slot_hit_pct": 69.693,
+            "all_8_hit_pct_per_token_layer": 16.1,
+            "all_slots_hit_pct_per_token": 0.0
+          },
+          "64": {
+            "MiB": 4650.0,
+            "slot_hit_pct": 86.445,
+            "all_8_hit_pct_per_token_layer": 48.362,
+            "all_slots_hit_pct_per_token": 0.02
+          },
+          "96": {
+            "MiB": 6975.0,
+            "slot_hit_pct": 93.107,
+            "all_8_hit_pct_per_token_layer": 68.092,
+            "all_slots_hit_pct_per_token": 0.528
+          }
+        }
+      }
+    },
+    "81": {
+      "rank_batches": 492,
+      "test_batches": 146,
+      "cpu": {
+        "retained_slot_pct": 98.188,
+        "top_per_layer": {
+          "8": {
+            "MiB": 219.0,
+            "slot_hit_pct": 26.627,
+            "all_8_hit_pct_per_token_layer": 0.036,
+            "all_slots_hit_pct_per_token": 0.0
+          },
+          "16": {
+            "MiB": 438.0,
+            "slot_hit_pct": 40.122,
+            "all_8_hit_pct_per_token_layer": 0.582,
+            "all_slots_hit_pct_per_token": 0.0
+          },
+          "32": {
+            "MiB": 876.0,
+            "slot_hit_pct": 57.339,
+            "all_8_hit_pct_per_token_layer": 5.141,
+            "all_slots_hit_pct_per_token": 0.0
+          },
+          "64": {
+            "MiB": 1752.0,
+            "slot_hit_pct": 75.329,
+            "all_8_hit_pct_per_token_layer": 22.165,
+            "all_slots_hit_pct_per_token": 0.0
+          },
+          "96": {
+            "MiB": 2628.0,
+            "slot_hit_pct": 85.304,
+            "all_8_hit_pct_per_token_layer": 40.471,
+            "all_slots_hit_pct_per_token": 0.144
+          }
+        },
+        "retained_unique_per_layer_p10_p50_p90": [
+          77.0,
+          108.0,
+          135.0
+        ],
+        "retained_unique_MiB_per_batch_p50": 2991.05,
+        "retained_tokens_per_active_expert_p50_p90_p99": [
+          3.0,
+          14.0,
+          43.0
+        ]
+      },
+      "all": {
+        "retained_slot_pct": 97.706,
+        "top_per_layer": {
+          "8": {
+            "MiB": 581.25,
+            "slot_hit_pct": 29.611,
+            "all_8_hit_pct_per_token_layer": 0.033,
+            "all_slots_hit_pct_per_token": 0.0
+          },
+          "16": {
+            "MiB": 1162.5,
+            "slot_hit_pct": 43.562,
+            "all_8_hit_pct_per_token_layer": 0.868,
+            "all_slots_hit_pct_per_token": 0.0
+          },
+          "32": {
+            "MiB": 2325.0,
+            "slot_hit_pct": 60.697,
+            "all_8_hit_pct_per_token_layer": 6.244,
+            "all_slots_hit_pct_per_token": 0.0
+          },
+          "64": {
+            "MiB": 4650.0,
+            "slot_hit_pct": 78.174,
+            "all_8_hit_pct_per_token_layer": 24.911,
+            "all_slots_hit_pct_per_token": 0.0
+          },
+          "96": {
+            "MiB": 6975.0,
+            "slot_hit_pct": 87.638,
+            "all_8_hit_pct_per_token_layer": 45.881,
+            "all_slots_hit_pct_per_token": 0.0
+          }
+        },
+        "retained_unique_per_layer_p10_p50_p90": [
+          76.0,
+          99.0,
+          122.0
+        ],
+        "retained_unique_MiB_per_batch_p50": 7251.22,
+        "retained_tokens_per_active_expert_p50_p90_p99": [
+          3.0,
+          15.0,
+          48.0
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+name,config,order,kv,output_digest,output,tool_args,cold,green_init_s,long_init_s,green_ms,short_to_tool_s,text_first_ms,text_45_step_ms,published_before_last
+base1,True,True,True,True,True,True,24.849,11.392,11.237,773.66,2.1202,1526.6,1171.3,0
+static1,True,True,True,True,True,True,25.627,11.876,11.873,770.98,2.1733,1628.6,1304.1,0
+mix1,True,True,True,True,True,True,26.302,12.527,11.671,778.21,2.193,1665.0,1349.9,552
+disk1,True,True,True,True,True,True,155.954,11.693,11.881,717.48,2.0584,1471.1,1180.8,552
+mix2,True,True,True,True,True,True,26.87,11.783,11.776,707.16,2.0957,1470.2,1161.3,552

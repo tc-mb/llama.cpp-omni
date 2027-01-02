@@ -1,0 +1,7 @@
+case,bits,frames,calls,valid,proxy,nonspoken_ms,peak,over,groups,misses,order,simulated_screen_stages,kv,output_digest,output,spoken,proxy_matches,tool_args
+F051,0,9,1,1,1,1229.3,1471.0,2,6,0,True,True,True,True,True,True,True,True
+F051,3,9,1,1,1,1102.1,1351.2,1,6,0,True,True,True,True,True,True,True,True
+F048,0,9,2,2,2,1646.3,1431.7,2,10,0,True,True,True,True,True,True,True,True
+F048,3,9,2,2,2,1697.5,1443.4,2,10,0,True,True,True,True,True,True,True,True
+F127,0,12,5,4,3,4067.6,1923.7,6,17,0,True,True,True,True,True,True,True,True
+F127,3,12,5,4,3,4009.4,1933.6,6,17,0,True,True,True,True,True,True,True,True

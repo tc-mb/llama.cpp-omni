@@ -1,0 +1,28 @@
+Independent per-frame ceilings (ms, summed over the recorded timeline). No dependency, scheduling or contention cost deducted.
+normal      frames=40 transitions=36 ready= 4 window_ms=1004.0 ideal_full_pp_ms= 479.6 ideal_rest_ms=0.8
+  run_short[2] lead=141.31 av=84.6 window=57.0 ns_only=57.0 pp=100tok/184.9ms rest=0.3ms
+  run_green[4] lead=149.14 av=74.5 window=75.0 ns_only=75.0 pp=84tok/155.5ms rest=0.2ms
+  run_text[1] lead=460.59 av=63.7 window=397.0 ns_only=397.0 pp=81tok/177.9ms rest=0.1ms
+  run_text[2] lead=545.33 av=69.9 window=475.0 ns_only=475.0 pp=81tok/169.7ms rest=0.2ms
+normal_desk frames=16 transitions=15 ready= 0 window_ms=   0.0 ideal_full_pp_ms=   0.0 ideal_rest_ms=0.0
+ns          frames=40 transitions=36 ready= 5 window_ms=2181.0 ideal_full_pp_ms= 913.7 ideal_rest_ms=1.8
+  ns_short[2] lead=306.16 av=88.3 window=218.0 ns_only=218.0 pp=100tok/197.5ms rest=0.2ms
+  ns_green[4] lead=382.10 av=84.3 window=298.0 ns_only=298.0 pp=84tok/162.7ms rest=0.4ms
+  ns_text[1] lead=680.31 av=95.1 window=585.0 ns_only=585.0 pp=81tok/177.1ms rest=0.7ms
+    previous budget tail to PP start: 3 ids=75.50ms 4 ids=91.76ms
+  ns_text[2] lead=889.73 av=94.9 window=795.0 ns_only=702.6 pp=81tok/211.7ms rest=0.4ms
+    previous budget tail to PP start: 3 ids=79.21ms 4 ids=96.49ms
+  ns_text[3] lead=395.85 av=111.3 window=285.0 ns_only=212.7 pp=84tok/164.7ms rest=0.1ms
+  before_conv_ms median=0.3657 max=0.4053
+  before_gdn_ms median=0.5657 max=0.6345
+  sum min(pre-GDN kernels, ready window)=2.2971ms
+ns_desk     frames=16 transitions=15 ready= 0 window_ms=   0.0 ideal_full_pp_ms=   0.0 ideal_rest_ms=0.0
+  before_conv_ms median=0.3661 max=0.3957
+  before_gdn_ms median=0.5658 max=0.6193
+  sum min(pre-GDN kernels, ready window)=0.0000ms
+JSON only: submission lead is not encoder readiness
+card        runs=8 frames=111 transitions=103 submitted_early= 9 lead_sum_ms=1745.51 max_ms=264.77
+voice       runs=8 frames=111 transitions=103 submitted_early=11 lead_sum_ms=2350.47 max_ms=317.97
+rule        runs=8 frames=111 transitions=103 submitted_early= 7 lead_sum_ms=1343.48 max_ms=264.08
+stream      runs=2 frames= 60 transitions= 58 submitted_early= 1 lead_sum_ms=   4.78 max_ms=  4.78
+duplex      runs=2 frames= 60 transitions= 58 submitted_early= 0 lead_sum_ms=   0.00 max_ms=  0.00
