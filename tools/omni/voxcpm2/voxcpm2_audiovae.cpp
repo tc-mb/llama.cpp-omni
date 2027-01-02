@@ -195,6 +195,7 @@ void AudioVAEModel::free() {
     weights                    = {};
     config                     = {};
     backend                    = nullptr;
+    conv_transpose_1d_f16      = false;
     last_decode_sr_cond_tensor = nullptr;
     last_decode_sr_bucket      = 0;
 }
@@ -364,6 +365,17 @@ bool AudioVAEModel::init_from_gguf(const std::string & path, ggml_backend_t back
         return false;
     }
     backend = backend_in;
+    conv_transpose_1d_f16 = false;
+    if (ggml_backend_dev_t dev = ggml_backend_get_device(backend)) {
+        ggml_init_params probe_params = { 4 * ggml_tensor_overhead() + 256, nullptr, true };
+        if (ggml_context * probe_ctx = ggml_init(probe_params)) {
+            ggml_tensor * w = ggml_new_tensor_3d(probe_ctx, GGML_TYPE_F16, 4, 8, 8);
+            ggml_tensor * x = ggml_new_tensor_2d(probe_ctx, GGML_TYPE_F32, 4, 8);
+            ggml_tensor * y = ggml_conv_transpose_1d(probe_ctx, w, x, 2, 0, 1);
+            conv_transpose_1d_f16 = ggml_backend_dev_supports_op(dev, y);
+            ggml_free(probe_ctx);
+        }
+    }
 
     store = std::make_unique<VoxCPM2GGUFWeightStore>();
     if (!store->load(path, backend, { "audio_vae." })) {
@@ -476,11 +488,11 @@ ggml_tensor * AudioVAEModel::causal_transpose_conv1d(ggml_context * ctx,
         x_matrix = ggml_reshape_2d(ctx, x_matrix, x_matrix->ne[0], x_matrix->ne[1]);
     }
 
-    // CUDA conv-transpose-1d-gemm only supports F32 weight tensors. GGUF stores
-    // AudioVAE weights as F16 for memory efficiency, so we cast here when needed.
-    //
-    // TODO: add a half-precision kernel path (conv_transpose_1d_load_weight<half> template) to avoid this cast.
-    ggml_tensor * weight_for_op = weight->type == GGML_TYPE_F32 ? weight : ggml_cast(ctx, weight, GGML_TYPE_F32);
+    // Pass F16 weights directly when the active backend supports F16 CONV_TRANSPOSE_1D
+    // (CUDA/HIP, Metal, CPU, CANN); fall back to casting to F32 for F32-only backends (e.g. Vulkan/SYCL).
+    const bool weight_supported = weight->type == GGML_TYPE_F32 ||
+                                  (weight->type == GGML_TYPE_F16 && conv_transpose_1d_f16);
+    ggml_tensor * weight_for_op = weight_supported ? weight : ggml_cast(ctx, weight, GGML_TYPE_F32);
     ggml_tensor * result        = ggml_conv_transpose_1d(ctx, weight_for_op, x_matrix, stride, 0, 1);
     if (result->ne[3] == 1) {
         result = ggml_reshape_3d(ctx, result, result->ne[0], result->ne[1], result->ne[2]);

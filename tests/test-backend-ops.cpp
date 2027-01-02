@@ -9192,6 +9192,12 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
             test_cases.emplace_back(new test_conv_transpose_1d({32, 7, 1, 1}, {kernel, 3, 7, 1}, 4, 0, 1, type));
         }
         test_cases.emplace_back(new test_conv_transpose_1d({2051, 16, 1, 1}, {16, 1, 16, 1}, 4, 0, 1, type));
+        // GEMM-path geometries (C_in >= 8, C_out >= 8, T_in >= 4), matching AudioVAE / vocoder upsampling.
+        test_cases.emplace_back(new test_conv_transpose_1d({7, 16, 1, 1}, {4, 16, 16, 1}, 2, 0, 1, type));
+        test_cases.emplace_back(new test_conv_transpose_1d({16, 32, 1, 1}, {10, 16, 32, 1}, 5, 0, 1, type));
+        test_cases.emplace_back(new test_conv_transpose_1d({8, 64, 1, 1}, {16, 32, 64, 1}, 8, 0, 1, type));
+        // Late high-rate AudioVAE geometry where activation > weight (n_src1 > n_src0).
+        test_cases.emplace_back(new test_conv_transpose_1d({256, 16, 1, 1}, {4, 8, 16, 1}, 2, 0, 1, type));
     }
     test_cases.emplace_back(new test_conv_transpose_1d({3,2,1,1}, {2,3,2,1}, 3, 0, 1));
     test_cases.emplace_back(new test_conv_transpose_1d({3,2,1,1}, {2,3,2,1}, 2, 0, 1));
