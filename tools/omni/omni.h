@@ -607,10 +607,13 @@ struct omni_context {
     std::atomic<bool> llm_thread_running{false};
     std::atomic<bool> tts_thread_running{false};
     std::atomic<bool> t2w_thread_running{false};
-    // Handoff between stream_decode and the LLM prefill thread: prefill_done
-    // is set after the prefill thread has written the KV and consumed here.
+    // Handoff between stream_decode and the LLM prefill thread: the decoder
+    // takes a request ticket, and the prefill thread advances done after it has
+    // drained the queue and written the KV. Both counters are guarded by
+    // llm_thread_info->mtx.
     std::condition_variable decode_cv;
-    bool prefill_done = true;
+    uint64_t prefill_epoch_request = 0;
+    uint64_t prefill_epoch_done    = 0;
     // Waiters of a finished SPEAK turn (stream_prefill index=0); the TTS
     // thread wakes them when a round ends.
     std::mutex speek_mtx;
@@ -640,7 +643,10 @@ struct omni_context {
     std::mutex frame_timing_mtx;
     std::map<int, DuplexFrameTiming> frame_timing;
     
-    volatile bool need_speek = false;
+    // Cross-thread flags: atomic rather than volatile. While the LLM thread is
+    // running, need_speek is written under llm_thread_info->mtx together with
+    // the prefill_epoch_* counters.
+    std::atomic<bool> need_speek{false};
     // Shared across LLM, TTS and caller threads; must be atomic.
     std::atomic<bool> speek_done{true};
     

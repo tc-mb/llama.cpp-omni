@@ -9,6 +9,7 @@
 #include "sampling.h"
 #include "session.h"
 #include "ws_handler.h"
+#include "utf8_stream.h"
 
 #include <mutex>
 #include <memory>
@@ -86,6 +87,9 @@ static void res_error(httplib::Response & res, const json & err) {
     res.set_content(json_dump_utf8(err), "application/json");
 }
 
+// This runs inside cpp-httplib's content provider, where an exception from
+// dump() is not caught and terminates the process. Replace invalid UTF-8
+// instead of throwing; callers pass complete code points (see utf8_stream.h).
 static bool server_sent_event(httplib::DataSink & sink, const json & ev) {
     std::string str = "data: " + json_dump_utf8(ev) + "\n\n";
     return sink.write(str.data(), str.size());
@@ -506,6 +510,10 @@ int main(int argc, char ** argv) {
                     }
                 }, debug_dir, round_idx);
 
+                // a token piece can end mid-character: hold the tail until the
+                // next piece completes it
+                std::string utf8_pending;
+
                 // poll text queue
                 while (true) {
                     std::unique_lock<std::mutex> lk(state.octx->text_mtx);
@@ -524,7 +532,12 @@ int main(int argc, char ** argv) {
                         } else if (frag == "__END_OF_TURN__") {
                             ev = {{"content", ""}, {"stop", true}, {"is_listen", false}, {"end_of_turn", true}};
                         } else {
-                            ev = {{"content", frag}, {"stop", false}, {"is_listen", false}, {"end_of_turn", false}};
+                            const std::string text = sanitize_utf8_stream(utf8_pending, frag);
+                            if (text.empty()) {
+                                lk.lock();
+                                continue;
+                            }
+                            ev = {{"content", text}, {"stop", false}, {"is_listen", false}, {"end_of_turn", false}};
                         }
 
                         if (!server_sent_event(sink, ev)) {
@@ -538,6 +551,15 @@ int main(int argc, char ** argv) {
                 }
 
                 if (worker.joinable()) worker.join();
+
+                // flush an incomplete trailing byte sequence instead of dropping it
+                if (!utf8_pending.empty()) {
+                    const std::string tail = sanitize_utf8_stream(utf8_pending, "", /*flush*/ true);
+                    if (!tail.empty()) {
+                        json ev = {{"content", tail}, {"stop", false}, {"is_listen", false}, {"end_of_turn", false}};
+                        server_sent_event(sink, ev);
+                    }
+                }
 
                 // send done
                 static const std::string ev_done = "data: [DONE]\n\n";

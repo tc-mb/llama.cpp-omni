@@ -7726,9 +7726,7 @@ void llm_thread_func(omni_context* ctx_omni, common_params* params){
                                  ctx_omni->n_past, ctx_omni->n_keep, params->n_ctx);
             
             print_with_timestamp("LLM thread: prefill continuing, n_past=%d (no KV cache clear)\n", ctx_omni->n_past);
-            
-            ctx_omni->prefill_done = false;
-            
+
             std::vector<omni_embeds*> llm_embeds;
             llm_embeds.clear();
             while (!queue.empty()) {
@@ -7851,15 +7849,22 @@ void llm_thread_func(omni_context* ctx_omni, common_params* params){
         }
         
 
+        // 分支1 在批量取完队列后释放了锁；这里的判断和状态更新必须在锁内，
+        // 否则 queue.empty() 和 stream_decode 之间是裸竞态。
+        if (!lock.owns_lock()) {
+            lock.lock();
+        }
         if (queue.empty() && ctx_omni->need_speek){
-            ctx_omni->prefill_done = true;
-            
+            // 标记前缀填充完成：把 done 推到当前请求号
+            ctx_omni->prefill_epoch_done = ctx_omni->prefill_epoch_request;
+
+            // 如果使用TTS，重置speek_done标志，允许TTS线程开始工作
             if (ctx_omni->use_tts && !ctx_omni->duplex_mode) {
                 ctx_omni->speek_done = false;
             }
-            
+
             ctx_omni->need_speek = false;
-            
+
             ctx_omni->decode_cv.notify_all();
         }
     }
@@ -14348,6 +14353,10 @@ static bool duplex_do_decode(omni_context * ctx_omni, common_params * params,
                     chunk_limit_reached = true;
                 }
             }
+            // eval_tokens_with_hidden 每个 token 都 malloc 一份 n_embd 的 hidden state，
+            // 拷进 chunk_hidden_states 之后要释放
+            free(hidden_states);
+            hidden_states = nullptr;
 
             OmniTokenType token_type = get_token_type(ctx_omni, sampled_token);
 
@@ -15359,7 +15368,7 @@ bool stream_decode(struct omni_context * ctx_omni, std::string debug_dir, int ro
     }
     if (ctx_omni->duplex_mode && ctx_omni->async) {
         // Not initialized (system_prompt_initialized == false or duplex == nullptr):
-        // the legacy prefill_done handshake has no LLM thread behind it, so wait
+        // the prefill/decode handshake has no LLM thread behind it, so wait
         // forever. Fail fast and close the text stream instead of hanging.
         LOG_ERR("stream_decode: duplex session not initialized (stream_prefill with index=0 must run first)\n");
         {
@@ -15427,13 +15436,25 @@ bool stream_decode(struct omni_context * ctx_omni, std::string debug_dir, int ro
             print_with_timestamp("stream_decode: create t2w thread\n");
         }
         
-        ctx_omni->need_speek = true;
-        //ctx_omni->llm_thread.join();
-        ctx_omni->llm_thread_info->cv.notify_all();
-        print_with_timestamp("wait prefill done\n");
-        std::unique_lock<std::mutex> lock(ctx_omni->llm_thread_info->mtx);
-        ctx_omni->decode_cv.wait(lock, [&]{ return ctx_omni->prefill_done; });
-        ctx_omni->prefill_done = false;
+        // 持锁登记请求号并置 need_speek，再等 llm 线程把 done 推到这个请求号，
+        // 确保本轮排队的 prefill 全部排空后才在同一个 llama_context 上解码。
+        // llm 线程只由 async prefill 启动；同步 prefill（llama-omni-cli 等先用
+        // async=false 喂完输入再切回 async 调 decode）时没有线程，也没有排队的
+        // prefill，不需要等。
+        if (ctx_omni->llm_thread.joinable()) {
+            uint64_t my_prefill_epoch;
+            {
+                std::unique_lock<std::mutex> lock(ctx_omni->llm_thread_info->mtx);
+                my_prefill_epoch = ++ctx_omni->prefill_epoch_request;
+                ctx_omni->need_speek = true;
+            }
+            ctx_omni->llm_thread_info->cv.notify_all();
+            print_with_timestamp("wait prefill done\n");
+            {
+                std::unique_lock<std::mutex> lock(ctx_omni->llm_thread_info->mtx);
+                ctx_omni->decode_cv.wait(lock, [&]{ return ctx_omni->prefill_epoch_done >= my_prefill_epoch; });
+            }
+        }
     }
 
     decode_start_cache_len = ctx_omni->n_past;
@@ -15575,23 +15596,11 @@ bool stream_decode(struct omni_context * ctx_omni, std::string debug_dir, int ro
                     } else {
                     }
                 }
-                
-                // if (hidden_states != nullptr) {
-                //     int n_embd = llama_n_embd(llama_get_model(ctx_omni->ctx_llama));
-                //     printf("First embedding (first 5): ");
-                //     for (int i = 0; i < 5 && i < n_embd; i++) {
-                //         printf("%.6f ", hidden_states[i]);
-                //     }
-                //     printf("\n");
-                //     printf("Last embedding (last 5): ");
-                //     for (int i = n_embd - 5; i < n_embd; i++) {
-                //         if (i >= 0) {
-                //             printf("%.6f ", hidden_states[i]);
-                //         }
-                //     }
-                //     printf("\n");
-                //     free(hidden_states);
-                // }
+
+                // eval_tokens_with_hidden 每个 token 都 malloc 一份 n_embd 的 hidden state，
+                // 拷进 chunk_hidden_states 之后要释放
+                free(hidden_states);
+                hidden_states = nullptr;
                 if (!llm_first_token_logged) {
                     llm_first_token_logged = true;
                 }
