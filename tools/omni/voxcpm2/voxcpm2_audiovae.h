@@ -114,6 +114,7 @@ struct AudioVAEModel {
     VoxCPM2AudioVAEWeights weights;
 
     ggml_backend_t                          backend = nullptr;  // not owned
+    bool                                    conv_transpose_1d_f16 = false;
     std::unique_ptr<VoxCPM2GGUFWeightStore> store;
     ggml_tensor *                           last_decode_sr_cond_tensor = nullptr;
     int32_t                                 last_decode_sr_bucket      = 0;

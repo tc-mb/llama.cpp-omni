@@ -1,4 +1,5 @@
 #include "conv-transpose-1d-gemm.cuh"
+#include "convert.cuh"
 
 static __global__ void conv_transpose_1d_col2im_kernel(
         const float * __restrict__ columns,
@@ -38,12 +39,12 @@ bool ggml_cuda_conv_transpose_1d_gemm(ggml_backend_cuda_context & ctx, ggml_tens
         return false;
     }
 
-    GGML_ASSERT(src0->type == GGML_TYPE_F32);
+    GGML_ASSERT(src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16);
+    GGML_ASSERT(src1->type == GGML_TYPE_F32);
     GGML_ASSERT( dst->type == GGML_TYPE_F32);
     GGML_ASSERT(ggml_is_contiguous(src0));
     GGML_ASSERT(ggml_is_contiguous(src1));
 
-    const float * src0_d = (const float *)src0->data;
     const float * src1_d = (const float *)src1->data;
     float       * dst_d  = (float *)dst->data;
     cudaStream_t  stream = ctx.stream();
@@ -59,7 +60,7 @@ bool ggml_cuda_conv_transpose_1d_gemm(ggml_backend_cuda_context & ctx, ggml_tens
     //   src0 (kernel): [K, C_out, C_in] → viewed as column-major [K*C_out, C_in]
     //   src1 (input):  [T_in, C_in]     → column-major [T_in, C_in]
     //
-    // cublasSgemm(N, T): C = A × B^T
+    // cublasSgemm / cublasGemmEx(N, T): C = A × B^T
     //   A = src1 [T_in × C_in],   lda = T_in
     //   B = src0 [K*C_out × C_in], ldb = K*C_out
     //   C = columns [T_in × K*C_out], ldc = T_in
@@ -75,16 +76,60 @@ bool ggml_cuda_conv_transpose_1d_gemm(ggml_backend_cuda_context & ctx, ggml_tens
     const float alpha = 1.0f;
     const float beta  = 0.0f;
 
-    CUBLAS_CHECK(cublasSgemm(handle,
-        CUBLAS_OP_N, CUBLAS_OP_T,
-        T_in,          // m
-        K * C_out,     // n
-        C_in,          // k
-        &alpha,
-        src1_d, T_in,       // A, lda
-        src0_d, K * C_out,  // B, ldb
-        &beta,
-        columns, T_in));    // C, ldc
+    if (src0->type == GGML_TYPE_F16) {
+        const int cc = ggml_cuda_info().devices[ctx.device].cc;
+        const int64_t n_src0 = (int64_t)K * C_out * C_in;
+        const int64_t n_src1 = (int64_t)T_in * C_in;
+        if (fast_fp16_hardware_available(cc) && n_src1 <= n_src0) {
+            // Weight is larger than activation: convert only the smaller activation matrix
+            // [T_in, C_in] to F16 and run FP16 Tensor Core GEMM with F32 accumulation.
+            ggml_cuda_pool_alloc<half> src1_f16(pool, n_src1);
+            const to_fp16_cuda_t to_fp16_cuda = ggml_get_to_fp16_cuda(GGML_TYPE_F32);
+            GGML_ASSERT(to_fp16_cuda != nullptr);
+            to_fp16_cuda(src1_d, src1_f16.get(), n_src1, stream);
+
+            CUBLAS_CHECK(cublasGemmEx(handle,
+                CUBLAS_OP_N, CUBLAS_OP_T,
+                T_in,          // m
+                K * C_out,     // n
+                C_in,          // k
+                &alpha,
+                src1_f16.get(),           CUDA_R_16F, T_in,      // A, lda
+                (const half *)src0->data, CUDA_R_16F, K * C_out, // B, ldb
+                &beta,
+                columns,                  CUDA_R_32F, T_in,      // C, ldc
+                CUBLAS_COMPUTE_32F,
+                CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+        } else {
+            ggml_cuda_pool_alloc<float> src0_f32(pool, n_src0);
+            const to_fp32_cuda_t to_fp32_cuda = ggml_get_to_fp32_cuda(GGML_TYPE_F16);
+            GGML_ASSERT(to_fp32_cuda != nullptr);
+            to_fp32_cuda(src0->data, src0_f32.get(), n_src0, stream);
+
+            CUBLAS_CHECK(cublasSgemm(handle,
+                CUBLAS_OP_N, CUBLAS_OP_T,
+                T_in,          // m
+                K * C_out,     // n
+                C_in,          // k
+                &alpha,
+                src1_d,         T_in,      // A, lda
+                src0_f32.get(), K * C_out, // B, ldb
+                &beta,
+                columns,        T_in));    // C, ldc
+        }
+    } else {
+        const float * src0_d = (const float *)src0->data;
+        CUBLAS_CHECK(cublasSgemm(handle,
+            CUBLAS_OP_N, CUBLAS_OP_T,
+            T_in,          // m
+            K * C_out,     // n
+            C_in,          // k
+            &alpha,
+            src1_d, T_in,       // A, lda
+            src0_d, K * C_out,  // B, ldb
+            &beta,
+            columns, T_in));    // C, ldc
+    }
 
     // col2im: scatter-add columns → output
     const int block_size = 256;
