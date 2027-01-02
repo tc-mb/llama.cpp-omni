@@ -690,6 +690,73 @@ static void ggml_backend_cuda_buffer_set_tensor(ggml_backend_buffer_t buffer, gg
     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
 }
 
+// OMNI EXTENSION: per-thread async H2D upload helpers for LES device-only MoE slots.
+// Allows a worker thread to batch gate/up/down uploads and overlap file pread with H2D DMA
+// on its cudaStreamPerThread, synchronizing once per buffer reuse or wave.
+static int ggml_backend_cuda_buffer_set_tensor_async_per_thread(
+        ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
+    if (!tensor || !tensor->data || (!data && size > 0)) {
+        return -1;
+    }
+    ggml_backend_buffer_t buffer = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
+    if (!buffer || !ggml_backend_buffer_is_cuda(buffer)) {
+        return -1;
+    }
+    ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
+    if (size == 0) {
+        return ctx->device;
+    }
+    ggml_cuda_set_device(ctx->device);
+    CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cudaStreamPerThread));
+    return ctx->device;
+}
+
+static void ggml_backend_cuda_sync_per_thread(int device) {
+    if (device < 0) {
+        return;
+    }
+    ggml_cuda_set_device(device);
+    CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+}
+
+static void ggml_backend_cuda_per_thread_event_record(void ** event_slot, int * event_device, int device) {
+    if (!event_slot || !event_device || device < 0) {
+        return;
+    }
+    if (*event_slot != nullptr && *event_device != device) {
+        if (*event_device >= 0) {
+            ggml_cuda_set_device(*event_device);
+            (void) cudaEventDestroy((cudaEvent_t) (*event_slot));
+        }
+        *event_slot = nullptr;
+        *event_device = -1;
+    }
+    ggml_cuda_set_device(device);
+    if (*event_slot == nullptr) {
+        cudaEvent_t ev = nullptr;
+        CUDA_CHECK(cudaEventCreateWithFlags(&ev, cudaEventDisableTiming));
+        *event_slot = (void *) ev;
+        *event_device = device;
+    }
+    CUDA_CHECK(cudaEventRecord((cudaEvent_t) (*event_slot), cudaStreamPerThread));
+}
+
+static void ggml_backend_cuda_per_thread_event_sync(void * event, int device) {
+    if (!event || device < 0) {
+        return;
+    }
+    ggml_cuda_set_device(device);
+    CUDA_CHECK(cudaEventSynchronize((cudaEvent_t) event));
+}
+
+static void ggml_backend_cuda_per_thread_event_destroy(void * event, int device) {
+    if (!event || device < 0) {
+        return;
+    }
+    ggml_cuda_set_device(device);
+    (void) cudaEventDestroy((cudaEvent_t) event);
+}
+
 static void ggml_backend_cuda_buffer_get_tensor(ggml_backend_buffer_t buffer, const ggml_tensor * tensor, void * data, size_t offset, size_t size) {
     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
 
@@ -5845,6 +5912,21 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_dev_buffer_type_alloc_only") == 0) {
         return (void *)ggml_backend_cuda_reg_buffer_type_alloc_only;
+    }
+    if (strcmp(name, "ggml_backend_cuda_buffer_set_tensor_async_per_thread") == 0) {
+        return (void *)ggml_backend_cuda_buffer_set_tensor_async_per_thread;
+    }
+    if (strcmp(name, "ggml_backend_cuda_sync_per_thread") == 0) {
+        return (void *)ggml_backend_cuda_sync_per_thread;
+    }
+    if (strcmp(name, "ggml_backend_cuda_per_thread_event_record") == 0) {
+        return (void *)ggml_backend_cuda_per_thread_event_record;
+    }
+    if (strcmp(name, "ggml_backend_cuda_per_thread_event_sync") == 0) {
+        return (void *)ggml_backend_cuda_per_thread_event_sync;
+    }
+    if (strcmp(name, "ggml_backend_cuda_per_thread_event_destroy") == 0) {
+        return (void *)ggml_backend_cuda_per_thread_event_destroy;
     }
     if (strcmp(name, "ggml_backend_register_host_buffer") == 0) {
         return (void *)ggml_backend_cuda_register_host_buffer;

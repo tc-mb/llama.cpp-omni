@@ -21,6 +21,7 @@
 #include <functional>
 #include <future>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -263,12 +264,56 @@ static int64_t les_pread(les_fd_t fd, void * buf, size_t len, uint64_t offset) {
 // Kept as a named constant (rather than deleting the loop) so the cap stays explicit.
 constexpr int kLesIoChunk = 256;
 
-// Persistent worker pool for parallel preads (avoids per-layer thread creation).
+// Persistent worker pool for parallel preads (avoids per-layer thread creation
+// and keeps per-thread CUDA runtime/stream state warm across layers).
 class LesIoPool {
 public:
+    LesIoPool() = default;
+    LesIoPool(const LesIoPool &) = delete;
+    LesIoPool & operator=(const LesIoPool &) = delete;
+
     static LesIoPool & get() {
         static LesIoPool pool;
         return pool;
+    }
+
+    // Runs `worker_fn(worker_id)` once on each of `n_th` threads (caller runs worker_id=0;
+    // persistent helpers run worker_id=1..n_th-1) so callers can maintain per-worker state
+    // (such as double-buffered staging) across all items in a wave.
+    template <typename Fn>
+    void run_workers(int n_th, Fn && worker_fn) {
+        if (n_th <= 0) {
+            return;
+        }
+        if (n_th == 1) {
+            worker_fn(0);
+            return;
+        }
+
+        std::lock_guard<std::mutex> submit(submit_mtx);
+
+        ensure_workers(n_th - 1);
+
+        const int helpers = std::min(n_th - 1, (int) workers.size());
+        using FnT = std::remove_reference_t<Fn>;
+        cur_ctx    = (const void *) &worker_fn;
+        cur_invoke = &invoke_worker_impl<FnT>;
+        cur_left.store(helpers, std::memory_order_relaxed);
+
+        {
+            std::lock_guard<std::mutex> lk(go_mtx);
+            ++generation;
+            cur_active = helpers;
+        }
+        go_cv.notify_all();
+
+        cur_invoke(cur_ctx, 0);
+
+        while (cur_left.load(std::memory_order_acquire) > 0) {
+            std::this_thread::yield();
+        }
+        cur_ctx    = nullptr;
+        cur_invoke = nullptr;
     }
 
     template <typename Fn>
@@ -283,33 +328,16 @@ public:
             }
             return;
         }
-
-        std::lock_guard<std::mutex> submit(submit_mtx);
-
-        ensure_workers(n_th - 1);
-
-        const int helpers = std::min(n_th - 1, (int) workers.size());
-        using FnT = std::remove_reference_t<Fn>;
-        cur_ctx     = (const void *) &fn;
-        cur_invoke  = &invoke_impl<FnT>;
-        cur_n      = n;
-        cur_next.store(0, std::memory_order_relaxed);
-        cur_left.store(helpers, std::memory_order_relaxed);
-
-        {
-            std::lock_guard<std::mutex> lk(go_mtx);
-            ++generation;
-            cur_active = helpers;
-        }
-        go_cv.notify_all();
-
-        work();
-
-        while (cur_left.load(std::memory_order_acquire) > 0) {
-            std::this_thread::yield();
-        }
-        cur_ctx    = nullptr;
-        cur_invoke = nullptr;
+        std::atomic<int> next{0};
+        run_workers(n_th, [&](int /*worker_id*/) {
+            for (;;) {
+                const int i = next.fetch_add(1, std::memory_order_relaxed);
+                if (i >= n) {
+                    return;
+                }
+                fn(i);
+            }
+        });
     }
 
     ~LesIoPool() {
@@ -327,32 +355,15 @@ public:
     }
 
 private:
-    LesIoPool() = default;
-    LesIoPool(const LesIoPool &) = delete;
-    LesIoPool & operator=(const LesIoPool &) = delete;
-
     template <typename Fn>
-    static void invoke_impl(const void * ctx, int i) {
-        (*static_cast<const std::remove_reference_t<Fn> *>(ctx))(i);
+    static void invoke_worker_impl(const void * ctx, int worker_id) {
+        (*static_cast<const std::remove_reference_t<Fn> *>(ctx))(worker_id);
     }
 
     void ensure_workers(int want) {
         while ((int) workers.size() < want) {
             const int id = (int) workers.size();
             workers.emplace_back([this, id] { worker_loop(id); });
-        }
-    }
-
-    void work() {
-        if (cur_invoke == nullptr) {
-            return;
-        }
-        for (;;) {
-            const int i = cur_next.fetch_add(1, std::memory_order_relaxed);
-            if (i >= cur_n) {
-                return;
-            }
-            cur_invoke(cur_ctx, i);
         }
     }
 
@@ -373,7 +384,9 @@ private:
             if (id >= active) {
                 continue;   // not needed this round
             }
-            work();
+            if (cur_invoke != nullptr) {
+                cur_invoke(cur_ctx, id + 1);
+            }
             cur_left.fetch_sub(1, std::memory_order_acq_rel);
         }
     }
@@ -387,8 +400,6 @@ private:
 
     const void * cur_ctx    = nullptr;
     void (*cur_invoke)(const void *, int) = nullptr;
-    int              cur_n  = 0;
-    std::atomic<int> cur_next{0};
     std::atomic<int> cur_left{0};
 
     std::vector<std::thread> workers;
@@ -463,11 +474,20 @@ struct lookahead_expert_prefetch {
     int32_t slot_floor() const { return n_slots - 2 * depth; }
     int32_t bank_base(int k) const { return slot_floor() + depth * (k & 1); }
 
-    std::thread th;
+    // Dedicated persistent pool for parallel lookahead reads (separate from LesIoPool::get()
+    // so layer locks in lookahead never cycle with the main I/O pool, while avoiding per-layer
+    // std::thread and CUDA per-thread stream creation/teardown). Declared before `th` so
+    // `th` is joined in ~lookahead_expert_prefetch() before `helper_pool` is destroyed.
+    LesIoPool helper_pool;
     std::mutex mtx;
     std::condition_variable cv_go;
     std::condition_variable cv_done;
+    std::thread th;
     bool quit = false;
+
+    ~lookahead_expert_prefetch() {
+        stop();
+    }
     bool job_pending = false;
     bool job_running = false;
     int32_t job_layer = -1;
@@ -778,24 +798,7 @@ struct lookahead_expert_prefetch {
                     read_at(k);
                 }
             } else {
-                // Do not use LesIoPool here: lock ordering would deadlock with layer locks.
-                std::atomic<int> next{0};
-                std::vector<std::thread> helpers;
-                helpers.reserve((size_t) n_th);
-                for (int t = 0; t < n_th; ++t) {
-                    helpers.emplace_back([&]() {
-                        for (;;) {
-                            const int k = next.fetch_add(1, std::memory_order_relaxed);
-                            if (k >= n) {
-                                break;
-                            }
-                            read_at(k);
-                        }
-                    });
-                }
-                for (auto & h : helpers) {
-                    h.join();
-                }
+                helper_pool.run(n, n_th, read_at);
             }
             {
                 std::lock_guard<std::mutex> lk(mtx);
@@ -832,9 +835,31 @@ struct llama_moe_slot_runtime::impl {
         bool host = false;   // slot storage is CPU-addressable (direct preadv / memcpy)
     };
 
+    using cuda_set_async_fn     = int  (*)(ggml_tensor *, const void *, size_t, size_t);
+    using cuda_sync_thread_fn   = void (*)(int);
+    using cuda_event_record_fn  = void (*)(void **, int *, int);
+    using cuda_event_sync_fn    = void (*)(void *, int);
+    using cuda_event_destroy_fn = void (*)(void *, int);
+
+    struct cuda_h2d_ops {
+        cuda_set_async_fn     set_async     = nullptr;
+        cuda_sync_thread_fn   sync_thread   = nullptr;
+        cuda_event_record_fn  event_record  = nullptr;
+        cuda_event_sync_fn    event_sync    = nullptr;
+        cuda_event_destroy_fn event_destroy = nullptr;
+
+        bool has_async() const {
+            return set_async != nullptr && sync_thread != nullptr;
+        }
+
+        bool has_events() const {
+            return has_async() && event_record != nullptr && event_sync != nullptr && event_destroy != nullptr;
+        }
+    };
+
     // Reusable per-worker staging buffer for device-only slot uploads.
     // Uses CUDA's pinned host buffer type (CUDA_Host) when available
-    // so preadv writes directly into DMA-capable RAM, avoiding pageable staging copies;
+    // so pread writes directly into DMA-capable RAM, avoiding pageable staging copies;
     // falls back transparently to a plain host vector otherwise.
     struct stage_buf {
         ggml_backend_buffer_t pinned = nullptr;
@@ -842,11 +867,18 @@ struct llama_moe_slot_runtime::impl {
         uint8_t * ptr = nullptr;
         size_t    cap = 0;
 
+        // Optional CUDA event tracking completion of the last async H2D from this buffer.
+        void * event = nullptr;
+        int    event_dev = -1;
+        bool   in_flight = false;
+        bool   event_armed = false;
+        cuda_event_destroy_fn destroy_event = nullptr;
+
         void ensure(size_t need, ggml_backend_buffer_type_t host_buft) {
             if (cap >= need && ptr != nullptr) {
                 return;
             }
-            release();
+            release_storage();
             if (host_buft) {
                 // Round up to 64 KiB so slight per-layer size differences reuse one allocation.
                 const size_t alloc_bytes = (need + 65535u) & ~(size_t) 65535u;
@@ -868,7 +900,7 @@ struct llama_moe_slot_runtime::impl {
             cap = fallback.size();
         }
 
-        void release() {
+        void release_storage() {
             if (pinned) {
                 ggml_backend_buffer_free(pinned);
                 pinned = nullptr;
@@ -878,37 +910,123 @@ struct llama_moe_slot_runtime::impl {
             cap = 0;
         }
 
+        void release() {
+            if (event && destroy_event) {
+                destroy_event(event, event_dev);
+                event = nullptr;
+                event_dev = -1;
+            }
+            in_flight = false;
+            event_armed = false;
+            release_storage();
+        }
+
         ~stage_buf() {
             release();
         }
     };
 
-    struct scoped_stage {
+    // Per-worker double-buffered staging & async H2D context.
+    // Overlaps file pread of expert i+1 into slots[parity] with CUDA H2D DMA of expert i
+    // from slots[parity^1], and synchronizes once per wave (or on exception via RAII).
+    struct worker_uploader {
         impl * owner;
-        std::unique_ptr<stage_buf> buf;
+        std::unique_ptr<stage_buf> slots[2];
+        int      parity = 0;
+        bool     double_buffer = true;
+        uint64_t dirty_dev_mask = 0;
 
-        scoped_stage(impl * o, size_t need) : owner(o) {
-            {
-                std::lock_guard<std::mutex> lk(owner->stage_mtx);
-                if (!owner->stage_pool.empty()) {
-                    buf = std::move(owner->stage_pool.back());
-                    owner->stage_pool.pop_back();
+        explicit worker_uploader(impl * o, bool db = true) : owner(o), double_buffer(db) {}
+
+        stage_buf & acquire(size_t need) {
+            auto & sb = slots[parity];
+            if (!sb) {
+                {
+                    std::lock_guard<std::mutex> lk(owner->stage_mtx);
+                    if (!owner->stage_pool.empty()) {
+                        sb = std::move(owner->stage_pool.back());
+                        owner->stage_pool.pop_back();
+                    }
+                }
+                if (!sb) {
+                    sb = std::make_unique<stage_buf>();
+                }
+                if (!sb->destroy_event && owner->cuda_h2d.event_destroy) {
+                    sb->destroy_event = owner->cuda_h2d.event_destroy;
                 }
             }
-            if (!buf) {
-                buf = std::make_unique<stage_buf>();
+            if (sb->in_flight) {
+                if (sb->event_armed && sb->event && owner->cuda_h2d.event_sync) {
+                    owner->cuda_h2d.event_sync(sb->event, sb->event_dev);
+                    sb->event_armed = false;
+                } else {
+                    flush();
+                }
+                sb->in_flight = false;
             }
-            buf->ensure(need, owner->stage_host_buft);
+            sb->ensure(need, owner->stage_host_buft);
+            return *sb;
         }
 
-        ~scoped_stage() {
-            if (buf) {
-                std::lock_guard<std::mutex> lk(owner->stage_mtx);
-                owner->stage_pool.push_back(std::move(buf));
+        void mark_submitted(int dev) {
+            auto & sb = slots[parity];
+            if (dev >= 0 && dev < 64 && sb && sb->pinned && owner->cuda_h2d.has_async()) {
+                if (!double_buffer) {
+                    // Single-expert-per-worker wave: skip cudaEventRecord and synchronize once
+                    // in flush(); still mark in_flight so acquire() flushes if this worker
+                    // happens to claim a second item before peer threads wake up.
+                    sb->in_flight = true;
+                    sb->event_armed = false;
+                    dirty_dev_mask |= (uint64_t(1) << dev);
+                    return;
+                }
+                if (owner->cuda_h2d.has_events()) {
+                    sb->destroy_event = owner->cuda_h2d.event_destroy;
+                    owner->cuda_h2d.event_record(&sb->event, &sb->event_dev, dev);
+                    sb->in_flight = true;
+                    sb->event_armed = true;
+                    dirty_dev_mask |= (uint64_t(1) << dev);
+                    parity ^= 1;
+                    return;
+                }
+            }
+            if (dev >= 0 && owner->cuda_h2d.sync_thread) {
+                owner->cuda_h2d.sync_thread(dev);
             }
         }
 
-        uint8_t * data() const { return buf->ptr; }
+        void flush() {
+            if (dirty_dev_mask != 0 && owner->cuda_h2d.sync_thread) {
+                uint64_t mask = dirty_dev_mask;
+                while (mask != 0) {
+                    int dev = 0;
+                    uint64_t tmp = mask;
+                    while ((tmp & 1u) == 0u) {
+                        tmp >>= 1;
+                        ++dev;
+                    }
+                    owner->cuda_h2d.sync_thread(dev);
+                    mask &= ~(uint64_t(1) << dev);
+                }
+            }
+            dirty_dev_mask = 0;
+            for (int i = 0; i < 2; ++i) {
+                if (slots[i]) {
+                    slots[i]->in_flight = false;
+                    slots[i]->event_armed = false;
+                }
+            }
+        }
+
+        ~worker_uploader() {
+            flush();
+            std::lock_guard<std::mutex> lk(owner->stage_mtx);
+            for (int i = 0; i < 2; ++i) {
+                if (slots[i]) {
+                    owner->stage_pool.push_back(std::move(slots[i]));
+                }
+            }
+        }
     };
 
     // 一次读取要用的「打包视图」：prefill 和 decode 各有自己的一套张量与文件布局。
@@ -1559,27 +1677,26 @@ struct llama_moe_slot_runtime::impl {
         const int n_th = std::max(1, std::min(les_io_threads(), n));
         std::atomic<int> n_read{0};
         std::atomic<int64_t> n_bytes{0};
-        auto read_at = [&](int i) {
-            if (i < 0 || i >= n) {
-                return;
-            }
-            auto & st = layers[(size_t) q[i].layer];
-            try {
-                read_expert_directv(st, q[i].expert, q[i].slot, true);
-                n_read.fetch_add(1, std::memory_order_relaxed);
-                n_bytes.fetch_add((int64_t) st.pack_bytes, std::memory_order_relaxed);
-            } catch (...) {
-                q[i].slot = -1;
-            }
-        };
         if (n > 0) {
-            if (n_th == 1) {
-                for (int i = 0; i < n; ++i) {
-                    read_at(i);
+            std::atomic<int> next{0};
+            LesIoPool::get().run_workers(n_th, [&](int /*worker_id*/) {
+                worker_uploader up(this, n > n_th);
+                for (;;) {
+                    const int i = next.fetch_add(1, std::memory_order_relaxed);
+                    if (i >= n) {
+                        break;
+                    }
+                    auto & st = layers[(size_t) q[i].layer];
+                    try {
+                        read_expert_directv(st, q[i].expert, q[i].slot, true, &up);
+                        n_read.fetch_add(1, std::memory_order_relaxed);
+                        n_bytes.fetch_add((int64_t) st.pack_bytes, std::memory_order_relaxed);
+                    } catch (...) {
+                        q[i].slot = -1;
+                    }
                 }
-            } else {
-                LesIoPool::get().run(n, n_th, read_at);
-            }
+                up.flush();
+            });
         }
 
         size_t n_pub = 0;
@@ -2146,6 +2263,7 @@ struct llama_moe_slot_runtime::impl {
 
     ~impl() {
         pf_stop();
+        fence_prefill();
         if (cur.n_layers > 0) {
             flush_ubatch(cur.n_tokens <= 1 ? "decode" : "prefill",
                 cur.n_tokens <= 1 ? n_decode_step : n_prefill_ubatch);
@@ -2252,13 +2370,27 @@ struct llama_moe_slot_runtime::impl {
             ? tensor->buffer
             : (tensor->view_src ? tensor->view_src->buffer : nullptr);
         const bool host = buf && ggml_backend_buffer_is_host_addressable(buf);
-        if (!host && buf && !stage_host_buft) {
+        if (!host && buf && (!stage_host_buft || !cuda_h2d.has_async())) {
             if (ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(buf)) {
                 if (ggml_backend_dev_t dev = ggml_backend_buft_get_device(buft)) {
                     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
                     const char * reg_name = reg ? ggml_backend_reg_name(reg) : nullptr;
                     if (reg_name != nullptr && std::strcmp(reg_name, "CUDA") == 0) {
-                        stage_host_buft = ggml_backend_dev_host_buffer_type(dev);
+                        if (!stage_host_buft) {
+                            stage_host_buft = ggml_backend_dev_host_buffer_type(dev);
+                        }
+                        if (!cuda_h2d.has_async()) {
+                            cuda_h2d.set_async = (cuda_set_async_fn) ggml_backend_reg_get_proc_address(
+                                reg, "ggml_backend_cuda_buffer_set_tensor_async_per_thread");
+                            cuda_h2d.sync_thread = (cuda_sync_thread_fn) ggml_backend_reg_get_proc_address(
+                                reg, "ggml_backend_cuda_sync_per_thread");
+                            cuda_h2d.event_record = (cuda_event_record_fn) ggml_backend_reg_get_proc_address(
+                                reg, "ggml_backend_cuda_per_thread_event_record");
+                            cuda_h2d.event_sync = (cuda_event_sync_fn) ggml_backend_reg_get_proc_address(
+                                reg, "ggml_backend_cuda_per_thread_event_sync");
+                            cuda_h2d.event_destroy = (cuda_event_destroy_fn) ggml_backend_reg_get_proc_address(
+                                reg, "ggml_backend_cuda_per_thread_event_destroy");
+                        }
                     }
                 }
             }
@@ -2453,7 +2585,7 @@ struct llama_moe_slot_runtime::impl {
     // writing each family straight into its own slot. One syscall, one write per byte: no staging
     // buffer and no second copy into the device buffer.
     int64_t read_expert_directv(const layer_state & state, int32_t expert, int32_t slot,
-                                bool window_mode = false) {
+                                bool window_mode = false, worker_uploader * uploader = nullptr) {
         // 诊断：LLAMA_MOE_SKIP_READ=1 时走完所有记账但不真读盘。
         //
         // 目的是把「CPU 段 + 每层往返」的成本和「真读盘」的成本分开：
@@ -2498,19 +2630,22 @@ struct llama_moe_slot_runtime::impl {
         }
         const bool use_staging = mode == 1 || any_non_host;
         // Pool-managed pinned host staging buffer for device-only slots (and diagnostic dummy reads).
-        std::unique_ptr<scoped_stage> stage_guard;
+        // When a wave-level worker_uploader is supplied, reuse its double-buffered staging slots
+        // without per-expert pool locking and overlap file pread with async CUDA H2D DMA.
+        std::optional<worker_uploader> local_uploader;
+        worker_uploader * active_up = uploader;
         uint8_t * stage_ptr = nullptr;
+        int niov = n;
         if (use_staging) {
-            stage_guard = std::make_unique<scoped_stage>(this, nbytes);
-            stage_ptr = stage_guard->data();
-            size_t rel = 0;
-            for (int i = 0; i < n; ++i) {
-                const binding & b = bindings[order[(size_t) i]];
-                const size_t bytes = b.entry->bytes_per_expert;
-                iov[i].base = stage_ptr + rel;
-                iov[i].len  = bytes;
-                rel += bytes;
+            if (!active_up) {
+                local_uploader.emplace(this, /*db=*/false);
+                active_up = &*local_uploader;
             }
+            stage_ptr = active_up->acquire(nbytes).ptr;
+            // Staged families are contiguous in both file and staging buffer: one span read.
+            iov[0].base = stage_ptr;
+            iov[0].len  = nbytes;
+            niov = 1;
         } else {
             for (int i = 0; i < n; ++i) {
                 const binding & b = bindings[order[(size_t) i]];
@@ -2539,21 +2674,59 @@ struct llama_moe_slot_runtime::impl {
         }
 
         const int64_t t0 = now_ns();
-        readv_span(fd, offset, iov, n);
+        readv_span(fd, offset, iov, niov);
         if (mode == 0 && any_non_host) {
             // Upload the staged families into their slots. Host-addressable families in the
-            // same pack are copied directly; device-only ones go through the backend API.
+            // same pack are copied directly; CUDA device-only slots enqueue async H2D copies
+            // on cudaStreamPerThread and sync once per wave (or once per expert for standalone reads).
             size_t rel = 0;
+            const bool try_async = cuda_h2d.has_async();
+            int async_dev = -1;
+            bool multi_dev = false;
+            uint64_t dev_mask = 0;
             for (int i = 0; i < n; ++i) {
                 const binding & b = bindings[order[(size_t) i]];
                 const size_t bytes = b.entry->bytes_per_expert;
                 const size_t slot_off = (size_t) slot * bytes;
                 if (b.host) {
                     memcpy((uint8_t *) b.tensor->data + slot_off, stage_ptr + rel, bytes);
+                } else if (try_async) {
+                    const int dev = cuda_h2d.set_async(b.tensor, stage_ptr + rel, slot_off, bytes);
+                    if (dev >= 0) {
+                        if (async_dev < 0) {
+                            async_dev = dev;
+                        } else if (async_dev != dev) {
+                            multi_dev = true;
+                        }
+                        if (dev < 64) {
+                            dev_mask |= (uint64_t(1) << dev);
+                        } else {
+                            cuda_h2d.sync_thread(dev);
+                        }
+                    } else {
+                        ggml_backend_tensor_set(b.tensor, stage_ptr + rel, slot_off, bytes);
+                    }
                 } else {
                     ggml_backend_tensor_set(b.tensor, stage_ptr + rel, slot_off, bytes);
                 }
                 rel += bytes;
+            }
+            if (dev_mask != 0) {
+                if (uploader != nullptr && !multi_dev && async_dev >= 0 && async_dev < 64) {
+                    uploader->mark_submitted(async_dev);
+                } else {
+                    uint64_t mask = dev_mask;
+                    while (mask != 0) {
+                        int dev = 0;
+                        uint64_t tmp = mask;
+                        while ((tmp & 1u) == 0u) {
+                            tmp >>= 1;
+                            ++dev;
+                        }
+                        cuda_h2d.sync_thread(dev);
+                        mask &= ~(uint64_t(1) << dev);
+                    }
+                }
             }
         }
         const int64_t dt = now_ns() - t0;
@@ -2920,7 +3093,7 @@ struct llama_moe_slot_runtime::impl {
         t.pack = true;
         std::vector<std::string> errs((size_t) n);
         std::vector<int64_t> dts((size_t) n, 0);
-        auto read_one = [&](int i) {
+        auto read_one = [&](int i, worker_uploader * up) {
             try {
                 const auto & item = pending[(size_t) i];
                 if (item.window_slot >= 0) {
@@ -2931,7 +3104,7 @@ struct llama_moe_slot_runtime::impl {
                         copy_slot(dst, item.slot, src, item.window_slot);
                     }
                 } else {
-                    dts[(size_t) i] = read_expert_directv(state, item.expert, item.slot, window_mode);
+                    dts[(size_t) i] = read_expert_directv(state, item.expert, item.slot, window_mode, up);
                 }
             } catch (const std::exception & e) {
                 errs[(size_t) i] = e.what();
@@ -2943,27 +3116,17 @@ struct llama_moe_slot_runtime::impl {
             t.n_th = std::max(1, std::min(readers, n));
             const int64_t wall0 = now_ns();
             std::atomic<int> next{0};
-            auto read = [&]() {
+            prefill_pf_pool.run_workers(t.n_th, [&](int /*worker_id*/) {
+                worker_uploader up(this, n > t.n_th);
                 while (!stop->load(std::memory_order_relaxed)) {
                     const int i = next.fetch_add(1, std::memory_order_relaxed);
                     if (i >= n) {
                         break;
                     }
-                    read_one(i);
+                    read_one(i, &up);
                 }
-            };
-            if (t.n_th == 1) {
-                read();
-            } else {
-                std::vector<std::thread> threads;
-                threads.reserve((size_t) t.n_th);
-                for (int th = 0; th < t.n_th; ++th) {
-                    threads.emplace_back(read);
-                }
-                for (auto & th : threads) {
-                    th.join();
-                }
-            }
+                up.flush();
+            });
             t.wall_ns = now_ns() - wall0;
             pending.resize((size_t) std::min(n, next.load(std::memory_order_relaxed)));
             for (size_t i = 0; i < pending.size(); ++i) {
@@ -2989,8 +3152,19 @@ struct llama_moe_slot_runtime::impl {
         // expert-major（offset = base + expert * stride），所以单线程等于**严格
         // 顺序读文件**，可能接近顺序读速率（实测比 4 线程的随机交织快）。
         //
-        // Main reads use the persistent pool and run to completion.
-        LesIoPool::get().run(n, t.n_th, [&](int i) { read_one(i); });
+        // Main reads use the persistent pool with per-worker double-buffered async uploads.
+        std::atomic<int> next{0};
+        LesIoPool::get().run_workers(t.n_th, [&](int /*worker_id*/) {
+            worker_uploader up(this, n > t.n_th);
+            for (;;) {
+                const int i = next.fetch_add(1, std::memory_order_relaxed);
+                if (i >= n) {
+                    break;
+                }
+                read_one(i, &up);
+            }
+            up.flush();
+        });
         t.wall_ns = now_ns() - wall0;
         for (size_t i = 0; i < pending.size(); ++i) {
             t.n += pending[i].window_slot < 0;
@@ -3372,8 +3546,10 @@ struct llama_moe_slot_runtime::impl {
     std::mutex fd_mutex;
     std::mutex io_mutex;
     ggml_backend_buffer_type_t stage_host_buft = nullptr;
+    cuda_h2d_ops cuda_h2d;
     std::mutex stage_mtx;
     std::vector<std::unique_ptr<stage_buf>> stage_pool;
+    LesIoPool prefill_pf_pool;
     io_stats stats;
     lookahead_expert_prefetch lookahead;
     ggml_tensor * lookahead_pending = nullptr;
@@ -4531,8 +4707,29 @@ void llama_moe_slot_runtime::process_deferred(int layer) {
 
     // Select the tensor group from the recorded phase.
     const bool window_mode = pimpl->was_window;
-    for (const auto & d : list) {
-        pimpl->read_expert_directv(st, d.expert, d.slot, window_mode);
+    const int n_def = (int) list.size();
+    const int n_th  = std::max(1, std::min(les_io_threads(), n_def));
+    std::vector<std::string> errs((size_t) n_def);
+    std::atomic<int> next{0};
+    LesIoPool::get().run_workers(n_th, [&](int /*worker_id*/) {
+        llama_moe_slot_runtime::impl::worker_uploader up(pimpl.get(), n_def > n_th);
+        for (;;) {
+            const int i = next.fetch_add(1, std::memory_order_relaxed);
+            if (i >= n_def) {
+                break;
+            }
+            try {
+                pimpl->read_expert_directv(st, list[(size_t) i].expert, list[(size_t) i].slot, window_mode, &up);
+            } catch (const std::exception & e) {
+                errs[(size_t) i] = e.what();
+            }
+        }
+        up.flush();
+    });
+    for (const auto & e : errs) {
+        if (!e.empty()) {
+            throw std::runtime_error(e);
+        }
     }
     {
         std::lock_guard<std::mutex> lk(st.mutex);
